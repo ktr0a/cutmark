@@ -1,0 +1,159 @@
+/* Cutmark — frame annotation overlay & compact instrument toolbar */
+
+.an-canvas {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  display: block;
+  pointer-events: none;
+  user-select: none;
+  -webkit-user-select: none;
+  z-index: 10;
+}
+
+.an-canvas.an-enabled {
+  pointer-events: auto;
+  touch-action: none;
+  cursor: crosshair;
+}
+
+.an-canvas.an-enabled.an-tool-text {
+  cursor: text;
+}
+
+.an-text-input {
+  position: absolute;
+  z-index: 20;
+  pointer-events: auto;
+  margin: 0;
+  padding: 2px 6px;
+  min-width: 110px;
+  max-width: 82%;
+  background: rgba(16, 17, 19, 0.88);
+  border: 1px solid #2eb8a6;
+  border-radius: 3px;
+  outline: none;
+  font-family: "Bahnschrift", "DIN Alternate", system-ui, sans-serif;
+  font-weight: 600;
+  line-height: 1.2;
+  text-shadow: 0 1px 3px rgba(0, 0, 0, 0.95);
+  box-sizing: border-box;
+}
+
+.an-text-input::placeholder {
+  color: rgba(242, 240, 235, 0.45);
+  font-weight: 400;
+}
+
+.an-toolbar {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px;
+  padding: 2px;
+  color: #e6e4de;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.an-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.an-sep {
+  width: 1px;
+  height: 16px;
+  background: #343942;
+  margin: 0 3px;
+  flex-shrink: 0;
+}
+
+.an-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 26px;
+  height: 26px;
+  padding: 0 5px;
+  border: 1px solid transparent;
+  border-radius: 3px;
+  background: transparent;
+  color: #a6abb4;
+  cursor: pointer;
+}
+
+.an-btn:hover:not(:disabled) {
+  background: #2b3038;
+  color: #f2f0eb;
+}
+
+.an-btn:focus-visible {
+  outline: 2px solid #2eb8a6;
+  outline-offset: 1px;
+}
+
+.an-btn:disabled {
+  opacity: 0.32;
+  cursor: not-allowed;
+}
+
+.an-btn.an-btn-active {
+  background: rgba(46, 184, 166, 0.2);
+  border-color: rgba(46, 184, 166, 0.7);
+  color: #f2f0eb;
+}
+
+.an-btn svg {
+  width: 15px;
+  height: 15px;
+  display: block;
+  flex-shrink: 0;
+}
+
+.an-swatch {
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border-radius: 50%;
+  border: 1.5px solid rgba(255, 255, 255, 0.2);
+  background: transparent;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.an-swatch:hover {
+  border-color: rgba(255, 255, 255, 0.65);
+}
+
+.an-swatch.an-swatch-active {
+  border-color: #ffffff;
+  box-shadow: 0 0 0 2px #2eb8a6;
+}
+
+.an-swatch-fill {
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  display: block;
+}
+
+.an-width-btn {
+  min-width: 24px;
+  padding: 0 4px;
+}
+
+.an-width-dot {
+  display: block;
+  border-radius: 50%;
+  background: currentColor;
+}
+
+.an-action-btn.an-danger:hover:not(:disabled) {
+  background: rgba(224, 82, 82, 0.18);
+  color: #f08080;
+}
