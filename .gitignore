@@ -1,0 +1,15 @@
+# OS & editor files
+.DS_Store
+Thumbs.db
+desktop.ini
+.vscode/
+.idea/
+
+# Local test media & scratch exports
+*.mp4
+*.mov
+*.webm
+*.mkv
+*.avi
+*.zip
+tmp/
