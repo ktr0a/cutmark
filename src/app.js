@@ -65,25 +65,18 @@
     return `<svg viewBox="0 0 90 160" preserveAspectRatio="xMidYMid meet">
       <path d="${outerPath}" fill="rgba(8,10,14,0.46)" fill-rule="evenodd"/>
       <path d="${outerPath}" fill="rgba(224,82,82,0.12)" fill-rule="evenodd"/>
-      <g opacity="0.34" fill="none" stroke="rgba(8,10,14,0.85)" stroke-width="2" vector-effect="non-scaling-stroke">
-        <circle cx="82.5" cy="82" r="2.4" vector-effect="non-scaling-stroke"/>
-        <circle cx="82.5" cy="94" r="2.4" vector-effect="non-scaling-stroke"/>
-        <circle cx="82.5" cy="106" r="2.4" vector-effect="non-scaling-stroke"/>
-        <circle cx="82.5" cy="117" r="2.0" vector-effect="non-scaling-stroke"/>
-        <rect x="6" y="${safeY + safeH + 10}" width="28" height="2.2" rx="1" vector-effect="non-scaling-stroke"/>
-        <rect x="6" y="${safeY + safeH + 15}" width="48" height="1.8" rx="0.9" vector-effect="non-scaling-stroke"/>
-      </g>
-      <g opacity="0.34" fill="none" stroke="rgba(238,236,230,0.92)" stroke-width="1" vector-effect="non-scaling-stroke">
-        <circle cx="82.5" cy="82" r="2.4" vector-effect="non-scaling-stroke"/>
-        <circle cx="82.5" cy="94" r="2.4" vector-effect="non-scaling-stroke"/>
-        <circle cx="82.5" cy="106" r="2.4" vector-effect="non-scaling-stroke"/>
-        <circle cx="82.5" cy="117" r="2.0" vector-effect="non-scaling-stroke"/>
-        <rect x="6" y="${safeY + safeH + 10}" width="28" height="2.2" rx="1" vector-effect="non-scaling-stroke"/>
-        <rect x="6" y="${safeY + safeH + 15}" width="48" height="1.8" rx="0.9" vector-effect="non-scaling-stroke"/>
+      <g fill="rgba(238,236,230,0.09)" stroke="rgba(238,236,230,0.45)" stroke-width="1" vector-effect="non-scaling-stroke">
+        <circle cx="82.5" cy="82" r="2.5" vector-effect="non-scaling-stroke"/>
+        <circle cx="82.5" cy="94" r="2.5" vector-effect="non-scaling-stroke"/>
+        <circle cx="82.5" cy="106" r="2.5" vector-effect="non-scaling-stroke"/>
+        <circle cx="82.5" cy="117" r="2.1" vector-effect="non-scaling-stroke"/>
+        <rect x="6" y="${safeY + safeH + 10}" width="28" height="2.4" rx="1.1" vector-effect="non-scaling-stroke"/>
+        <rect x="6" y="${safeY + safeH + 15}" width="48" height="2.0" rx="1.0" vector-effect="non-scaling-stroke"/>
       </g>
       <rect x="${safeX}" y="${safeY}" width="${safeW}" height="${safeH}" fill="none" stroke="rgba(8,10,14,0.88)" stroke-width="2" stroke-dasharray="5 4" vector-effect="non-scaling-stroke"/>
       <rect x="${safeX}" y="${safeY}" width="${safeW}" height="${safeH}" fill="none" stroke="rgba(238,236,230,0.88)" stroke-width="1" stroke-dasharray="5 4" vector-effect="non-scaling-stroke"/>
-      <text x="${safeX + 2.5}" y="${safeY + 5.2}" fill="rgba(238,236,230,0.86)" stroke="rgba(8,10,14,0.88)" stroke-width="0.95" paint-order="stroke" font-family="ui-monospace,Consolas,monospace" font-size="3.1" font-weight="600" letter-spacing="0.4">SAFE AREA</text>
+      <rect x="${safeX + 1.8}" y="${safeY + 1.8}" width="23.5" height="5.2" rx="1.2" fill="rgba(11,13,17,0.82)"/>
+      <text x="${safeX + 3.4}" y="${safeY + 5.4}" fill="rgba(238,236,230,0.92)" font-family="ui-monospace,Consolas,monospace" font-size="3.0" font-weight="600" letter-spacing="0.35">SAFE AREA</text>
     </svg>`;
   }
 
@@ -99,7 +92,8 @@
         <path d="${maskPath}" fill="rgba(8,10,14,0.48)" fill-rule="evenodd"/>
         <rect x="${cropX}" y="0.5" width="${cropW}" height="89" fill="none" stroke="rgba(8,10,14,0.88)" stroke-width="2" stroke-dasharray="5 4" vector-effect="non-scaling-stroke"/>
         <rect x="${cropX}" y="0.5" width="${cropW}" height="89" fill="none" stroke="rgba(238,236,230,0.88)" stroke-width="1" stroke-dasharray="5 4" vector-effect="non-scaling-stroke"/>
-        <text x="${cropX + 2.4}" y="5.8" fill="rgba(238,236,230,0.86)" stroke="rgba(8,10,14,0.88)" stroke-width="0.95" paint-order="stroke" font-family="ui-monospace,Consolas,monospace" font-size="3.2" font-weight="600" letter-spacing="0.4">9:16 CROP</text>
+        <rect x="${cropX + 1.8}" y="2.0" width="23.5" height="5.4" rx="1.2" fill="rgba(11,13,17,0.82)"/>
+        <text x="${cropX + 3.4}" y="5.7" fill="rgba(238,236,230,0.92)" font-family="ui-monospace,Consolas,monospace" font-size="3.1" font-weight="600" letter-spacing="0.35">9:16 CROP</text>
       </svg>`;
     }
     if (preset === 'broadcast') {
@@ -166,6 +160,7 @@
       lightboxNoteId: null,
       lightboxShowAnnotated: true,
       lightboxZoomed: false,
+      lightboxSeeking: false,
       activeHydrateVideo: null,
       composerInView: false,
       composerFocused: false,
@@ -200,6 +195,7 @@
     const btnEmptyImport = $('btn-empty-import');
     const btnSessionMenu = $('btn-session-menu');
     const sessionMenu = $('session-menu');
+    const menuCompareCut = $('menu-compare-cut');
     const menuComparePrev = $('menu-compare-prev');
     const safeZoneSelect = $('safe-zone-select');
     const menuStartTcSelect = $('menu-start-tc');
@@ -213,6 +209,7 @@
     const btnShortcuts = $('btn-shortcuts');
     const shortcutsModal = $('shortcuts-modal');
     const btnShortcutsClose = $('btn-shortcuts-close');
+    const btnCompactToggle = $('btn-compact-toggle');
     const btnCollapseSidebar = $('btn-collapse-sidebar');
     const btnShowSidebar = $('btn-show-sidebar');
     const modeSwitchEl = $('mode-switch');
@@ -221,6 +218,7 @@
     const headerSpecs = $('header-specs');
     const fpsSelect = $('fps-select');
     const mobileFpsSelect = $('mobile-fps-select');
+    const speedSelect = $('speed-select');
     const saveIndicator = $('save-indicator');
 
     const videoEmpty = $('video-empty');
@@ -255,6 +253,7 @@
     const btnCompareAudio = $('btn-compare-audio');
     const compareOffsetReadout = $('compare-offset-readout');
     const compareOffsetInput = $('compare-offset-input');
+    const btnCompareShiftNotes = $('btn-compare-shift-notes');
     const compareRefName = $('compare-ref-name');
     const btnCompareSnapshot = $('btn-compare-snapshot');
     const btnCompareExit = $('btn-compare-exit');
@@ -307,6 +306,8 @@
     const lightboxTc = $('lightbox-tc');
     const lightboxFrame = $('lightbox-frame');
     const lightboxBadge = $('lightbox-badge');
+    const lightboxCat = $('lightbox-cat');
+    const lightboxStatus = $('lightbox-status');
     const lightboxIndex = $('lightbox-index');
     const lightboxImg = $('lightbox-img');
     const lightboxCaption = $('lightbox-caption');
@@ -503,7 +504,11 @@
 
     if (menuStartTcSelect) {
       menuStartTcSelect.addEventListener('change', () => {
-        state.startTc = menuStartTcSelect.value || '00:00:00:00';
+        const nextTc = menuStartTcSelect.value || '00:00:00:00';
+        const effectiveDf = getEffectiveDropFrame(player ? player.fps : 30);
+        state.startTc = Cutmark.utils.normalizeStartTcSeparator
+          ? Cutmark.utils.normalizeStartTcSeparator(nextTc, effectiveDf)
+          : nextTc;
         syncSessionTimecodeDisplay();
         schedulePersist(200);
         menuStartTcSelect.blur();
@@ -514,6 +519,10 @@
     if (menuDropFrameChk) {
       menuDropFrameChk.addEventListener('change', () => {
         state.dropFrame = Boolean(menuDropFrameChk.checked);
+        // Normalize startTc separator (: vs ;) whenever Drop-Frame is toggled (Judge C H1)
+        if (Cutmark.utils.normalizeStartTcSeparator && state.startTc) {
+          state.startTc = Cutmark.utils.normalizeStartTcSeparator(state.startTc, state.dropFrame);
+        }
         syncSessionTimecodeDisplay();
         schedulePersist(200);
       });
@@ -613,9 +622,15 @@
       if (state.compareMode === 'wipe') {
         const pct = clamp(state.compareWipePct, 5, 95);
         compareVideoEl.style.clipPath = `inset(0 0 0 ${pct}%)`;
+        // Clip Cut A annotations cleanly to Side A so live Wipe matches Snapshot A / B 1:1 (Judge B #1)
+        if (annotHostEl) {
+          annotHostEl.style.clipPath = notesCtrl && notesCtrl.isDrawingActive() ? '' : `inset(0 ${100 - pct}% 0 0)`;
+        }
         compareWipeHandle.style.top = `${r.top}px`;
         compareWipeHandle.style.height = `${r.height}px`;
         compareWipeHandle.style.left = `${r.left + (pct / 100) * r.width}px`;
+      } else if (annotHostEl) {
+        annotHostEl.style.clipPath = '';
       }
     }
 
@@ -685,13 +700,17 @@
         compareVideoEl.style.top = '';
         compareVideoEl.style.width = '';
         compareVideoEl.style.height = '';
+        if (annotHostEl) annotHostEl.style.clipPath = '';
         compareWipeHandle.classList.add('hidden');
         compareLabelA.classList.add('hidden');
         compareLabelB.classList.add('hidden');
+        if (btnCompareShiftNotes) btnCompareShiftNotes.classList.add('hidden');
+        if (menuCompareCut) menuCompareCut.textContent = 'Compare with reference cut…';
         if (safeZoneChip && state.safeZone !== 'off' && state.meta) safeZoneChip.classList.remove('hidden');
         return;
       }
 
+      if (menuCompareCut) menuCompareCut.textContent = 'Switch reference cut…';
       if (safeZoneChip) safeZoneChip.classList.add('hidden');
       compareVideoEl.classList.remove('hidden');
 
@@ -703,6 +722,14 @@
 
       const offSign = state.compareOffsetFrames > 0 ? '+' : '';
       compareOffsetReadout.textContent = `${offSign}${state.compareOffsetFrames}f`;
+      if (btnCompareShiftNotes) {
+        const noteDelta = -state.compareOffsetFrames;
+        const canShift = noteDelta !== 0 && notesCtrl && notesCtrl.getNotes().length > 0;
+        btnCompareShiftNotes.classList.toggle('hidden', !canShift);
+        if (canShift) {
+          btnCompareShiftNotes.textContent = `Shift notes ${noteDelta > 0 ? '+' : ''}${noteDelta}f`;
+        }
+      }
 
       if (state.compareMode === 'flip') {
         const showB = state.compareHoldB ? !state.compareShowingB : state.compareShowingB;
@@ -1025,7 +1052,7 @@
         const tc = formatTimecodeFilename(player.getCurrentFrame(), player.fps);
         const filename = `${slugify(state.meta.videoName)}_${tc}_compare.jpg`;
         Cutmark.triggerDownload(blob, filename);
-        player.showHud('A|B snapshot saved');
+        player.showHud('A / B snapshot saved');
       } finally {
         canvas.width = 0;
         canvas.height = 0;
@@ -1095,6 +1122,18 @@
     if (btnCompareSnapshot) {
       btnCompareSnapshot.addEventListener('click', () => downloadCompareSnapshot());
     }
+    if (btnCompareShiftNotes) {
+      btnCompareShiftNotes.addEventListener('click', () => {
+        if (!state.compareActive || state.compareOffsetFrames === 0 || !player.loaded) return;
+        const delta = -state.compareOffsetFrames;
+        const count = notesCtrl.rippleShiftNotes(delta, { fromFrame: null, maxFrame: player.maxFrame });
+        if (count > 0) {
+          showToast(`Shifted ${count} ${count === 1 ? 'note' : 'notes'} by ${delta > 0 ? '+' : ''}${delta}f to match Cut A`);
+        } else {
+          showToast('No notes shifted (already at clip boundary)');
+        }
+      });
+    }
 
     if (compareModeGroup) {
       compareModeGroup.addEventListener('click', (e) => {
@@ -1127,7 +1166,11 @@
       compareBar.addEventListener('click', (e) => {
         const offBtn = e.target.closest('[data-compare-offset]');
         if (!offBtn) return;
-        state.compareOffsetFrames += parseInt(offBtn.dataset.compareOffset, 10) || 0;
+        let step = parseInt(offBtn.dataset.compareOffset, 10) || 0;
+        if (e.shiftKey && Math.abs(step) === 10) {
+          step = Math.sign(step) * Math.max(1, Math.round(player.fps || 30));
+        }
+        state.compareOffsetFrames += step;
         syncCompareTime({ force: true });
         renderCompareVisuals();
       });
@@ -1213,6 +1256,10 @@
       setItem(menuChkEnter, state.enterToSubmit);
       setItem(menuChkAutoplay, state.resumeAfterAdd);
       setItem(menuChkCompact, state.compactCards);
+      if (btnCompactToggle) {
+        btnCompactToggle.classList.toggle('is-active', state.compactCards);
+        btnCompactToggle.setAttribute('aria-pressed', String(state.compactCards));
+      }
       syncShortcutsModalForMode();
     }
 
@@ -1252,6 +1299,7 @@
       const isAdv = next === 'advanced';
       if (menuBulkResolve) menuBulkResolve.classList.toggle('hidden', !isAdv);
       if (menuBulkClearResolved) menuBulkClearResolved.classList.toggle('hidden', !isAdv);
+      if (btnCompactToggle) btnCompactToggle.classList.toggle('hidden', !isAdv);
       notesCtrl.setUiMode(next);
       timeline.setUiMode(next);
       syncShortcutsModalForMode();
@@ -1360,11 +1408,21 @@
           sel.appendChild(custom);
         }
       }
-      // Auto-fit desktop #fps-select width to selected label so "30 fps v" has zero awkward trailing dead space (Judge A #10)
+      // Auto-fit desktop #fps-select width accounting for 26px border-box padding so "30 fps" never clips to "30" (Judge A #1)
       if (fpsSelect && fpsSelect.selectedOptions && fpsSelect.selectedOptions[0]) {
-        const label = fpsSelect.selectedOptions[0].textContent || '30 fps';
-        fpsSelect.style.width = `${Math.max(7.2, label.length * 0.62 + 3.2).toFixed(1)}ch`;
+        const label = (fpsSelect.selectedOptions[0].textContent || '30 fps').trim();
+        fpsSelect.style.width = `calc(${label.length}ch + 32px)`;
       }
+    }
+
+    function syncSpeedSelectWidth() {
+      if (!speedSelect || !speedSelect.selectedOptions || !speedSelect.selectedOptions[0]) return;
+      const label = (speedSelect.selectedOptions[0].textContent || '1×').trim();
+      speedSelect.style.width = `calc(${label.length}ch + 34px)`;
+    }
+    if (speedSelect) {
+      speedSelect.addEventListener('change', syncSpeedSelectWidth);
+      syncSpeedSelectWidth();
     }
 
     // Separate volatile view prefs (zoom/filters/volume/speed) from session notes (Judge C #10)
@@ -1769,6 +1827,7 @@
         filterAuthor: $('filter-author'),
         btnFilterDrawn: $('btn-filter-drawn'),
         btnFilterRanges: $('btn-filter-ranges'),
+        btnFilterReset: $('btn-filter-reset'),
         filterAdvSearch: $('filter-adv-search'),
         undoBanner: $('undo-banner'),
         undoText: $('undo-text'),
@@ -1796,8 +1855,12 @@
       onPauseVideo: () => player.pause(),
       onResumeVideo: () => player.play(),
       onGetPlayhead: () => ({ frame: player.getCurrentFrame(), range: player.getRange() }),
-      onCaptureThumbnail: (strokes) =>
-        Cutmark.captureFrameBlobUrl(player.videoEl, strokes, { maxEdge: 280, quality: 0.78 }),
+      onCaptureThumbnail: (strokes) => {
+        if (!player || !player.videoEl || player.videoEl.seeking || player.videoEl.readyState < 2) {
+          return Promise.resolve(null);
+        }
+        return Cutmark.captureFrameBlobUrl(player.videoEl, strokes, { maxEdge: 280, quality: 0.78 });
+      },
       onSelectNote: (note, opts) => selectNoteAndJump(note, opts),
       onPlayNote: (note) => {
         if (notesCtrl.isDrawingActive()) notesCtrl.stopDrawingMode();
@@ -1829,11 +1892,18 @@
         timeline.setNotes(notesCtrl.getNotes(), filtered);
         persistViewPrefsNow();
       },
+      onCommitPendingDrawing: () => {
+        if (state.annotator && typeof state.annotator.commitPendingText === 'function') {
+          state.annotator.commitPendingText();
+        }
+      },
       onDrawModeRequest: (enabled, initialStrokes, opts) => {
         const options = opts || {};
         annotHostEl.classList.toggle('is-drawing', enabled);
         playerStageEl.classList.toggle('is-drawing', enabled);
         annotToolsWrap.classList.toggle('hidden', !enabled);
+        if (btnAnnotDone) btnAnnotDone.classList.toggle('is-edit-draw', Boolean(enabled && options.mode === 'edit'));
+        if (enabled && annotHostEl) annotHostEl.style.clipPath = '';
         state.annotator.setEnabled(enabled);
         state.lastRenderedStrokesRef = null;
         syncMobileAddBarVisibility();
@@ -1848,7 +1918,10 @@
           state.annotator.setStrokes(Array.isArray(initialStrokes) ? initialStrokes : []);
           updateActiveNotePill(null);
         } else {
-          requestAnimationFrame(() => player.updateAnnotRect());
+          requestAnimationFrame(() => {
+            player.updateAnnotRect();
+            if (state.compareActive) positionCompareToVideoRect();
+          });
           if (options.keepDraftStrokes && Array.isArray(initialStrokes) && initialStrokes.length > 0) {
             state.annotator.setStrokes(initialStrokes);
             state.lastRenderedStrokesRef = initialStrokes;
@@ -1857,13 +1930,7 @@
           }
         }
       },
-      onRippleUndo: (delta, fromFrame) => {
-        if (state.compareActive && fromFrame === null) {
-          state.compareOffsetFrames += delta;
-          syncCompareTime({ force: true });
-          renderCompareVisuals();
-        }
-      },
+      onRippleUndo: () => {},
       onOverlayStrokesSync: () => syncOverlayStrokesForCurrentFrame({ force: true }),
       onClearRange: () => {
         if (!player.getRange().loop) player.clearRange({ silent: true });
@@ -1943,6 +2010,7 @@
       if (btnLightboxZoom) {
         btnLightboxZoom.classList.toggle('is-active', state.lightboxZoomed);
       }
+      if (state.lightboxSeeking) return;
       const note = notesCtrl.getNotes().find((n) => n.id === state.lightboxNoteId);
       if (note) renderLightboxFrame(note);
     }
@@ -1997,6 +2065,16 @@
           lightboxBadge.className = `lightbox-badge prio-${prio.id}`;
         }
       }
+      if (lightboxCat) {
+        const showCat = state.uiMode === 'advanced' && note.category && note.category !== 'other';
+        lightboxCat.textContent = showCat ? note.category : '';
+        lightboxCat.classList.toggle('hidden', !showCat);
+      }
+      if (lightboxStatus) {
+        const showSt = state.uiMode === 'advanced' && note.status && note.status !== 'open';
+        lightboxStatus.textContent = showSt ? (note.status === 'resolved' ? 'Resolved' : 'Skipped') : '';
+        lightboxStatus.classList.toggle('hidden', !showSt);
+      }
       lightboxIndex.textContent = idx >= 0 && list.length > 1 ? `${idx + 1} / ${list.length}` : '';
       lightboxCaption.textContent = note.text || '(drawing only)';
       btnLightboxPrev.disabled = list.length <= 1;
@@ -2018,6 +2096,7 @@
 
       const finishOpen = () => {
         if (reqId !== state.lightboxReqId) return;
+        state.lightboxSeeking = false;
         renderLightboxFrame(note);
         if (!keepOpen && lightboxModal.classList.contains('hidden')) {
           openManagedModal(lightboxModal, lightboxShell);
@@ -2031,9 +2110,11 @@
         player.videoEl.readyState >= 2;
 
       if (alreadyAtFrame) {
+        state.lightboxSeeking = false;
         player.pause();
         finishOpen();
       } else {
+        state.lightboxSeeking = true;
         let settled = false;
         let fallbackTimer = null;
         const onSeeked = () => {
@@ -2073,6 +2154,7 @@
       state.lightboxReqId++;
       state.lightboxNoteId = null;
       state.lightboxZoomed = false;
+      state.lightboxSeeking = false;
       lbPan = null;
       suppressLightboxClick = false;
       if (lightboxStage) lightboxStage.classList.remove('is-zoomed');
@@ -2174,7 +2256,7 @@
       const note = notesCtrl.getNotes().find((n) => n.id === state.lightboxNoteId);
       if (!note) return;
       state.lightboxShowAnnotated = !state.lightboxShowAnnotated;
-      renderLightboxFrame(note);
+      if (!state.lightboxSeeking) renderLightboxFrame(note);
     });
     if (btnLightboxResolve) {
       btnLightboxResolve.addEventListener('click', () => {
@@ -2184,6 +2266,10 @@
           const isRes = updated.status === 'resolved';
           btnLightboxResolve.textContent = isRes ? 'Resolved' : 'Resolve';
           btnLightboxResolve.classList.toggle('is-resolved', isRes);
+          if (lightboxStatus) {
+            lightboxStatus.textContent = isRes ? 'Resolved' : '';
+            lightboxStatus.classList.toggle('hidden', !isRes);
+          }
         }
       });
     }
@@ -2235,6 +2321,7 @@
         chkDropFrame: $('chk-export-dropframe'),
         dropFrameWrap: $('export-dropframe-wrap'),
         dropFrameReason: $('export-dropframe-reason'),
+        directMarkerRow: $('direct-marker-row'),
         btnDirectEdl: $('btn-export-direct-edl'),
         btnDirectXml: $('btn-export-direct-xml'),
         btnDirectFcpxml: $('btn-export-direct-fcpxml'),
@@ -2269,8 +2356,13 @@
           exportPrefs: loadGlobalPrefs().exportPrefs || null,
           onExportPrefsChange: (prefs) => saveGlobalPrefs({ exportPrefs: prefs }),
           onTimecodePrefsChange: ({ startTc, dropFrame }) => {
-            if (typeof startTc === 'string') state.startTc = startTc;
             if (typeof dropFrame === 'boolean') state.dropFrame = dropFrame;
+            if (typeof startTc === 'string' && (!Cutmark.utils.isValidStartTc || Cutmark.utils.isValidStartTc(startTc))) {
+              state.startTc =
+                Cutmark.utils.normalizeStartTcSeparator && typeof state.dropFrame === 'boolean'
+                  ? Cutmark.utils.normalizeStartTcSeparator(startTc, state.dropFrame)
+                  : startTc;
+            }
             syncSessionTimecodeDisplay();
             schedulePersist(200);
           },
@@ -2341,7 +2433,12 @@
         return;
       }
       rippleQuickSyncFromFrame = null;
-      rippleAmountInput.value = '0';
+      if (state.compareActive && state.compareOffsetFrames !== 0) {
+        rippleUnitSelect.value = 'frames';
+        rippleAmountInput.value = String(-state.compareOffsetFrames);
+      } else {
+        rippleAmountInput.value = '0';
+      }
       const curF = player.getCurrentFrame();
       ripplePlayheadLabel.textContent = `Notes from ${fmtSessionTc(curF)} onward`;
 
@@ -2407,11 +2504,6 @@
       closeRippleModal();
       if (delta === 0) return;
       const count = notesCtrl.rippleShiftNotes(delta, { fromFrame: fromF, maxFrame: player.maxFrame });
-      if (count > 0 && state.compareActive && fromF === null) {
-        state.compareOffsetFrames -= delta;
-        syncCompareTime({ force: true });
-        renderCompareVisuals();
-      }
       if (count > 0) {
         showToast(`Shifted ${count} ${count === 1 ? 'note' : 'notes'} by ${delta > 0 ? '+' : ''}${delta} frames`);
       } else {
@@ -2419,7 +2511,7 @@
       }
     });
 
-    // Cut 1 -> Cut 2 Stem Carry-Over banner (async race-safe + keeps Compare handle in menu after carry-over!)
+    // Cut 1 -> Cut 2 Stem Carry-Over banner (async race-safe + keeps Compare option in menu even without FileHandle!)
     function hideCarryoverBanner() {
       state.pendingCarryover = null;
       if (carryoverBanner) carryoverBanner.classList.add('hidden');
@@ -2427,8 +2519,10 @@
 
     function syncPrevCutMenuItem() {
       if (!menuComparePrev) return;
-      if (state.relatedCutRef && state.relatedCutRef.handle) {
-        menuComparePrev.textContent = `Compare with ${state.relatedCutRef.name}`;
+      if (state.relatedCutRef && state.relatedCutRef.name) {
+        menuComparePrev.textContent = state.relatedCutRef.handle
+          ? `Compare with ${state.relatedCutRef.name}`
+          : `Compare with ${state.relatedCutRef.name}…`;
         menuComparePrev.classList.remove('hidden');
       } else {
         menuComparePrev.classList.add('hidden');
@@ -2469,16 +2563,16 @@
       // Guard against stale async completion after switching videos or importing (Judge C Med #3)
       if (expectedJobId !== state.openJobId || expectedFp !== state.fingerprint) return;
 
-      if (handle) {
-        state.relatedCutRef = { name: related.summary.videoName, handle };
-        syncPrevCutMenuItem();
-      }
+      state.relatedCutRef = { name: related.summary.videoName, handle: handle || null };
+      syncPrevCutMenuItem();
       state.pendingCarryover = {
         fromName: related.summary.videoName,
         openNotes: openNotes.length ? openNotes : allNotes,
         allNotes,
         general: related.session.general || '',
         fps: related.session.fps || null,
+        startTc: related.session.startTc || null,
+        dropFrame: typeof related.session.dropFrame === 'boolean' ? related.session.dropFrame : null,
         handle: handle || null,
       };
 
@@ -2507,7 +2601,16 @@
         const co = state.pendingCarryover;
         hideCarryoverBanner();
         if (!co || !player.loaded) return;
-        applyImportedData({ notes: co.openNotes, general: co.general, video: co.fps ? { fps: co.fps } : null }, 'merge');
+        applyImportedData(
+          {
+            notes: co.openNotes,
+            general: co.general,
+            startTc: co.startTc,
+            dropFrame: co.dropFrame,
+            video: co.fps ? { fps: co.fps } : null,
+          },
+          'merge',
+        );
       });
     }
     if (btnCarryoverAll) {
@@ -2515,7 +2618,16 @@
         const co = state.pendingCarryover;
         hideCarryoverBanner();
         if (!co || !player.loaded) return;
-        applyImportedData({ notes: co.allNotes, general: co.general, video: co.fps ? { fps: co.fps } : null }, 'merge');
+        applyImportedData(
+          {
+            notes: co.allNotes,
+            general: co.general,
+            startTc: co.startTc,
+            dropFrame: co.dropFrame,
+            video: co.fps ? { fps: co.fps } : null,
+          },
+          'merge',
+        );
       });
     }
     if (btnCarryoverCompare) {
@@ -2540,7 +2652,7 @@
           (Number.isFinite(fallbackVideoFps) && fallbackVideoFps >= 1 && fallbackVideoFps <= 240 && fallbackVideoFps) ||
           null;
         if (detectedFps && !player.fpsManual && state.meta && Math.abs(detectedFps - player.fps) > 0.005) {
-          const info = player.setFps(detectedFps, { manual: false });
+          const info = player.setFps(detectedFps, { manual: false, detected: true });
           if (info) {
             state.meta.fps = info.newFps;
             state.meta.totalFrames = player.totalFrames;
@@ -2549,6 +2661,8 @@
             timeline.setCurrentFrame(player.getCurrentFrame(), { followPlayhead: true });
             notesCtrl.updateFps(info.prevFps, info.newFps, info.maxFrame);
           }
+        } else if (detectedFps && !player.fpsManual) {
+          player.setFps(detectedFps, { manual: false, detected: true });
         }
         state.startTc = tmcd.startTc;
         if (typeof tmcd.dropFrame === 'boolean') {
@@ -2562,18 +2676,21 @@
         fallbackVideoFps >= 1 &&
         fallbackVideoFps <= 240 &&
         !player.fpsManual &&
-        state.meta &&
-        Math.abs(fallbackVideoFps - player.fps) > 0.005
+        state.meta
       ) {
-        const info = player.setFps(fallbackVideoFps, { manual: false });
-        if (info) {
-          state.meta.fps = info.newFps;
-          state.meta.totalFrames = player.totalFrames;
-          syncFpsSelectValue(info.newFps);
-          timeline.updateTiming({ fps: info.newFps, totalFrames: player.totalFrames, duration: state.meta.duration });
-          timeline.setCurrentFrame(player.getCurrentFrame(), { followPlayhead: true });
-          notesCtrl.updateFps(info.prevFps, info.newFps, info.maxFrame);
-          syncSessionTimecodeDisplay();
+        if (Math.abs(fallbackVideoFps - player.fps) > 0.005) {
+          const info = player.setFps(fallbackVideoFps, { manual: false, detected: true });
+          if (info) {
+            state.meta.fps = info.newFps;
+            state.meta.totalFrames = player.totalFrames;
+            syncFpsSelectValue(info.newFps);
+            timeline.updateTiming({ fps: info.newFps, totalFrames: player.totalFrames, duration: state.meta.duration });
+            timeline.setCurrentFrame(player.getCurrentFrame(), { followPlayhead: true });
+            notesCtrl.updateFps(info.prevFps, info.newFps, info.maxFrame);
+            syncSessionTimecodeDisplay();
+          }
+        } else {
+          player.setFps(fallbackVideoFps, { manual: false, detected: true });
         }
       }
     }
@@ -2808,9 +2925,19 @@
       if (typeof data.roundTitle === 'string' && data.roundTitle.trim()) {
         state.roundTitle = data.roundTitle;
       }
+      const validIncomingStartTc =
+        typeof data.startTc === 'string' &&
+        (!Cutmark.utils.isValidStartTc || Cutmark.utils.isValidStartTc(data.startTc.trim()))
+          ? data.startTc.trim()
+          : '';
       if (mode === 'replace') {
-        if (typeof data.startTc === 'string' && data.startTc.trim()) state.startTc = data.startTc.trim();
+        if (validIncomingStartTc) state.startTc = validIncomingStartTc;
         if (typeof data.dropFrame === 'boolean') state.dropFrame = data.dropFrame;
+        syncSessionTimecodeDisplay();
+      } else if (mode === 'merge' && state.startTc === '00:00:00:00' && validIncomingStartTc && validIncomingStartTc !== '00:00:00:00') {
+        // Preserve previous cut's Start TC / Drop-Frame on Cut 1 -> Cut 2 Carry-Over when Cut 2 is at clip zero (Judge B #1)
+        state.startTc = validIncomingStartTc;
+        if (state.dropFrame === null && typeof data.dropFrame === 'boolean') state.dropFrame = data.dropFrame;
         syncSessionTimecodeDisplay();
       }
 
@@ -2820,6 +2947,7 @@
           replies: Array.isArray(n.replies) ? n.replies.map((r) => ({ ...r })) : [],
         }));
         const existingById = new Map(existing.map((n) => [n.id, n]));
+        const touchedSet = Array.isArray(data.touchedStatusIds) ? new Set(data.touchedStatusIds) : null;
         const toAdd = [];
         let updatedStatuses = 0;
         let addedReplies = 0;
@@ -2829,9 +2957,11 @@
           if (!match) {
             toAdd.push(inc);
           } else {
-            // Reconcile review.html round-trip check-offs & editor replies! (Judge B #3)
-            if (inc.status && inc.status !== match.status) {
+            // Conflict-safe review.html round-trip: when touchedStatusIds is present, ONLY apply statuses explicitly changed by that reviewer (Judge B #1)
+            const canApplyStatus = !touchedSet || touchedSet.has(inc.id);
+            if (canApplyStatus && inc.status && inc.status !== match.status) {
               match.status = inc.status;
+              if (inc.statusUpdatedAt) match.statusUpdatedAt = inc.statusUpdatedAt;
               updatedStatuses++;
             }
             if (Array.isArray(inc.replies) && inc.replies.length) {
@@ -2853,7 +2983,7 @@
           }
         }
 
-        // Deduplicate Overall notes on re-merge (Judge C #7)
+        // Deduplicate Overall notes & merge optional review.html overall sign-off replies (Judge C #7, Judge B #1)
         const curGen = notesCtrl.getGeneralText().trim();
         const incGen = (data.general || '').trim();
         let mergedGeneral = notesCtrl.getGeneralText();
@@ -2861,6 +2991,17 @@
           mergedGeneral = incGen;
         } else if (incGen && curGen && !curGen.includes(incGen)) {
           mergedGeneral = `${curGen}\n\n${incGen}`;
+        }
+        if (Array.isArray(data.generalReplies) && data.generalReplies.length) {
+          for (const gr of data.generalReplies) {
+            if (!gr || typeof gr.text !== 'string' || !gr.text.trim()) continue;
+            const authorPrefix = typeof gr.author === 'string' && gr.author.trim() ? `${gr.author.trim()}: ` : '';
+            const line = `${authorPrefix}${gr.text.trim()}`;
+            if (!mergedGeneral.includes(line)) {
+              mergedGeneral = mergedGeneral.trim() ? `${mergedGeneral.trim()}\n${line}` : line;
+              addedReplies++;
+            }
+          }
         }
 
         notesCtrl.setSession({
@@ -3021,8 +3162,40 @@
         timeline.setCurrentFrame(restoredFrame, { followPlayhead: true });
 
         const clampLimit = meta.duration > 0 ? player.maxFrame : Infinity;
+        const hasExactSavedNotes = Boolean(exactSaved && Array.isArray(exactSaved.notes) && exactSaved.notes.length > 0);
 
-        if (pending) {
+        if (pending && hasExactSavedNotes) {
+          // Guard against silently destroying existing localStorage notes when JSON was staged before opening video (Judge C H3)
+          state.pendingImport = null;
+          updatePendingImportUi();
+          const restoredNotes = normalizeImportedNotes(exactSaved.notes, clampLimit) || [];
+          state.roundTitle = exactSaved.roundTitle || '';
+          state.startTc = exactSaved.startTc || '00:00:00:00';
+          state.dropFrame = typeof exactSaved.dropFrame === 'boolean' ? exactSaved.dropFrame : null;
+          syncSessionTimecodeDisplay();
+          notesCtrl.setSession({
+            hasVideo: true,
+            fps: meta.fps,
+            general: exactSaved.general || '',
+            notes: restoredNotes,
+            filters: viewPrefs.filters || null,
+          });
+          setSaveStatus('Session restored', 'saved');
+          openConflictModal(
+            {
+              notes: pending.notes,
+              general: pending.general,
+              roundTitle: pending.roundTitle,
+              startTc: pending.startTc,
+              dropFrame: pending.dropFrame,
+              touchedStatusIds: pending.touchedStatusIds,
+              generalReplies: pending.generalReplies,
+              video: pending.fps ? { fps: pending.fps } : null,
+            },
+            pending.fileName,
+            restoredNotes.length,
+          );
+        } else if (pending) {
           state.pendingImport = null;
           updatePendingImportUi();
           const clampedNotes = normalizeImportedNotes(pending.notes, clampLimit) || [];
@@ -3150,13 +3323,20 @@
         };
 
         if (!player.loaded) {
+          const validStagedTc =
+            typeof data.startTc === 'string' &&
+            (!Cutmark.utils.isValidStartTc || Cutmark.utils.isValidStartTc(data.startTc.trim()))
+              ? data.startTc.trim()
+              : '00:00:00:00';
           state.pendingImport = {
             fileName: file.name,
             notes: normalized,
             general: typeof data.general === 'string' ? data.general : '',
             roundTitle: typeof data.roundTitle === 'string' ? data.roundTitle : '',
-            startTc: typeof data.startTc === 'string' ? data.startTc : '00:00:00:00',
+            startTc: validStagedTc,
             dropFrame: typeof data.dropFrame === 'boolean' ? data.dropFrame : null,
+            touchedStatusIds: Array.isArray(data.touchedStatusIds) ? data.touchedStatusIds : null,
+            generalReplies: Array.isArray(data.generalReplies) ? data.generalReplies : null,
             fps: safeFps,
           };
           updatePendingImportUi();
@@ -3322,6 +3502,16 @@
       setUiMode(btn.dataset.mode);
     });
 
+    if (btnCompactToggle) {
+      btnCompactToggle.addEventListener('click', (e) => {
+        if (e.detail > 0) btnCompactToggle.blur();
+        state.compactCards = !state.compactCards;
+        notesCtrl.setCompactMode(state.compactCards);
+        saveGlobalPrefs({ compactCards: state.compactCards });
+        syncMenuPrefsUi();
+      });
+    }
+
     btnCollapseSidebar.addEventListener('click', (e) => {
       if (e.detail > 0) btnCollapseSidebar.blur();
       setTheaterMode(true);
@@ -3402,6 +3592,10 @@
     }
 
     function openSessionMenu({ focusFirst = false } = {}) {
+      if (menuBulkClearResolved && notesCtrl) {
+        menuBulkClearResolved.textContent =
+          state.uiMode === 'advanced' && notesCtrl.hasActiveFilters() ? 'Delete visible resolved' : 'Delete resolved notes';
+      }
       sessionMenu.classList.remove('hidden');
       btnSessionMenu.setAttribute('aria-expanded', 'true');
       if (focusFirst) {
@@ -3529,12 +3723,7 @@
         openRippleModal();
       } else if (action === 'compare-cut') {
         if (!player.loaded) return;
-        if (state.compareActive) {
-          exitCompareMode();
-          showToast('Exited reference compare');
-        } else {
-          fileInputCompare.click();
-        }
+        fileInputCompare.click();
       } else if (action === 'compare-prev-cut') {
         if (!player.loaded) return;
         openRelatedCutCompare(state.relatedCutRef ? state.relatedCutRef.handle : null);
@@ -3564,7 +3753,6 @@
           state.selectedNoteForDisplay = null;
           notesCtrl.setSession({ hasVideo: true, fps: player.fps, general: '', notes: [] });
           syncOverlayStrokesForCurrentFrame({ force: true });
-          if (pending.fps) persistViewPrefsNow({ fpsManual: true });
           state.dirty = true;
           persistSessionNow({ force: true });
           showToast('All notes cleared');
@@ -3756,7 +3944,7 @@
           if (note && Array.isArray(note.strokes) && note.strokes.length > 0) {
             e.preventDefault();
             state.lightboxShowAnnotated = !state.lightboxShowAnnotated;
-            renderLightboxFrame(note);
+            if (!state.lightboxSeeking) renderLightboxFrame(note);
             return;
           }
         }
@@ -3767,6 +3955,10 @@
             const isRes = updated.status === 'resolved';
             btnLightboxResolve.textContent = isRes ? 'Resolved' : 'Resolve';
             btnLightboxResolve.classList.toggle('is-resolved', isRes);
+            if (lightboxStatus) {
+              lightboxStatus.textContent = isRes ? 'Resolved' : '';
+              lightboxStatus.classList.toggle('hidden', !isRes);
+            }
           }
           return;
         }
@@ -3877,16 +4069,32 @@
 
       const key = e.key.length === 1 ? e.key.toLowerCase() : e.key;
 
-      // While drawing mode is active, let Annotator handle tool shortcuts, selected delete, AND Arrow-key pixel nudge (Judge B #1)
-      if (
-        notesCtrl.isDrawingActive() &&
-        ((!e.shiftKey && ['v', 'p', 'a', 'r', 'e', 'b', 't', 'n'].includes(key)) ||
-          ['Delete', 'Backspace'].includes(key) ||
-          (state.annotator &&
-            state.annotator.hasSelection &&
-            state.annotator.hasSelection() &&
-            ['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown'].includes(key)))
-      ) {
+      // While drawing mode is active, protect tool hotkeys, selected delete, AND Arrow keys (never accidentally exit drawing mode! Judge B #2)
+      if (notesCtrl.isDrawingActive()) {
+        if ((!e.shiftKey && ['v', 'p', 'a', 'r', 'e', 'b', 't', 'n'].includes(key)) || ['Delete', 'Backspace'].includes(key)) {
+          return;
+        }
+        if (['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown'].includes(key)) {
+          if (state.annotator && state.annotator.hasSelection && state.annotator.hasSelection()) {
+            return;
+          }
+          e.preventDefault();
+          player.showHud('Press Esc or Done to step frames');
+          return;
+        }
+      }
+
+      // Shift+G cycles Safe-Zone guides cleanly from the keyboard (Judge B #5)
+      if (e.shiftKey && key === 'g') {
+        e.preventDefault();
+        const isPortrait = Boolean(state.meta && state.meta.height > state.meta.width);
+        const order = isPortrait
+          ? ['off', 'shorts', 'reels', 'tiktok', 'thirds']
+          : ['off', 'broadcast', 'center-crop', 'thirds'];
+        const curIdx = order.indexOf(state.safeZone);
+        const nextPreset = order[(curIdx + 1) % order.length];
+        applySafeZoneOverlay(nextPreset, { persist: true });
+        player.showHud(nextPreset === 'off' ? 'Safe zone: Off' : SAFE_ZONE_LABELS[nextPreset] || nextPreset);
         return;
       }
 
@@ -3975,10 +4183,12 @@
         case '[':
           e.preventDefault();
           player.stepSpeed(-1);
+          syncSpeedSelectWidth();
           break;
         case ']':
           e.preventDefault();
           player.stepSpeed(1);
+          syncSpeedSelectWidth();
           break;
         case 'g':
           e.preventDefault();

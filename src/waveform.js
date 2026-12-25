@@ -1053,6 +1053,7 @@
           sttsDeltas: [],
           sampleSizes: [],
           allUniformSize: -1, // -1 unset, >=1 uniform, 0 mixed
+          sampleCapHit: false,
           totalSamples: 0,
           totalAudioBytes: 0,
           curTick: 0,
@@ -1260,6 +1261,7 @@
                     ? track.pcmFrameBytes
                     : fallbackSize;
                 const isUniformPcmRun =
+                  !acc.sampleCapHit &&
                   track.isPcm &&
                   effSz > 0 &&
                   (acc.allUniformSize === -1 || acc.allUniformSize === effSz);
@@ -1269,25 +1271,46 @@
                   ? Math.min(sampleCount, maxFileSamples)
                   : Math.min(sampleCount, maxFileSamples, MAX_FMP4_SAMPLES);
                 runBytes = boundedRunSamples * effSz;
-                parsedSamples = isUniformPcmRun
-                  ? boundedRunSamples
-                  : Math.min(boundedRunSamples, remainingTrackSamples);
+                if (acc.sampleCapHit) {
+                  parsedSamples = 0;
+                } else {
+                  const needsBackfill = acc.allUniformSize > 0 && acc.allUniformSize !== effSz;
+                  if (needsBackfill && acc.totalSamples + boundedRunSamples > MAX_FMP4_SAMPLES) {
+                    acc.sampleCapHit = true;
+                    parsedSamples = 0;
+                  } else {
+                    parsedSamples = isUniformPcmRun
+                      ? boundedRunSamples
+                      : Math.min(boundedRunSamples, remainingTrackSamples);
+                  }
+                }
                 chunkBytes = parsedSamples * effSz;
                 chunkDur = parsedSamples * fallbackDur;
 
                 if (parsedSamples > 0 && chunkBytes > 0 && runOffset >= 0 && runOffset < file.size) {
-                  pushStts(acc, parsedSamples, fallbackDur);
                   if (acc.allUniformSize === -1) {
                     acc.allUniformSize = effSz;
                   } else if (acc.allUniformSize !== effSz) {
                     if (acc.allUniformSize > 0) {
-                      const prev = acc.allUniformSize;
-                      for (let k = 0; k < acc.totalSamples; k++) acc.sampleSizes.push(prev);
+                      if (acc.totalSamples + parsedSamples > MAX_FMP4_SAMPLES) {
+                        acc.sampleCapHit = true;
+                        parsedSamples = 0;
+                        chunkBytes = 0;
+                        chunkDur = 0;
+                      } else {
+                        const prev = acc.allUniformSize;
+                        for (let k = 0; k < acc.totalSamples; k++) acc.sampleSizes.push(prev);
+                        acc.allUniformSize = 0;
+                      }
+                    } else {
+                      acc.allUniformSize = 0;
                     }
-                    acc.allUniformSize = 0;
                   }
-                  if (acc.allUniformSize === 0) {
-                    for (let s = 0; s < parsedSamples; s++) acc.sampleSizes.push(effSz);
+                  if (parsedSamples > 0) {
+                    pushStts(acc, parsedSamples, fallbackDur);
+                    if (acc.allUniformSize === 0) {
+                      for (let s = 0; s < parsedSamples; s++) acc.sampleSizes.push(effSz);
+                    }
                   }
                 }
               } else {
@@ -1297,7 +1320,15 @@
                   Math.floor(avail / entryBytes),
                   MAX_FMP4_SAMPLES,
                 );
-                parsedSamples = Math.min(boundedRunSamples, remainingTrackSamples);
+                if (
+                  acc.sampleCapHit ||
+                  (acc.allUniformSize > 0 && acc.totalSamples + boundedRunSamples > MAX_FMP4_SAMPLES)
+                ) {
+                  acc.sampleCapHit = true;
+                  parsedSamples = 0;
+                } else {
+                  parsedSamples = Math.min(boundedRunSamples, remainingTrackSamples);
+                }
                 const runSizes = parsedSamples > 0 ? new Uint32Array(parsedSamples) : null;
                 const runDurs = parsedSamples > 0 ? new Uint32Array(parsedSamples) : null;
 
@@ -1335,15 +1366,24 @@
 
                 if (parsedSamples > 0 && chunkBytes > 0 && runOffset >= 0 && runOffset < file.size) {
                   if (acc.allUniformSize > 0) {
-                    const prev = acc.allUniformSize;
-                    for (let k = 0; k < acc.totalSamples; k++) acc.sampleSizes.push(prev);
-                    acc.allUniformSize = 0;
+                    if (acc.totalSamples + parsedSamples > MAX_FMP4_SAMPLES) {
+                      acc.sampleCapHit = true;
+                      parsedSamples = 0;
+                      chunkBytes = 0;
+                      chunkDur = 0;
+                    } else {
+                      const prev = acc.allUniformSize;
+                      for (let k = 0; k < acc.totalSamples; k++) acc.sampleSizes.push(prev);
+                      acc.allUniformSize = 0;
+                    }
                   } else if (acc.allUniformSize === -1) {
                     acc.allUniformSize = 0;
                   }
-                  for (let s = 0; s < parsedSamples; s++) {
-                    acc.sampleSizes.push(runSizes[s]);
-                    pushStts(acc, 1, runDurs[s]);
+                  if (parsedSamples > 0) {
+                    for (let s = 0; s < parsedSamples; s++) {
+                      acc.sampleSizes.push(runSizes[s]);
+                      pushStts(acc, 1, runDurs[s]);
+                    }
                   }
                 }
               }
@@ -1427,6 +1467,7 @@
       track.totalAudioBytes = acc.totalAudioBytes;
       track.totalTrackDurSec =
         track.timescale > 0 && spanTicks > 0 ? spanTicks / track.timescale : 0;
+      track.sampleCapHit = Boolean(acc.sampleCapHit);
     });
   }
 
@@ -2472,20 +2513,21 @@
       const { dur, totalBins, peaks } = computeBins(audioBufDur, durationSec, audioBufDur);
       const channels = audioBuf.numberOfChannels;
       const len = audioBuf.length;
-      const samplesPerBin = Math.max(1, Math.floor(len / totalBins));
 
-      for (let ch = 0; ch < channels; ch++) {
-        const data = audioBuf.getChannelData(ch);
-        for (let b = 0; b < totalBins; b++) {
-          const start = b * samplesPerBin;
-          const end = Math.min(len, start + samplesPerBin);
-          const stride = Math.max(1, Math.floor((end - start) / 48));
-          let max = peaks[b];
-          for (let i = start; i < end; i += stride) {
-            const v = Math.abs(data[i]);
-            if (v > max) max = v;
+      if (len > 0) {
+        for (let ch = 0; ch < channels; ch++) {
+          const data = audioBuf.getChannelData(ch);
+          for (let b = 0; b < totalBins; b++) {
+            const start = Math.floor((b * len) / totalBins);
+            const end = Math.max(start + 1, Math.min(len, Math.floor(((b + 1) * len) / totalBins)));
+            const stride = Math.max(1, Math.floor((end - start) / 48));
+            let max = peaks[b];
+            for (let i = start; i < end; i += stride) {
+              const v = Math.abs(data[i]);
+              if (v > max) max = v;
+            }
+            peaks[b] = max;
           }
-          peaks[b] = max;
         }
       }
       audioBuf = null;

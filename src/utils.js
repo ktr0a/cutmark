@@ -4,7 +4,7 @@
 
   const Cutmark = (global.Cutmark = global.Cutmark || {});
 
-  Cutmark.VERSION = '8.0.0';
+  Cutmark.VERSION = '9.0.0';
 
   Cutmark.PRIORITIES = [
     { id: 'must', label: 'Must', color: '#e05252', shortcut: '1' },
@@ -114,15 +114,33 @@
     return formatTimecode(frame, fps).replace(/[:.]/g, '-');
   }
 
+  function isValidStartTc(str) {
+    return typeof str === 'string' && /^\d{1,2}:\d{1,2}:\d{1,2}[:;]\d{1,2}$/.test(str.trim());
+  }
+
+  function normalizeStartTcSeparator(str, dropFrame) {
+    if (!isValidStartTc(str)) return String(str || '').trim();
+    return str.trim().replace(/[:;](\d{1,2})$/, `${dropFrame ? ';' : ':'}$1`);
+  }
+
   function getDropFrameInfo(fps) {
     const fpsNum = Number(fps) > 0 ? Number(fps) : 30;
     if (Math.abs(fpsNum - 29.97) < 0.015 || Math.abs(fpsNum - 30000 / 1001) < 0.015) {
-      return { supported: true, nominalFps: 30, dropFrames: 2 };
+      return { supported: true, nominalFps: 30, dropFrames: 2, framesPer24Hr: 2589408 };
     }
     if (Math.abs(fpsNum - 59.94) < 0.015 || Math.abs(fpsNum - 60000 / 1001) < 0.015) {
-      return { supported: true, nominalFps: 60, dropFrames: 4 };
+      return { supported: true, nominalFps: 60, dropFrames: 4, framesPer24Hr: 5178816 };
     }
-    return { supported: false, nominalFps: Math.max(1, Math.round(fpsNum)), dropFrames: 0 };
+    const nominalFps = Math.max(1, Math.round(fpsNum));
+    return { supported: false, nominalFps, dropFrames: 0, framesPer24Hr: nominalFps * 86400 };
+  }
+
+  function getFramesPer24Hr(fps, dropFrame) {
+    const dfInfo = getDropFrameInfo(fps);
+    if (dropFrame && dfInfo && dfInfo.supported) {
+      return dfInfo.framesPer24Hr;
+    }
+    return Math.max(1, Math.round(fps || 30)) * 86400;
   }
 
   function parseStartTcToFrames(str, fps, dropFrame) {
@@ -135,10 +153,13 @@
     const sep = match[4];
     const dfInfo = getDropFrameInfo(fps);
     const nominalFps = dfInfo.nominalFps;
-    const frames = clamp(parseInt(match[5], 10), 0, Math.max(0, nominalFps - 1));
-    const dfFlag =
-      typeof dropFrame === 'object' && dropFrame !== null ? Boolean(dropFrame.dropFrame) : Boolean(dropFrame);
-    const useDf = dfInfo.supported && (sep === ';' || dfFlag);
+    let frames = clamp(parseInt(match[5], 10), 0, Math.max(0, nominalFps - 1));
+    const dfOpt =
+      typeof dropFrame === 'object' && dropFrame !== null ? dropFrame.dropFrame : dropFrame;
+    const useDf = Boolean(dfInfo && dfInfo.supported) && (dfOpt === true || (dfOpt == null && sep === ';'));
+    if (useDf && secs === 0 && mins % 10 !== 0 && frames < dfInfo.dropFrames) {
+      frames = dfInfo.dropFrames;
+    }
     const totalMinutes = hrs * 60 + mins;
     const rawFrames = (hrs * 3600 + mins * 60 + secs) * nominalFps + frames;
     if (useDf) {
@@ -942,6 +963,12 @@
     if (!ok) {
       const existing = listSavedSessions();
       const evictable = existing.filter((item) => item && item.fingerprint && item.fingerprint !== fingerprint);
+      let currentChars = 0;
+      try {
+        currentChars = (localStorage.getItem(sessionKey) || '').length;
+      } catch {
+        currentChars = 0;
+      }
       let totalEvictableChars = 0;
       for (const e of evictable) {
         try {
@@ -952,7 +979,7 @@
           // ignore
         }
       }
-      if (totalEvictableChars + 8192 < serialized.length) {
+      if (totalEvictableChars + currentChars + 8192 < serialized.length) {
         return false;
       }
 
@@ -1215,7 +1242,7 @@
               }))
           : [];
 
-        return {
+        const outNote = {
           id,
           frame,
           endFrame,
@@ -1228,6 +1255,10 @@
           replies,
           createdAt: n.createdAt || n.created || new Date().toISOString(),
         };
+        if (typeof n.statusUpdatedAt === 'string' && n.statusUpdatedAt.trim()) {
+          outNote.statusUpdatedAt = n.statusUpdatedAt.trim();
+        }
+        return outNote;
       });
   }
 
@@ -1286,7 +1317,10 @@
     noteDisplayColor,
     formatTimecode,
     formatTimecodeFilename,
+    isValidStartTc,
+    normalizeStartTcSeparator,
     getDropFrameInfo,
+    getFramesPer24Hr,
     parseStartTcToFrames,
     formatSmpteTimecode,
     formatSessionTimecode,

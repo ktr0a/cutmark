@@ -71,7 +71,7 @@
             <button class="dropdown-item" type="button" role="menuitem" data-menu-action="save-json">Save session JSON</button>
             <button class="dropdown-item" type="button" role="menuitem" data-menu-action="copy-md">Copy Markdown summary</button>
             <button class="dropdown-item" type="button" role="menuitem" data-menu-action="ripple-shift">Ripple-shift timestamps…</button>
-            <button class="dropdown-item" type="button" role="menuitem" data-menu-action="compare-cut">Compare with reference cut…</button>
+            <button id="menu-compare-cut" class="dropdown-item" type="button" role="menuitem" data-menu-action="compare-cut">Compare with reference cut…</button>
             <button id="menu-compare-prev" class="dropdown-item hidden" type="button" role="menuitem" data-menu-action="compare-prev-cut">Compare with previous cut</button>
 
             <div class="dropdown-sep" role="separator"></div>
@@ -258,18 +258,19 @@
             <div class="compare-bar-center">
               <span class="compare-meta-label">Ref offset</span>
               <div class="compare-offset-group">
-                <button class="tbtn tbtn-mono compare-off-btn" type="button" data-compare-offset="-10">-10f</button>
-                <button class="tbtn tbtn-mono compare-off-btn" type="button" data-compare-offset="-1">-1f</button>
+                <button class="tbtn tbtn-mono compare-off-btn" type="button" data-compare-offset="-10" title="Shift -10 frames (Shift+click for -1s)">-10f</button>
+                <button class="tbtn tbtn-mono compare-off-btn" type="button" data-compare-offset="-1" title="Shift -1 frame">-1f</button>
                 <button id="compare-offset-readout" class="compare-offset-readout" type="button" title="Click to type offset (e.g. -12s or -360f)">0f</button>
                 <input id="compare-offset-input" class="compare-offset-input hidden" type="text" spellcheck="false" autocomplete="off" placeholder="-12s or -360" aria-label="Reference offset in seconds or frames">
-                <button class="tbtn tbtn-mono compare-off-btn" type="button" data-compare-offset="1">+1f</button>
-                <button class="tbtn tbtn-mono compare-off-btn" type="button" data-compare-offset="10">+10f</button>
+                <button class="tbtn tbtn-mono compare-off-btn" type="button" data-compare-offset="1" title="Shift +1 frame">+1f</button>
+                <button class="tbtn tbtn-mono compare-off-btn" type="button" data-compare-offset="10" title="Shift +10 frames (Shift+click for +1s)">+10f</button>
               </div>
+              <button id="btn-compare-shift-notes" class="btn btn-xs btn-ghost compare-util-btn compare-shift-btn hidden" type="button" title="Shift all notes to match this cut alignment"></button>
             </div>
             <div class="compare-bar-right">
               <span id="compare-ref-name" class="compare-ref-name"></span>
               <span class="compare-sep" aria-hidden="true"></span>
-              <button id="btn-compare-snapshot" class="btn btn-xs btn-ghost compare-util-btn" type="button" title="Save A | B comparison snapshot as JPEG">Snapshot A|B</button>
+              <button id="btn-compare-snapshot" class="btn btn-xs btn-ghost compare-util-btn" type="button" title="Save A / B comparison snapshot as JPEG">Snapshot A / B</button>
               <button id="btn-compare-exit" class="btn btn-xs btn-secondary" type="button">Exit compare</button>
             </div>
           </div>
@@ -419,6 +420,11 @@
                 <circle cx="7" cy="7" r="4.3"/><line x1="10.2" y1="10.2" x2="13.8" y2="13.8"/>
               </svg>
             </button>
+            <button id="btn-compact-toggle" class="tbtn tbtn-xs hidden" type="button" title="Toggle compact note list" aria-label="Toggle compact note list" aria-pressed="false">
+              <svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true">
+                <line x1="2.5" y1="4.2" x2="13.5" y2="4.2"/><line x1="2.5" y1="8" x2="13.5" y2="8"/><line x1="2.5" y1="11.8" x2="13.5" y2="11.8"/>
+              </svg>
+            </button>
             <button id="btn-collapse-sidebar" class="tbtn tbtn-xs" type="button" title="Hide sidebar (\)" aria-label="Hide sidebar">
               <svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                 <polyline points="6 3.5 10.5 8 6 12.5"/>
@@ -464,6 +470,7 @@
               <input id="filter-adv-search" class="filter-search" type="search" placeholder="Search notes…" aria-label="Search notes">
               <button id="btn-filter-drawn" class="fpill fpill-toggle" type="button" aria-pressed="false" title="Show only notes with drawings">Drawn</button>
               <button id="btn-filter-ranges" class="fpill fpill-toggle" type="button" aria-pressed="false" title="Show only In/Out range notes">Ranges</button>
+              <button id="btn-filter-reset" class="fpill fpill-reset hidden" type="button" title="Clear all active filters">Reset</button>
             </div>
             <div class="filter-select-grid">
               <select id="filter-status" class="filter-select studio-select" aria-label="Filter by status">
@@ -574,7 +581,7 @@
             <!-- Advanced Mode: Compact expandable metadata summary pill -->
             <button id="btn-adv-meta-toggle" class="adv-meta-pill hidden" type="button" aria-expanded="false" aria-controls="composer-adv-meta" title="Choose priority and category">
               <span id="adv-meta-dot" class="meta-dot"></span>
-              <span id="adv-meta-label">Should / Other</span>
+              <span id="adv-meta-label">Should · Other</span>
               <svg class="adv-meta-chev" viewBox="0 0 12 12" width="10" height="10" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                 <polyline points="3 7.5 6 4.5 9 7.5"/>
               </svg>
@@ -737,21 +744,21 @@
               <input id="chk-export-dropframe" class="studio-check" type="checkbox">
               <span>Drop-Frame timecode (;) for 29.97 / 59.94 fps <span id="export-dropframe-reason" class="df-reason hidden"></span></span>
             </label>
+          </div>
+        </div>
 
-            <div class="direct-export-row">
-              <span class="field-label direct-export-label">
-                <svg viewBox="0 0 14 14" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                  <path d="M7 2.2v6.6M4.3 6.3 7 9l2.7-2.7M2.5 11.5h9"/>
-                </svg>
-                <span>Download marker only</span>
-              </span>
-              <div class="direct-export-btns">
-                <button id="btn-export-direct-edl" class="btn btn-xs btn-secondary" type="button" title="Download DaVinci Resolve markers.edl without zipping">.edl</button>
-                <button id="btn-export-direct-xml" class="btn btn-xs btn-secondary" type="button" title="Download Premiere Pro markers.xml without zipping">.xml</button>
-                <button id="btn-export-direct-fcpxml" class="btn btn-xs btn-secondary" type="button" title="Download Final Cut Pro markers.fcpxml without zipping">.fcpxml</button>
-                <button id="btn-export-direct-csv" class="btn btn-xs btn-secondary" type="button" title="Download markers.csv without zipping">.csv</button>
-              </div>
-            </div>
+        <div id="direct-marker-row" class="direct-export-row">
+          <span class="field-label direct-export-label">
+            <svg viewBox="0 0 14 14" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M7 2.2v6.6M4.3 6.3 7 9l2.7-2.7M2.5 11.5h9"/>
+            </svg>
+            <span>Download marker only</span>
+          </span>
+          <div class="direct-export-btns">
+            <button id="btn-export-direct-edl" class="btn btn-xs btn-secondary" type="button" title="Download DaVinci Resolve EDL markers without zipping">.edl</button>
+            <button id="btn-export-direct-xml" class="btn btn-xs btn-secondary" type="button" title="Download Premiere Pro XML markers without zipping">.xml</button>
+            <button id="btn-export-direct-fcpxml" class="btn btn-xs btn-secondary" type="button" title="Download Final Cut Pro FCPXML markers without zipping">.fcpxml</button>
+            <button id="btn-export-direct-csv" class="btn btn-xs btn-secondary" type="button" title="Download CSV markers without zipping">.csv</button>
           </div>
         </div>
 
@@ -860,13 +867,16 @@
             <span id="lightbox-frame" class="lightbox-frame"></span>
           </h2>
           <span id="lightbox-badge" class="lightbox-badge hidden"></span>
+          <span id="lightbox-cat" class="lightbox-cat hidden"></span>
+          <span id="lightbox-status" class="lightbox-status hidden"></span>
           <span id="lightbox-index" class="lightbox-index"></span>
         </div>
         <div class="lightbox-controls">
           <div class="lightbox-util-group">
-            <button id="btn-lightbox-zoom" class="btn btn-xs btn-ghost" type="button" title="Toggle Fit / 1:1 pixel zoom (Z)">
+            <button id="btn-lightbox-zoom" class="btn btn-xs btn-ghost lightbox-zoom-pill" type="button" title="Toggle Fit / 1:1 pixel zoom (Z)">
               <svg viewBox="0 0 14 14" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" aria-hidden="true">
-                <circle cx="6.2" cy="6.2" r="4.1"/><line x1="9.3" y1="9.3" x2="12.4" y2="12.4"/>
+                <circle cx="6.1" cy="6.1" r="4.1"/><line x1="9.2" y1="9.2" x2="12.4" y2="12.4"/>
+                <line x1="4.4" y1="6.1" x2="7.8" y2="6.1"/><line x1="6.1" y1="4.4" x2="6.1" y2="7.8"/>
               </svg>
               <span id="lightbox-zoom-label">1:1</span>
             </button>
@@ -927,6 +937,7 @@
             <div><dt><kbd>Shift</kbd>+Drag</dt><dd>Paint range on timeline</dd></div>
             <div><dt><kbd>+</kbd> / <kbd>-</kbd> / <kbd>0</kbd></dt><dd>Zoom timeline in / out / fit</dd></div>
             <div><dt><kbd>M</kbd> / <kbd>F</kbd> / <kbd>\</kbd></dt><dd>Mute / Fullscreen / Hide sidebar</dd></div>
+            <div><dt><kbd>Shift</kbd>+<kbd>G</kbd></dt><dd>Toggle / cycle safe-zone guides</dd></div>
             <div><dt><kbd>B</kbd> / <kbd>Shift</kbd>+<kbd>A</kbd></dt><dd>Flash Reference B / toggle Audio A–B (Compare)</dd></div>
           </dl>
         </div>

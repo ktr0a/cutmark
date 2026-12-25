@@ -3,9 +3,8 @@
   'use strict';
 
   const Cutmark = (global.Cutmark = global.Cutmark || {});
-  const { clamp, formatTimecode, formatDuration, noteDisplayColor } = Cutmark.utils;
+  const { clamp, formatTimecode, noteDisplayColor } = Cutmark.utils;
 
-  const RULER_H = 20;
   const TRACK_PAD_X = 8;
   const RANGE_LANE_H = 5;
   const RANGE_MAX_LANES = 3;
@@ -200,6 +199,10 @@
 
     get maxZoom() {
       return Math.max(20, Math.min(400, Math.ceil(this.totalFrames / 25)));
+    }
+
+    _getRulerH() {
+      return this._width <= 640 ? 24 : 20;
     }
 
     _invalidateWaveCache() {
@@ -677,9 +680,10 @@
       if (typeof document === 'undefined' || !document.createElement) return false;
 
       const dpr = Math.max(1, this._dpr || 1);
+      const rulerH = this._getRulerH();
       const pw = Math.max(1, Math.round(w * dpr));
       const ph = Math.max(1, Math.round(h * dpr));
-      const key = `${pw}|${ph}|${dpr}|${this.viewStart.toFixed(4)}|${this.viewSpan.toFixed(4)}|${this.fps}|${this.waveformPerSecond}|${this._wavePeaksVersion}|${peaks.length}`;
+      const key = `${pw}|${ph}|${dpr}|${rulerH}|${this.viewStart.toFixed(4)}|${this.viewSpan.toFixed(4)}|${this.fps}|${this.waveformPerSecond}|${this._wavePeaksVersion}|${peaks.length}`;
 
       if (this._waveCacheKey === key && this._waveNeutralCanvas && this._wavePlayedCanvas) {
         return true;
@@ -770,6 +774,40 @@
       return clamp(ctrlW + 10, 0, w * 0.65);
     }
 
+    _buildPointClusters(pointNotes, w) {
+      // Cluster visible point notes separately from dimmed point notes so hidden notes never split visible clusters
+      const visiblePts = [];
+      const dimmedPts = [];
+      for (const n of pointNotes) {
+        const x = this.frameToX(n.frame);
+        if (x < -10 || x > w + 10) continue;
+        const isVis = this.filteredIds.has(n.id);
+        (isVis ? visiblePts : dimmedPts).push({ note: n, x, visible: isVis });
+      }
+      visiblePts.sort((a, b) => a.x - b.x);
+      dimmedPts.sort((a, b) => a.x - b.x);
+
+      const clusters = [
+        ...this._clusterPoints(dimmedPts, false),
+        ...this._clusterPoints(visiblePts, true),
+      ];
+
+      // Render dimmed first (0), visible non-active second (1), active cluster on top (2)
+      clusters.sort((a, b) => {
+        const aRank = a.items.some((i) => i.note.id === this.activeNoteId) ? 2 : a.visible ? 1 : 0;
+        const bRank = b.items.some((i) => i.note.id === this.activeNoteId) ? 2 : b.visible ? 1 : 0;
+        return aRank - bRank;
+      });
+      return clusters;
+    }
+
+    _getPointMarkerY(pointTop, pointH) {
+      const canvasH = pointTop + pointH;
+      const maxMidY = canvasH - 4 - 6.5;
+      const minMidY = Math.min(pointTop + 7, maxMidY);
+      return clamp(Math.round(pointTop + pointH * 0.46), minMidY, maxMidY);
+    }
+
     _renderNow() {
       if (this._overviewDirty && this.zoom > 1.001) {
         this._renderOverviewTicks();
@@ -778,6 +816,8 @@
       const w = this._width;
       const h = this._height;
       if (!w || !h) return;
+
+      const rulerH = this._getRulerH();
 
       const rangeNotes = [];
       const pointNotes = [];
@@ -791,6 +831,7 @@
 
       const { items: packedRanges, laneCount } = this._layoutRangeNotes(rangeNotes, w);
       const rangeTrackH = laneCount > 0 ? laneCount * RANGE_LANE_H + 2 : 0;
+      const pointClusters = this._buildPointClusters(pointNotes, w);
 
       const ctx = this.ctx;
       ctx.save();
@@ -800,15 +841,17 @@
       ctx.fillRect(0, 0, w, h);
 
       const markerBottomPad = 4;
-      const waveTop = RULER_H;
+      const waveTop = rulerH;
       const markerAreaH = rangeTrackH + MARKERS_H + markerBottomPad;
       const rangeTrackTop = Math.max(waveTop + 14, h - markerAreaH);
       const pointTrackTop = rangeTrackTop + rangeTrackH;
+      const pointH = h - pointTrackTop;
+      const pointMidY = this._getPointMarkerY(pointTrackTop, pointH);
       const waveH = Math.max(12, rangeTrackTop - waveTop);
 
-      this._drawRuler(ctx, w, RULER_H);
+      this._drawRuler(ctx, w, rulerH);
       this._drawWaveform(ctx, w, waveTop, waveH);
-      this._drawRange(ctx, w, RULER_H, h - RULER_H);
+      this._drawRange(ctx, w, rulerH, h - rulerH);
 
       // Marker lane background sits beneath the vertical playhead line so markers draw cleanly on top of the line
       ctx.fillStyle = COLOR_MARKER_BG;
@@ -825,11 +868,20 @@
       const playheadStemX = playheadVisible ? Math.round(playheadX) + 0.5 : null;
 
       if (playheadVisible) {
+        let stemEndY = Math.max(10, h - 4);
+        if (this.activeNoteId !== null && this.activeNoteId !== undefined) {
+          const activeCluster = pointClusters.find((cl) =>
+            cl.items.some((it) => it.note.id === this.activeNoteId),
+          );
+          if (activeCluster && Math.abs(activeCluster.cx - playheadX) <= 2) {
+            stemEndY = Math.max(10, Math.min(stemEndY, pointMidY));
+          }
+        }
         ctx.strokeStyle = 'rgba(242, 240, 235, 0.92)';
         ctx.lineWidth = 1;
         ctx.beginPath();
         ctx.moveTo(playheadStemX, 10);
-        ctx.lineTo(playheadStemX, h);
+        ctx.lineTo(playheadStemX, stemEndY);
         ctx.stroke();
       }
 
@@ -840,16 +892,17 @@
         rangeTrackTop,
         rangeTrackH,
         pointTrackTop,
-        h - pointTrackTop,
+        pointH,
         packedRanges,
         pointNotes,
+        pointClusters,
       );
 
       if (this._hoverX !== null && !this._dragMode && this.loaded) {
         ctx.strokeStyle = 'rgba(242, 240, 235, 0.22)';
         ctx.lineWidth = 1;
         ctx.beginPath();
-        ctx.moveTo(this._hoverX + 0.5, RULER_H);
+        ctx.moveTo(this._hoverX + 0.5, rulerH);
         ctx.lineTo(this._hoverX + 0.5, h);
         ctx.stroke();
       }
@@ -870,8 +923,9 @@
     }
 
     _drawRuler(ctx, w, h) {
+      const rulerH = Number.isFinite(h) ? h : this._getRulerH();
       ctx.fillStyle = COLOR_RULER_BG;
-      ctx.fillRect(0, 0, w, h);
+      ctx.fillRect(0, 0, w, rulerH);
 
       if (this.loaded) {
         const usableW = Math.max(1, w - TRACK_PAD_X * 2);
@@ -894,6 +948,7 @@
         const rightSafeX = this._getRulerControlsClearance(w);
         const playheadX = this.frameToX(this.currentFrame);
         const labelClearance = useSessionTc ? (stepSec < 1 ? 72 : 56) : 36;
+        const labelY = Math.max(4, Math.round((rulerH - 12) / 2));
 
         ctx.font = '10px "Cascadia Mono", "SF Mono", Consolas, monospace';
         ctx.textBaseline = 'top';
@@ -907,8 +962,8 @@
           ctx.strokeStyle = COLOR_RULER_TICK;
           ctx.lineWidth = 1;
           ctx.beginPath();
-          ctx.moveTo(Math.round(x) + 0.5, h - 6);
-          ctx.lineTo(Math.round(x) + 0.5, h);
+          ctx.moveTo(Math.round(x) + 0.5, rulerH - 6);
+          ctx.lineTo(Math.round(x) + 0.5, rulerH);
           ctx.stroke();
 
           const overlapsPlayhead = x + 4 < playheadX + 8 && x + labelClearance > playheadX - 8;
@@ -925,12 +980,10 @@
                   : this._fmtTc(f);
               label = stepSec >= 1 ? smpte.replace(/[:;]\d{2}$/, '') : smpte;
             } else {
-              label =
-                stepSec < 1
-                  ? formatTimecode(f, this.fps)
-                  : formatDuration(Math.floor(t));
+              const tc = formatTimecode(f, this.fps);
+              label = stepSec >= 1 ? tc.replace(/\.\d+$/, '') : tc;
             }
-            ctx.fillText(label, x + 4, 4);
+            ctx.fillText(label, x + 4, labelY);
           }
         }
 
@@ -943,8 +996,8 @@
           for (let f = fStart; f <= fEnd; f++) {
             const x = Math.round(this.frameToX(f)) + 0.5;
             if (rightSafeX > 0 && x >= w - rightSafeX + 4) continue;
-            ctx.moveTo(x, h - 3);
-            ctx.lineTo(x, h);
+            ctx.moveTo(x, rulerH - 3);
+            ctx.lineTo(x, rulerH);
           }
           ctx.stroke();
         }
@@ -952,8 +1005,8 @@
 
       ctx.strokeStyle = COLOR_HAIRLINE;
       ctx.beginPath();
-      ctx.moveTo(0, h - 0.5);
-      ctx.lineTo(w, h - 0.5);
+      ctx.moveTo(0, rulerH - 0.5);
+      ctx.lineTo(w, rulerH - 0.5);
       ctx.stroke();
     }
 
@@ -1073,7 +1126,7 @@
       drawBracket(outVisualFrame, false);
     }
 
-    _drawMarkers(ctx, w, waveTop, rangeTop, rangeTrackH, pointTop, pointH, packedRanges, pointNotes) {
+    _drawMarkers(ctx, w, waveTop, rangeTop, rangeTrackH, pointTop, pointH, packedRanges, pointNotes, prebuiltClusters) {
       this._rangeHits = [];
       this._pointHits = [];
 
@@ -1095,6 +1148,8 @@
         const rw = item.rw;
         const barY = rangeTop + 2 + item.lane * RANGE_LANE_H;
         const barH = 4;
+        const barMidY = barY + barH / 2;
+        const hasDraw = Array.isArray(n.strokes) && n.strokes.length > 0;
 
         ctx.save();
         if (isActive) {
@@ -1102,6 +1157,18 @@
           ctx.globalAlpha = 0.13;
           ctx.fillRect(rx, waveTop, rw, rangeTop - waveTop);
         }
+        // Subtle vertical start cue line into the waveform at the range start edge
+        if (rx >= 0 && rx <= w) {
+          const cueX = Math.round(rx) + 0.5;
+          ctx.strokeStyle = color;
+          ctx.globalAlpha = isActive ? 0.55 : isVisible ? (isDone ? 0.12 : 0.26) : 0.06;
+          ctx.lineWidth = isActive ? 1.5 : 1;
+          ctx.beginPath();
+          ctx.moveTo(cueX, waveTop);
+          ctx.lineTo(cueX, rangeTop);
+          ctx.stroke();
+        }
+
         ctx.globalAlpha = alpha;
         ctx.fillStyle = color;
         roundedRectPath(ctx, rx, barY, rw, barH, 2);
@@ -1109,6 +1176,24 @@
         if (isActive) {
           ctx.strokeStyle = '#f2f0eb';
           ctx.lineWidth = 1.2;
+          ctx.stroke();
+        }
+        if (hasDraw) {
+          const pipX = clamp(rx, 4, Math.max(4, w - 4));
+          const pipR = 2.3;
+          ctx.globalAlpha = isDone
+            ? isVisible
+              ? 0.65
+              : 0.24
+            : isVisible
+              ? 0.98
+              : 0.28;
+          ctx.beginPath();
+          ctx.arc(pipX, barMidY, pipR, 0, Math.PI * 2);
+          ctx.fillStyle = '#eeece6';
+          ctx.fill();
+          ctx.strokeStyle = '#16181d';
+          ctx.lineWidth = 1.3;
           ctx.stroke();
         }
         ctx.restore();
@@ -1125,33 +1210,11 @@
       }
 
       // 2. Cluster visible point notes separately from dimmed point notes so hidden notes never split visible clusters
-      const visiblePts = [];
-      const dimmedPts = [];
-      for (const n of pointNotes) {
-        const x = this.frameToX(n.frame);
-        if (x < -10 || x > w + 10) continue;
-        const isVis = this.filteredIds.has(n.id);
-        (isVis ? visiblePts : dimmedPts).push({ note: n, x, visible: isVis });
-      }
-      visiblePts.sort((a, b) => a.x - b.x);
-      dimmedPts.sort((a, b) => a.x - b.x);
+      const clusters = Array.isArray(prebuiltClusters)
+        ? prebuiltClusters
+        : this._buildPointClusters(pointNotes, w);
 
-      const clusters = [
-        ...this._clusterPoints(dimmedPts, false),
-        ...this._clusterPoints(visiblePts, true),
-      ];
-
-      // Render dimmed first (0), visible non-active second (1), active cluster on top (2)
-      clusters.sort((a, b) => {
-        const aRank = a.items.some((i) => i.note.id === this.activeNoteId) ? 2 : a.visible ? 1 : 0;
-        const bRank = b.items.some((i) => i.note.id === this.activeNoteId) ? 2 : b.visible ? 1 : 0;
-        return aRank - bRank;
-      });
-
-      const canvasH = pointTop + pointH;
-      const maxMidY = canvasH - 4 - 6.5;
-      const minMidY = Math.min(pointTop + 7, maxMidY);
-      const midY = clamp(Math.round(pointTop + pointH * 0.46), minMidY, maxMidY);
+      const midY = this._getPointMarkerY(pointTop, pointH);
 
       for (const cl of clusters) {
         const notes = cl.items.map((i) => i.note);
@@ -1224,29 +1287,24 @@
           }
 
           if (hasDraw) {
-            const dOff = isActive ? 5.6 : 4.4;
-            const dx = x + dOff;
-            const dy = midY - dOff;
-            const ds = 2.2;
+            const pipX = x + r * 0.78;
+            const pipY = midY - r * 0.78;
+            const pipR = 2.4;
             ctx.save();
             ctx.globalAlpha = isSingleDone
               ? cl.visible
-                ? 0.55
-                : 0.22
+                ? 0.65
+                : 0.24
               : cl.visible
-                ? 0.95
+                ? 0.98
                 : 0.28;
             ctx.beginPath();
-            ctx.moveTo(dx, dy - ds);
-            ctx.lineTo(dx + ds, dy);
-            ctx.lineTo(dx, dy + ds);
-            ctx.lineTo(dx - ds, dy);
-            ctx.closePath();
-            ctx.strokeStyle = '#0d0e11';
-            ctx.lineWidth = 1;
-            ctx.stroke();
+            ctx.arc(pipX, pipY, pipR, 0, Math.PI * 2);
             ctx.fillStyle = '#eeece6';
             ctx.fill();
+            ctx.strokeStyle = '#16181d';
+            ctx.lineWidth = 1.4;
+            ctx.stroke();
             ctx.restore();
           }
 
@@ -1302,7 +1360,8 @@
     }
 
     _hitTestRangeHandle(x, y) {
-      if (y < RULER_H || y > RULER_H + 22) return null;
+      const rulerH = this._getRulerH();
+      if (y < rulerH || y > rulerH + 22) return null;
       const { inFrame } = this.range;
       const outVisualFrame = this._getRangeOutVisualFrame();
       if (inFrame !== null && Math.abs(x - this.frameToX(inFrame)) <= 10) return 'handle-in';
@@ -1435,9 +1494,20 @@
       const winW = typeof window !== 'undefined' ? window.innerWidth : 1024;
       const winH = typeof window !== 'undefined' ? window.innerHeight : 768;
 
+      const anchorRect =
+        this.hoverAnchorEl && typeof this.hoverAnchorEl.getBoundingClientRect === 'function'
+          ? this.hoverAnchorEl.getBoundingClientRect()
+          : null;
+      const hasValidAnchorRect =
+        Boolean(anchorRect) &&
+        Number.isFinite(anchorRect.top) &&
+        (anchorRect.height > 0 || anchorRect.width > 0);
+
       const popLeft = clamp(anchorClientX - popW / 2, 8, Math.max(8, winW - popW - 8));
       const maxBottom = Math.max(8, winH - popH - 8);
-      const bottom = clamp(winH - targetBottomY, 8, maxBottom);
+      const bottom = hasValidAnchorRect
+        ? Math.max(8, winH - anchorRect.top + 8)
+        : clamp(winH - targetBottomY, 8, maxBottom);
       const caretX = Math.round(clamp(anchorClientX - popLeft, 18, Math.max(18, popW - 18)));
 
       pop.style.left = `${Math.round(popLeft)}px`;

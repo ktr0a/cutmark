@@ -67,8 +67,17 @@
     const sep = match[4];
     const dfInfo = getDropFrameInfo(fps);
     const nominalFps = dfInfo.nominalFps;
-    const frames = clamp(parseInt(match[5], 10), 0, Math.max(0, nominalFps - 1));
-    const useDf = dfInfo.supported && (sep === ';' || Boolean(dropFrame));
+    let frames = clamp(parseInt(match[5], 10), 0, Math.max(0, nominalFps - 1));
+    const explicitDf =
+      typeof dropFrame === 'boolean'
+        ? dropFrame
+        : typeof dropFrame === 'object' && dropFrame !== null && typeof dropFrame.dropFrame === 'boolean'
+          ? dropFrame.dropFrame
+          : null;
+    const useDf = dfInfo.supported && (explicitDf !== null ? explicitDf : sep === ';');
+    if (useDf && secs === 0 && mins % 10 !== 0 && frames < dfInfo.dropFrames) {
+      frames = dfInfo.dropFrames;
+    }
     const totalMinutes = hrs * 60 + mins;
     const rawFrames = (hrs * 3600 + mins * 60 + secs) * nominalFps + frames;
     if (useDf) {
@@ -394,27 +403,50 @@
       const str = raw.trim();
       if (!str) return null;
 
+      const resolveRelative = (absFrames) => {
+        if (this.startTcFrames <= 0) {
+          return clamp(Math.round(absFrames), 0, this.maxFrame);
+        }
+        let rel = absFrames - this.startTcFrames;
+        if (rel < 0) {
+          const utils = Cutmark.utils;
+          const dfInfo = getDropFrameInfo(this.fps);
+          const framesPer24Hr =
+            utils && typeof utils.getFramesPer24Hr === 'function'
+              ? utils.getFramesPer24Hr(this.fps, this.dropFrame)
+              : this.dropFrame && dfInfo.supported
+                ? Math.round(this.fps) >= 50
+                  ? 5178816
+                  : 2589408
+                : Math.max(1, Math.round(this.fps || 30)) * 86400;
+          if (rel + framesPer24Hr >= 0 && rel + framesPer24Hr <= this.maxFrame) {
+            rel += framesPer24Hr;
+          }
+        }
+        return clamp(Math.round(rel), 0, this.maxFrame);
+      };
+
       if (SMPTE_4PART_RE.test(str)) {
-        const useDf = str.includes(';') || this.dropFrame;
+        const dfInfo = getDropFrameInfo(this.fps);
+        const dfArg = str.includes(';') && dfInfo.supported ? null : Boolean(this.dropFrame);
         const utils = Cutmark.utils;
         const absFrames =
           utils && typeof utils.parseStartTcToFrames === 'function'
-            ? utils.parseStartTcToFrames(str, this.fps, useDf)
-            : parseFallbackStartTcToFrames(str, this.fps, useDf);
-        const rel = this.startTcFrames > 0 ? absFrames - this.startTcFrames : absFrames;
-        return clamp(Math.round(rel), 0, this.maxFrame);
+            ? utils.parseStartTcToFrames(str, this.fps, dfArg)
+            : parseFallbackStartTcToFrames(str, this.fps, dfArg);
+        return resolveRelative(absFrames);
       }
 
       if (this.startTcFrames > 0 && SMPTE_3PART_RE.test(str)) {
         const sep = this.dropFrame ? ';' : ':';
         const smpteStr = `${str}${sep}00`;
+        const dfArg = Boolean(this.dropFrame);
         const utils = Cutmark.utils;
         const absFrames =
           utils && typeof utils.parseStartTcToFrames === 'function'
-            ? utils.parseStartTcToFrames(smpteStr, this.fps, this.dropFrame)
-            : parseFallbackStartTcToFrames(smpteStr, this.fps, this.dropFrame);
-        const rel = absFrames - this.startTcFrames;
-        return clamp(Math.round(rel), 0, this.maxFrame);
+            ? utils.parseStartTcToFrames(smpteStr, this.fps, dfArg)
+            : parseFallbackStartTcToFrames(smpteStr, this.fps, dfArg);
+        return resolveRelative(absFrames);
       }
 
       return parseTimecode(str, this.fps, this.maxFrame);
@@ -597,7 +629,7 @@
       });
     }
 
-    setFps(newFps, { manual = true } = {}) {
+    setFps(newFps, { manual = true, detected = false } = {}) {
       const f = Number(newFps);
       if (!Number.isFinite(f) || f <= 0) return null;
       const prevFps = this.fps;
@@ -606,6 +638,10 @@
       if (manual) {
         this.fpsManual = true;
         this._fpsDetected = true;
+        this._resetFpsSampling();
+      } else if (detected) {
+        this._fpsDetected = true;
+        this._resetFpsSampling();
       }
       if (this.loaded) {
         this.totalFrames = Math.max(1, Math.round(this.duration * this.fps));

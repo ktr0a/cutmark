@@ -6,7 +6,10 @@
   const {
     formatTimecode,
     formatTimecodeFilename,
+    isValidStartTc,
+    normalizeStartTcSeparator,
     getDropFrameInfo,
+    getFramesPer24Hr,
     parseStartTcToFrames,
     formatSmpteTimecode,
     formatSessionTimecode,
@@ -225,9 +228,12 @@
   function resolveTimecodeOptions(fps, opts) {
     const safeOpts = opts && typeof opts === 'object' ? opts : {};
     const dfInfo = getDropFrameInfo(fps);
+    const rawStartTc = typeof safeOpts.startTc === 'string' ? safeOpts.startTc.trim() : '';
+    const explicitDf = typeof safeOpts.dropFrame === 'boolean' ? safeOpts.dropFrame : null;
     const isDropFrame =
-      dfInfo.supported &&
-      (Boolean(safeOpts.dropFrame) || (typeof safeOpts.startTc === 'string' && safeOpts.startTc.includes(';')));
+      Boolean(dfInfo && dfInfo.supported) &&
+      (explicitDf !== null ? explicitDf : rawStartTc.includes(';'));
+    const normalizedStartTc = rawStartTc ? normalizeStartTcSeparator(rawStartTc, isDropFrame) : '';
     let startTcFrames = 0;
     if (
       safeOpts.startTcFrames !== null &&
@@ -243,13 +249,12 @@
       Number.isFinite(Number(safeOpts.startTcOffsetFrames))
     ) {
       startTcFrames = Math.max(0, Math.round(Number(safeOpts.startTcOffsetFrames)));
-    } else if (typeof safeOpts.startTc === 'string' && safeOpts.startTc.trim()) {
-      startTcFrames = parseStartTcToFrames(safeOpts.startTc, fps, isDropFrame);
+    } else if (normalizedStartTc) {
+      startTcFrames = parseStartTcToFrames(normalizedStartTc, fps, isDropFrame);
     }
-    const startTc =
-      typeof safeOpts.startTc === 'string' && safeOpts.startTc.trim()
-        ? safeOpts.startTc.trim()
-        : formatSmpteTimecode(0, fps, { startTcFrames, dropFrame: isDropFrame });
+    const startTc = normalizedStartTc
+      ? normalizedStartTc
+      : formatSmpteTimecode(0, fps, { startTcFrames, dropFrame: isDropFrame });
     return { isDropFrame, startTcFrames, offsetFrames: startTcFrames, startTc };
   }
 
@@ -361,6 +366,7 @@
     const safeMeta = meta || {};
     const fps = safeMeta.fps || 30;
     const { isDropFrame, offsetFrames } = resolveTimecodeOptions(fps, opts);
+    const framesPer24Hr = getFramesPer24Hr(fps, isDropFrame);
     const sorted = sortNotesForExport(notes || []);
     const simple = usesSimpleBreakdown(sorted, uiMode);
     const padWidth = Math.max(2, String(sorted.length).length);
@@ -390,10 +396,15 @@
     groups.forEach((group, groupIdx) => {
       const eventNum = String(groupIdx + 1).padStart(3, '0');
       const startFrame = group.startFrame;
-      // Always emit 1-frame CMX 3600 events so overlapping range notes never violate chronological record TC
-      const outFrame = startFrame + 1;
+      // Always emit 1-frame CMX 3600 events so overlapping range notes never violate chronological record TC,
+      // and clamp at the 24-hour midnight boundary so outTc never wraps backward to 00:00:00:00.
+      const inAbs = offsetFrames + startFrame;
+      const inMod = ((inAbs % framesPer24Hr) + framesPer24Hr) % framesPer24Hr;
       const inTc = formatSmpteTimecode(startFrame, fps, { dropFrame: isDropFrame, offsetFrames });
-      const outTc = formatSmpteTimecode(outFrame, fps, { dropFrame: isDropFrame, offsetFrames });
+      const outTc =
+        inMod === framesPer24Hr - 1
+          ? inTc
+          : formatSmpteTimecode(startFrame + 1, fps, { dropFrame: isDropFrame, offsetFrames });
 
       let topNote = group.items[0].note;
       let topRank = noteSeverityRank(topNote, simple);
@@ -513,6 +524,61 @@
     const width = Number.isFinite(Number(safeMeta.width)) && Number(safeMeta.width) > 0 ? Math.round(safeMeta.width) : 1920;
     const height = Number.isFinite(Number(safeMeta.height)) && Number(safeMeta.height) > 0 ? Math.round(safeMeta.height) : 1080;
 
+    const markerSpecs = sorted.map((n, idx) => {
+      const num = String(idx + 1).padStart(padWidth, '0');
+      const startFrame = Math.max(0, Math.round(n.frame || 0));
+      const isRange = n.endFrame !== null && n.endFrame !== undefined && n.endFrame > n.frame;
+      const outFrame = isRange ? Math.round(n.endFrame) + 1 : -1;
+
+      const primaryLabel = simple
+        ? noteEasyKind(n) === 'praise'
+          ? 'Praise'
+          : 'Change'
+        : (Cutmark.PRIORITY_MAP[n.priority] || Cutmark.PRIORITY_MAP.should).label;
+      const color = noteMarkerColor(n, simple);
+      const markerName = `#${num} ${primaryLabel}`;
+
+      const commentParts = [];
+      if (n.category && n.category !== 'other') {
+        commentParts.push(`[${n.category[0].toUpperCase() + n.category.slice(1)}]`);
+      }
+      const cleanAuthor = typeof n.author === 'string' ? sanitizeLine(n.author) : '';
+      const noteBody = n.text ? String(n.text) : '(drawing only)';
+      commentParts.push(cleanAuthor ? `(${cleanAuthor}) ${noteBody}` : noteBody);
+      const drawSummary = summarizeDrawing(n.strokes, sanitizeLine);
+      if (drawSummary) commentParts.push(`Drawing: ${drawSummary}`);
+      if (Array.isArray(n.replies) && n.replies.length) {
+        for (const r of n.replies) {
+          commentParts.push(`${sanitizeLine(r.author || 'Reply') || 'Reply'}: ${String(r.text || '')}`);
+        }
+      }
+
+      return {
+        name: markerName,
+        comment: commentParts.join('\n'),
+        inFrame: startFrame,
+        outFrame,
+        rgb: color.rgb,
+      };
+    });
+
+    const appendXmlMarkers = (target, indent) => {
+      for (const m of markerSpecs) {
+        target.push(`${indent}<marker>`);
+        target.push(`${indent}  <name>${escapeXml(m.name)}</name>`);
+        target.push(`${indent}  <comment>${escapeXml(m.comment)}</comment>`);
+        target.push(`${indent}  <in>${m.inFrame}</in>`);
+        target.push(`${indent}  <out>${m.outFrame}</out>`);
+        target.push(`${indent}  <color>`);
+        target.push(`${indent}    <alpha>255</alpha>`);
+        target.push(`${indent}    <red>${m.rgb.r}</red>`);
+        target.push(`${indent}    <green>${m.rgb.g}</green>`);
+        target.push(`${indent}    <blue>${m.rgb.b}</blue>`);
+        target.push(`${indent}  </color>`);
+        target.push(`${indent}</marker>`);
+      }
+    };
+
     const lines = [
       '<?xml version="1.0" encoding="UTF-8"?>',
       '<!DOCTYPE xmeml>',
@@ -578,54 +644,18 @@
       '                </video>',
       '              </media>',
       '            </file>',
+    ];
+
+    appendXmlMarkers(lines, '            ');
+
+    lines.push(
       '          </clipitem>',
       '        </track>',
       '      </video>',
       '    </media>',
-    ];
+    );
 
-    sorted.forEach((n, idx) => {
-      const num = String(idx + 1).padStart(padWidth, '0');
-      const startFrame = Math.max(0, Math.round(n.frame || 0));
-      const isRange = n.endFrame !== null && n.endFrame !== undefined && n.endFrame > n.frame;
-      const outFrame = isRange ? Math.round(n.endFrame) + 1 : -1;
-
-      const primaryLabel = simple
-        ? noteEasyKind(n) === 'praise'
-          ? 'Praise'
-          : 'Change'
-        : (Cutmark.PRIORITY_MAP[n.priority] || Cutmark.PRIORITY_MAP.should).label;
-      const color = noteMarkerColor(n, simple);
-      const markerName = `#${num} ${primaryLabel}`;
-
-      const commentParts = [];
-      if (n.category && n.category !== 'other') {
-        commentParts.push(`[${n.category[0].toUpperCase() + n.category.slice(1)}]`);
-      }
-      const cleanAuthor = typeof n.author === 'string' ? sanitizeLine(n.author) : '';
-      const noteBody = n.text ? String(n.text) : '(drawing only)';
-      commentParts.push(cleanAuthor ? `(${cleanAuthor}) ${noteBody}` : noteBody);
-      const drawSummary = summarizeDrawing(n.strokes, sanitizeLine);
-      if (drawSummary) commentParts.push(`Drawing: ${drawSummary}`);
-      if (Array.isArray(n.replies) && n.replies.length) {
-        for (const r of n.replies) {
-          commentParts.push(`${sanitizeLine(r.author || 'Reply') || 'Reply'}: ${String(r.text || '')}`);
-        }
-      }
-
-      lines.push('    <marker>');
-      lines.push(`      <name>${escapeXml(markerName)}</name>`);
-      lines.push(`      <comment>${escapeXml(commentParts.join('\n'))}</comment>`);
-      lines.push(`      <in>${startFrame}</in>`);
-      lines.push(`      <out>${outFrame}</out>`);
-      lines.push('      <color>');
-      lines.push('        <alpha>255</alpha>');
-      lines.push(`        <red>${color.rgb.r}</red>`);
-      lines.push(`        <green>${color.rgb.g}</green>`);
-      lines.push(`        <blue>${color.rgb.b}</blue>`);
-      lines.push('      </color>');
-      lines.push('    </marker>');
-    });
+    appendXmlMarkers(lines, '    ');
 
     lines.push('  </sequence>');
     lines.push('</xmeml>');
@@ -635,22 +665,34 @@
   function getFcpxmlFrameRate(fps) {
     const f = Number(fps) > 0 ? Number(fps) : 30;
     const presets = [
-      { target: 24000 / 1001, num: 1001, den: 24000 },
-      { target: 24, num: 100, den: 2400 },
-      { target: 25, num: 100, den: 2500 },
-      { target: 30000 / 1001, num: 1001, den: 30000 },
-      { target: 30, num: 100, den: 3000 },
-      { target: 50, num: 100, den: 5000 },
-      { target: 60000 / 1001, num: 1001, den: 60000 },
-      { target: 60, num: 100, den: 6000 },
+      { target: 24000 / 1001, num: 1001, den: 24000, code: '2398' },
+      { target: 24, num: 100, den: 2400, code: '24' },
+      { target: 25, num: 100, den: 2500, code: '25' },
+      { target: 30000 / 1001, num: 1001, den: 30000, code: '2997' },
+      { target: 30, num: 100, den: 3000, code: '30' },
+      { target: 50, num: 100, den: 5000, code: '50' },
+      { target: 60000 / 1001, num: 1001, den: 60000, code: '5994' },
+      { target: 60, num: 100, den: 6000, code: '60' },
     ];
     for (const p of presets) {
       if (Math.abs(f - p.target) < 0.015) {
-        return { num: p.num, den: p.den, frameDuration: `${p.num}/${p.den}s` };
+        return { num: p.num, den: p.den, code: p.code, frameDuration: `${p.num}/${p.den}s` };
       }
     }
     const rounded = Math.max(1, Math.round(f));
-    return { num: 1, den: rounded, frameDuration: `1/${rounded}s` };
+    return { num: 1, den: rounded, code: null, frameDuration: `1/${rounded}s` };
+  }
+
+  function getFcpxmlFormatName(width, height, fps) {
+    const w = Math.round(Number(width) || 0);
+    const h = Math.round(Number(height) || 0);
+    const rate = getFcpxmlFrameRate(fps);
+    if (!rate.code) return 'FFVideoFormatRateUndefined';
+    if (w === 1280 && h === 720) return `FFVideoFormat720p${rate.code}`;
+    if (w === 1920 && h === 1080) return `FFVideoFormat1080p${rate.code}`;
+    if (w === 3840 && h === 2160) return `FFVideoFormat2160p${rate.code}`;
+    if (w === 4096 && h === 2160) return `FFVideoFormat4096x2160p${rate.code}`;
+    return 'FFVideoFormatRateUndefined';
   }
 
   function fcpxmlFramesToTime(frames, rate) {
@@ -702,13 +744,14 @@
     const tcStartStr = fcpxmlFramesToTime(offsetFrames, rate);
     const width = Number.isFinite(Number(safeMeta.width)) && Number(safeMeta.width) > 0 ? Math.round(safeMeta.width) : 1920;
     const height = Number.isFinite(Number(safeMeta.height)) && Number(safeMeta.height) > 0 ? Math.round(safeMeta.height) : 1080;
+    const formatName = getFcpxmlFormatName(width, height, fps);
 
     const lines = [
       '<?xml version="1.0" encoding="UTF-8"?>',
       '<!DOCTYPE fcpxml>',
       '<fcpxml version="1.10">',
       '  <resources>',
-      `    <format id="r1" frameDuration="${rate.frameDuration}" width="${width}" height="${height}"/>`,
+      `    <format id="r1" name="${formatName}" frameDuration="${rate.frameDuration}" width="${width}" height="${height}"/>`,
       '  </resources>',
       '  <library>',
       '    <event name="Cutmark Review">',
@@ -1101,6 +1144,7 @@
         annotated: typeof files.annotated === 'string' && !files.annotated.startsWith('data:') ? files.annotated : null,
         end: typeof files.end === 'string' && !files.end.startsWith('data:') ? files.end : null,
       };
+      if (files.endRedacted) entry.endRedacted = true;
       if (entry.clean || entry.annotated || entry.end) {
         clean.set(id, entry);
       }
@@ -1206,8 +1250,9 @@
             files.annotated && files.clean
               ? `<button class="img-toggle" type="button" data-alt-src="${escapeHtml(files.clean)}" data-showing="annotated">Show clean frame</button>`
               : '';
+          const endLabel = `Range end (${endTc})${files.endRedacted ? ' · redacted' : ''}`;
           const endImgHtml = files.end
-            ? `<figure class="frame-fig"><img class="zoomable-img" src="${escapeHtml(files.end)}" alt="Range end frame" data-caption="#${num} · Range end (${escapeHtml(endTc)})"><figcaption><span>Range end (${escapeHtml(endTc)})</span></figcaption></figure>`
+            ? `<figure class="frame-fig"><img class="zoomable-img" src="${escapeHtml(files.end)}" alt="Range end frame" data-caption="#${num} · ${escapeHtml(endLabel)}"><figcaption><span>${escapeHtml(endLabel)}</span></figcaption></figure>`
             : '';
           mediaHtml = `<div class="note-media${files.end ? '' : ' is-single'}">
             <figure class="frame-fig">
@@ -1339,6 +1384,10 @@
       </select>`
         : '';
 
+    const initialOpenCount = notes.filter((n) => n.status !== 'resolved' && n.status !== 'skipped').length;
+    const initialResolvedCount = notes.filter((n) => n.status === 'resolved').length;
+    const hasGeneralText = Boolean((general || '').trim());
+
     return `<!DOCTYPE html>
 <html lang="en">
 <head>
@@ -1356,9 +1405,9 @@
   body { margin: 0; padding: 32px 24px 72px; background: #0d0e11; color: #eeece6; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif; font-size: 14px; line-height: 1.5; }
   .sheet { max-width: 920px; margin: 0 auto; }
   header.top { padding-bottom: 18px; border-bottom: 1px solid rgba(255, 255, 255, 0.08); margin-bottom: 18px; }
-  .top-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px 16px; flex-wrap: wrap; margin-bottom: 10px; }
+  .top-head { display: flex; align-items: center; justify-content: space-between; gap: 12px 16px; flex-wrap: wrap; margin-bottom: 10px; }
   .top-title { min-width: 0; }
-  .top-actions { display: inline-flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-left: auto; padding-top: 2px; }
+  .top-actions { display: inline-flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-left: auto; }
   .eyebrow { font-size: 11px; font-weight: 600; letter-spacing: 0.08em; text-transform: uppercase; color: #2eb8a6; margin-bottom: 4px; }
   h1 { margin: 0 0 6px; font-family: "Bahnschrift", "DIN Alternate", system-ui, sans-serif; font-size: 24px; font-weight: 600; letter-spacing: -0.01em; color: #eeece6; }
   .subtitle { display: flex; align-items: center; gap: 7px; font-size: 13px; color: #9ea5b1; margin-bottom: 0; }
@@ -1368,7 +1417,8 @@
   .spec-strip { display: inline-flex; align-items: center; font-family: "Cascadia Mono", Consolas, monospace; font-size: 11.5px; color: #cfd3da; background: rgba(255, 255, 255, 0.04); border: 1px solid rgba(255, 255, 255, 0.08); border-radius: 4px; overflow: hidden; }
   .spec-item { padding: 2px 8px; border-right: 1px solid rgba(255, 255, 255, 0.08); }
   .spec-item:last-child { border-right: none; }
-  .check-progress { display: inline-flex; align-items: center; height: 28px; font-family: "Cascadia Mono", Consolas, monospace; font-size: 12px; color: #2eb8a6; background: rgba(46, 184, 166, 0.12); border: 1px solid rgba(46, 184, 166, 0.28); padding: 0 9px; border-radius: 4px; white-space: nowrap; }
+  .check-progress { display: inline-flex; align-items: center; gap: 7px; height: 28px; font-family: "Cascadia Mono", Consolas, monospace; font-size: 12px; color: #cfd3da; background: rgba(255, 255, 255, 0.04); border: 1px solid rgba(255, 255, 255, 0.10); padding: 0 9px; border-radius: 4px; white-space: nowrap; }
+  .prog-dot { width: 6px; height: 6px; border-radius: 50%; background: #2eb8a6; flex-shrink: 0; display: inline-block; }
   .studio-select { appearance: none; -webkit-appearance: none; background-color: #14161a; background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='10' viewBox='0 0 12 12' fill='none' stroke='%23a9b0bc' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpolyline points='3 4.5 6 7.5 9 4.5'/%3E%3C/svg%3E"); background-repeat: no-repeat; background-position: right 7px center; background-size: 10px 10px; padding-right: 22px; }
   .studio-select option { background: #1a1d22; color: #eeece6; }
   .review-toolbar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px 8px; margin-bottom: 18px; padding: 7px 10px; background: #1a1d22; border: 1px solid rgba(255, 255, 255, 0.08); border-radius: 4px; }
@@ -1378,6 +1428,7 @@
   .filter-btn:hover { color: #eeece6; background: rgba(255, 255, 255, 0.05); }
   .filter-btn.is-active { color: #eeece6; background: #22262e; border-color: rgba(255, 255, 255, 0.18); }
   .review-search { height: 28px; width: 140px; background: #14161a; border: 1px solid rgba(255, 255, 255, 0.14); border-radius: 3px; color: #eeece6; font-size: 12px; padding: 0 8px; outline: none; }
+  .review-search::placeholder { color: #8b93a2; opacity: 1; }
   .review-search:focus { border-color: rgba(46, 184, 166, 0.6); }
   .review-select { height: 28px; max-width: 112px; border: 1px solid rgba(255, 255, 255, 0.14); border-radius: 3px; color: #cfd3da; font-size: 12px; padding: 0 22px 0 7px; cursor: pointer; outline: none; text-overflow: ellipsis; }
   .review-select:hover, .review-select:focus { border-color: rgba(46, 184, 166, 0.55); }
@@ -1385,16 +1436,20 @@
   .author-field { display: inline-flex; align-items: center; gap: 5px; font-size: 11.5px; color: #9ea5b1; }
   .author-label { white-space: nowrap; }
   .author-input { height: 28px; width: 96px; background: #14161a; border: 1px solid rgba(255, 255, 255, 0.14); border-radius: 3px; color: #eeece6; font-size: 12px; padding: 0 7px; outline: none; }
+  .author-input::placeholder { color: #8b93a2; opacity: 1; }
   .author-input:focus { border-color: rgba(46, 184, 166, 0.6); }
-  .triage-hint { display: inline-flex; align-items: center; gap: 3px; font-family: "Cascadia Mono", Consolas, monospace; font-size: 10.5px; color: #7e8694; white-space: nowrap; }
+  .triage-hint { display: inline-flex; align-items: center; gap: 3px; font-family: "Cascadia Mono", Consolas, monospace; font-size: 10.5px; color: #8b93a2; white-space: nowrap; }
   .triage-hint kbd { font-family: inherit; font-size: 10px; line-height: 1; padding: 2px 4px; background: #14161a; border: 1px solid rgba(255, 255, 255, 0.14); border-radius: 3px; color: #b6bdc8; }
   .btn-download-json { appearance: none; display: inline-flex; align-items: center; height: 28px; border: 1px solid rgba(255, 255, 255, 0.14); background: #22262e; color: #eeece6; font-size: 12px; font-weight: 500; padding: 0 11px; border-radius: 4px; cursor: pointer; white-space: nowrap; transition: border-color 0.12s ease, background 0.12s ease, color 0.12s ease; }
   .btn-download-json:hover { border-color: #2eb8a6; background: #282d36; }
   .btn-download-json.has-edits { background: #2eb8a6; border-color: #2eb8a6; color: #0b0d10; font-weight: 600; }
   .btn-download-json.has-edits:hover { background: #38c9b7; border-color: #38c9b7; color: #0b0d10; }
-  .general { background: #1a1d22; border: 1px solid rgba(255, 255, 255, 0.08); padding: 14px 16px; border-radius: 4px; margin-bottom: 20px; }
-  .general h2 { margin: 0 0 6px; font-size: 12.5px; color: #a9b0bc; font-weight: 600; }
-  .general p { margin: 0; white-space: pre-wrap; }
+  .general { background: #1a1d22; border: 1px solid rgba(255, 255, 255, 0.08); padding: 14px 16px; border-radius: 4px; margin-bottom: 18px; }
+  .general.is-empty:not(.has-general-replies):not(.is-composing) { padding: 8px 14px; background: rgba(255, 255, 255, 0.02); }
+  .general-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+  .general h2 { margin: 0; font-size: 12.5px; color: #a9b0bc; font-weight: 600; }
+  .general-text { margin: 6px 0 0; white-space: pre-wrap; }
+  .general-replies { margin-top: 8px; }
   .note { background: #1a1d22; border: 1px solid rgba(255, 255, 255, 0.08); border-radius: 4px; padding: 14px 16px; margin-bottom: 14px; break-inside: avoid; transition: border-color 0.12s ease, box-shadow 0.12s ease; }
   .note.is-hidden { display: none; }
   .note.is-focused { border-color: rgba(46, 184, 166, 0.55); box-shadow: 0 0 0 1px rgba(46, 184, 166, 0.22); }
@@ -1405,8 +1460,7 @@
   .note-check { display: inline-flex; align-items: center; cursor: pointer; }
   .studio-check { appearance: none; -webkit-appearance: none; flex-shrink: 0; width: 15px; height: 15px; margin: 0; background: #14161a; border: 1.5px solid rgba(255, 255, 255, 0.24); border-radius: 3px; cursor: pointer; position: relative; display: inline-grid; place-content: center; transition: border-color 0.1s ease, background-color 0.1s ease; }
   .studio-check:hover { border-color: rgba(255, 255, 255, 0.45); }
-  .studio-check:checked { border-color: #eeece6; background: #eeece6; }
-  .studio-check:checked::after { content: ""; width: 8px; height: 5px; border-left: 1.8px solid #101113; border-bottom: 1.8px solid #101113; transform: rotate(-45deg) translate(0.5px, -0.5px); }
+  .studio-check:checked { border-color: #eeece6; background-color: #eeece6; background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12' fill='none' stroke='%23101113' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpolyline points='2.25 6.25 4.75 8.75 9.75 3.25'/%3E%3C/svg%3E"); background-repeat: no-repeat; background-position: center; background-size: 11px 11px; }
   .note-dot { width: 8px; height: 8px; border-radius: 50%; flex-shrink: 0; display: inline-block; }
   .num { font-family: "Cascadia Mono", Consolas, monospace; font-size: 12px; color: #7e8694; }
   .tc { font-family: "Cascadia Mono", Consolas, monospace; font-size: 13px; font-weight: 600; color: #eeece6; background: rgba(255, 255, 255, 0.04); border: 1px solid rgba(255, 255, 255, 0.08); border-radius: 3px; padding: 1px 7px; cursor: pointer; line-height: 1.4; transition: border-color 0.12s ease, background 0.12s ease, color 0.12s ease; }
@@ -1427,10 +1481,11 @@
   .draw-meta { margin-top: 6px; font-size: 12px; color: #9ea5b1; }
   .replies { margin-top: 10px; padding-left: 12px; border-left: 2px solid rgba(255, 255, 255, 0.14); font-size: 13px; color: #cfd3da; }
   .replies:empty { display: none; }
-  .reply { margin-top: 4px; white-space: pre-wrap; display: flex; align-items: baseline; justify-content: space-between; gap: 8px; }
-  .reply-body { flex: 1; min-width: 0; }
+  .reply { margin-top: 4px; white-space: pre-wrap; display: flex; align-items: baseline; justify-content: flex-start; gap: 10px; }
+  .reply-body { flex: 0 1 auto; min-width: 0; }
   .reply.is-editor-reply strong { color: #eeece6; }
-  .reply-controls { display: inline-flex; align-items: center; gap: 4px; flex-shrink: 0; }
+  .reply-controls { display: inline-flex; align-items: center; gap: 4px; flex-shrink: 0; opacity: 0.55; transition: opacity 0.12s ease; }
+  .reply:hover .reply-controls, .reply:focus-within .reply-controls { opacity: 1; }
   .btn-reply-edit, .btn-reply-del { appearance: none; border: 1px solid transparent; background: transparent; color: #8c93a0; font-size: 11px; padding: 0 4px; border-radius: 3px; cursor: pointer; line-height: 1.4; }
   .btn-reply-edit:hover { color: #eeece6; border-color: rgba(255, 255, 255, 0.16); background: rgba(255, 255, 255, 0.04); }
   .btn-reply-del:hover { color: #f48787; border-color: rgba(224, 82, 82, 0.3); background: rgba(224, 82, 82, 0.08); }
@@ -1440,6 +1495,7 @@
   .reply-form { display: flex; align-items: center; gap: 6px; margin-top: 8px; max-width: 520px; }
   .reply-form[hidden] { display: none; }
   .reply-input { flex: 1; min-width: 0; background: #14161a; border: 1px solid rgba(255, 255, 255, 0.14); border-radius: 3px; color: #eeece6; font-size: 12.5px; padding: 4px 8px; outline: none; }
+  .reply-input::placeholder { color: #8b93a2; opacity: 1; }
   .reply-input:focus { border-color: rgba(46, 184, 166, 0.6); }
   .btn-reply-add, .btn-reply-cancel { appearance: none; border: 1px solid rgba(255, 255, 255, 0.16); background: #22262e; color: #eeece6; font-size: 12px; font-weight: 500; padding: 4px 10px; border-radius: 3px; cursor: pointer; }
   .btn-reply-add:hover { border-color: #2eb8a6; background: #282d36; }
@@ -1449,8 +1505,8 @@
   .note-media.is-single { grid-template-columns: 1fr; max-width: none; }
   .frame-fig { margin: 0; background: #0b0c0f; border: 1px solid rgba(255, 255, 255, 0.08); border-radius: 4px; overflow: hidden; }
   .frame-fig img { display: block; width: 100%; height: auto; cursor: zoom-in; }
-  .note-media.is-single .frame-fig { width: fit-content; max-width: 100%; margin: 0; }
-  .note-media.is-single .frame-fig img { max-height: 360px; width: auto; max-width: 100%; display: block; margin: 0; object-fit: contain; }
+  .note-media.is-single .frame-fig { width: 100%; max-width: 100%; margin: 0; }
+  .note-media.is-single .frame-fig img { max-height: 360px; width: auto; max-width: 100%; margin: 0 auto; display: block; object-fit: contain; }
   .frame-fig figcaption { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 6px 10px; font-size: 11.5px; color: #9ea5b1; background: #14161a; border-top: 1px solid rgba(255, 255, 255, 0.08); }
   .img-toggle { border: 1px solid rgba(255, 255, 255, 0.14); background: #22262e; color: #eeece6; border-radius: 3px; padding: 2px 8px; font-size: 11px; cursor: pointer; }
   .img-toggle:hover { border-color: #2eb8a6; }
@@ -1471,6 +1527,7 @@
     body { background: #fff; color: #111; padding: 12px; }
     header.top { border-bottom-color: #ccc; }
     .review-toolbar, .review-lightbox, .img-toggle, .btn-reply-toggle, .reply-form, .reply-controls, .reply-edit-form, .status-select, .btn-download-json { display: none !important; }
+    .general.is-empty:not(.has-general-replies) { display: none !important; }
     .note, .general, .frame-fig, .frame-fig figcaption { background: #fff; border-color: #ccc; color: #111; }
     .note.is-hidden { display: none !important; }
     .note.is-checked .note-text, .note.is-skipped .note-text { color: #444; }
@@ -1488,14 +1545,14 @@
       <div class="top-title">
         ${headerTitleHtml}
       </div>
-      ${
-        notes.length
-          ? `<div class="top-actions">
-        <span id="progress-badge" class="check-progress" aria-live="polite">0 / ${notes.length} addressed</span>
+      <div class="top-actions">
+        ${
+          notes.length
+            ? `<span id="progress-badge" class="check-progress" aria-live="polite"><span class="prog-dot" aria-hidden="true"></span><span id="progress-text">${initialResolvedCount} / ${notes.length} addressed</span></span>`
+            : ''
+        }
         <button id="btn-download-json" class="btn-download-json" type="button">Download updated session.json</button>
-      </div>`
-          : ''
-      }
+      </div>
     </div>
     <div class="meta">
       <span class="spec-strip">${specItems.map((s) => `<span class="spec-item">${escapeHtml(s)}</span>`).join('')}</span>
@@ -1509,8 +1566,8 @@
     <div class="toolbar-filters">
       <div class="filter-group" role="group" aria-label="Filter notes">
         <button class="filter-btn is-active" type="button" data-filter="all" aria-pressed="true">All (${notes.length})</button>
-        <button class="filter-btn" type="button" data-filter="remaining" aria-pressed="false">Remaining</button>
-        <button class="filter-btn" type="button" data-filter="addressed" aria-pressed="false">Addressed</button>
+        <button class="filter-btn" type="button" data-filter="remaining" aria-pressed="false">Remaining (${initialOpenCount})</button>
+        <button class="filter-btn" type="button" data-filter="addressed" aria-pressed="false">Addressed (${initialResolvedCount})</button>
       </div>
       <input id="review-search-input" class="review-search" type="search" placeholder="Search notes…" aria-label="Search notes">
       ${priorityFilterHtml}
@@ -1522,12 +1579,23 @@
         <span class="author-label">Your name</span>
         <input id="editor-author-input" class="author-input" type="text" value="Editor" placeholder="Editor" maxlength="40" aria-label="Your name for replies">
       </label>
-      <span class="triage-hint" title="Keyboard triage: J/K navigate · Space address · S skip · R reply · Y copy TC · Esc close"><kbd>J</kbd>/<kbd>K</kbd> · <kbd>Space</kbd></span>
+      <span class="triage-hint" title="Keyboard triage: J/K navigate · Space done · S skip · R reply · Y copy TC · Esc close"><kbd>J</kbd>/<kbd>K</kbd> nav · <kbd>Space</kbd> done</span>
     </div>
   </div>`
       : ''
   }
-  ${(general || '').trim() ? `<section class="general"><h2>Overall notes</h2><p>${escapeHtml(general.trim())}</p></section>` : ''}
+  <section id="general-section" class="general${hasGeneralText ? '' : ' is-empty'}">
+    <div class="general-head">
+      <h2>Overall notes</h2>
+      <button id="btn-general-reply-toggle" class="btn-reply-toggle" type="button" aria-expanded="false">+ Add overall comment</button>
+    </div>
+    ${hasGeneralText ? `<p class="general-text">${escapeHtml(general.trim())}</p>` : ''}
+    <div id="general-replies" class="replies general-replies"></div>
+    <form id="general-reply-form" class="reply-form general-reply-form" hidden>
+      <input id="general-reply-input" class="reply-input" type="text" placeholder="Add overall sign-off or summary comment…" aria-label="Overall sign-off comment" maxlength="1000">
+      <button class="btn-reply-add" type="submit">Add</button>
+    </form>
+  </section>
   <section class="notes">${noteCardsHtml || '<p>No timestamped notes included.</p>'}</section>
   <div id="empty-filter-msg" class="empty-filter-msg">No notes match this filter.</div>
 </main>
@@ -1553,7 +1621,13 @@
   var UPDATED_FILENAME = ${safeJsonForScript(updatedSessionFilename)};
   var totalNotes = ${notes.length};
   var progressEl = document.getElementById('progress-badge');
+  var progressTextEl = document.getElementById('progress-text');
   var emptyFilterEl = document.getElementById('empty-filter-msg');
+  var generalSection = document.getElementById('general-section');
+  var generalRepliesEl = document.getElementById('general-replies');
+  var generalReplyForm = document.getElementById('general-reply-form');
+  var generalReplyInput = document.getElementById('general-reply-input');
+  var generalReplyToggle = document.getElementById('btn-general-reply-toggle');
   var lightboxEl = document.getElementById('review-lightbox');
   var lightboxImg = document.getElementById('review-lightbox-img');
   var lightboxCaption = document.getElementById('review-lightbox-caption');
@@ -1569,7 +1643,11 @@
   var authorFilterEl = document.getElementById('author-filter');
   var hasOwn = Object.prototype.hasOwnProperty;
   var statusMap = Object.create(null);
+  var touchedStatuses = Object.create(null);
   var repliesMap = Object.create(null);
+  var generalReplies = [];
+  var hasUnsavedChanges = false;
+  var downloadedJustNow = false;
   var activeFilter = 'all';
   var searchQuery = '';
   var activePriority = 'all';
@@ -1631,9 +1709,28 @@
     } catch (e) {}
   }
 
+  function markUnsaved() {
+    hasUnsavedChanges = true;
+    downloadedJustNow = false;
+    if (downloadBtn) {
+      downloadBtn.textContent = 'Download updated session.json';
+    }
+  }
+
+  function setNoteStatus(noteId, nextStatus) {
+    if (!noteId) return;
+    statusMap[noteId] = normalizeStatus(nextStatus);
+    touchedStatuses[noteId] = new Date().toISOString();
+    markUnsaved();
+    saveState();
+    syncChecksUi();
+  }
+
   function loadState() {
     statusMap = Object.create(null);
+    touchedStatuses = Object.create(null);
     repliesMap = Object.create(null);
+    generalReplies = [];
     var cards = document.querySelectorAll('.note');
     for (var c = 0; c < cards.length; c++) {
       var cid = cards[c].getAttribute('data-note-id');
@@ -1666,6 +1763,13 @@
               }
             }
           }
+          if (parsed.touchedStatuses && typeof parsed.touchedStatuses === 'object') {
+            for (var tk in parsed.touchedStatuses) {
+              if (hasOwn.call(parsed.touchedStatuses, tk) && typeof parsed.touchedStatuses[tk] === 'string' && parsed.touchedStatuses[tk].trim()) {
+                touchedStatuses[tk] = parsed.touchedStatuses[tk].trim();
+              }
+            }
+          }
           if (parsed.replies && typeof parsed.replies === 'object') {
             for (var rk in parsed.replies) {
               if (hasOwn.call(parsed.replies, rk) && Array.isArray(parsed.replies[rk])) {
@@ -1674,6 +1778,11 @@
                 });
               }
             }
+          }
+          if (Array.isArray(parsed.generalReplies)) {
+            generalReplies = parsed.generalReplies.filter(function (item) {
+              return item && typeof item.text === 'string' && item.text.trim();
+            });
           }
         }
       }
@@ -1690,10 +1799,63 @@
       }
       localStorage.setItem(
         STORAGE_KEY,
-        JSON.stringify({ statuses: statusMap, checks: checks, replies: repliesMap, updatedAt: Date.now() })
+        JSON.stringify({
+          statuses: statusMap,
+          touchedStatuses: touchedStatuses,
+          checks: checks,
+          replies: repliesMap,
+          generalReplies: generalReplies,
+          updatedAt: Date.now()
+        })
       );
       pruneOldStorageKeys();
     } catch (e) {}
+  }
+
+  function renderGeneralReplies() {
+    if (!generalRepliesEl) return;
+    generalRepliesEl.innerHTML = '';
+    for (var i = 0; i < generalReplies.length; i++) {
+      var item = generalReplies[i];
+      if (!item || !item.text) continue;
+      var div = document.createElement('div');
+      div.className = 'reply is-editor-reply is-general-reply';
+      div.setAttribute('data-general-reply-index', String(i));
+
+      var body = document.createElement('span');
+      body.className = 'reply-body';
+      var strong = document.createElement('strong');
+      strong.textContent = (item.author || 'Editor') + ':';
+      body.appendChild(strong);
+      body.appendChild(document.createTextNode(' ' + String(item.text)));
+      div.appendChild(body);
+
+      var controls = document.createElement('span');
+      controls.className = 'reply-controls';
+
+      var editBtn = document.createElement('button');
+      editBtn.type = 'button';
+      editBtn.className = 'btn-reply-edit btn-general-reply-edit';
+      editBtn.setAttribute('data-general-reply-index', String(i));
+      editBtn.textContent = 'Edit';
+      editBtn.title = 'Edit overall comment';
+
+      var delBtn = document.createElement('button');
+      delBtn.type = 'button';
+      delBtn.className = 'btn-reply-del btn-general-reply-del';
+      delBtn.setAttribute('data-general-reply-index', String(i));
+      delBtn.textContent = '\u00d7';
+      delBtn.setAttribute('aria-label', 'Delete overall comment');
+      delBtn.title = 'Delete overall comment';
+
+      controls.appendChild(editBtn);
+      controls.appendChild(delBtn);
+      div.appendChild(controls);
+      generalRepliesEl.appendChild(div);
+    }
+    if (generalSection) {
+      generalSection.classList.toggle('has-general-replies', generalReplies.length > 0);
+    }
   }
 
   function renderEditorRepliesForNote(noteId) {
@@ -1795,10 +1957,12 @@
   }
 
   function hasLocalEdits() {
+    if (generalReplies.length > 0) return true;
     var cards = document.querySelectorAll('.note');
     for (var i = 0; i < cards.length; i++) {
       var id = cards[i].getAttribute('data-note-id');
       if (!id) continue;
+      if (hasOwn.call(touchedStatuses, id)) return true;
       var initSt = normalizeStatus(cards[i].getAttribute('data-initial-status'));
       var curSt = hasOwn.call(statusMap, id) ? normalizeStatus(statusMap[id]) : initSt;
       if (curSt !== initSt) return true;
@@ -1810,13 +1974,17 @@
   }
 
   function syncHasEditsUi() {
-    if (downloadBtn) {
-      downloadBtn.classList.toggle('has-edits', hasLocalEdits());
+    if (!downloadBtn) return;
+    if (downloadedJustNow && !hasUnsavedChanges) {
+      downloadBtn.classList.remove('has-edits');
+      return;
     }
+    downloadBtn.classList.toggle('has-edits', hasLocalEdits());
   }
 
   function syncChecksUi() {
     var cards = document.querySelectorAll('.note');
+    var openCount = 0;
     var resolvedCount = 0;
     var skippedCount = 0;
     var visibleCount = 0;
@@ -1882,7 +2050,8 @@
       }
       if (!hide) visibleCount++;
       if (isDone) resolvedCount++;
-      if (isSkipped) skippedCount++;
+      else if (isSkipped) skippedCount++;
+      else openCount++;
     }
 
     if (focusedBecameHidden) {
@@ -1910,9 +2079,20 @@
       }
     }
 
-    if (progressEl) {
+    var filterBtns = document.querySelectorAll('.filter-btn');
+    for (var fb = 0; fb < filterBtns.length; fb++) {
+      var fType = filterBtns[fb].getAttribute('data-filter');
+      if (fType === 'all') filterBtns[fb].textContent = 'All (' + totalNotes + ')';
+      else if (fType === 'remaining') filterBtns[fb].textContent = 'Remaining (' + openCount + ')';
+      else if (fType === 'addressed') filterBtns[fb].textContent = 'Addressed (' + resolvedCount + ')';
+    }
+
+    if (progressTextEl) {
       var suffix = skippedCount > 0 ? ' (' + skippedCount + ' skipped)' : '';
-      progressEl.textContent = resolvedCount + ' / ' + totalNotes + ' addressed' + suffix;
+      progressTextEl.textContent = resolvedCount + ' / ' + totalNotes + ' addressed' + suffix;
+    } else if (progressEl) {
+      var fallbackSuffix = skippedCount > 0 ? ' (' + skippedCount + ' skipped)' : '';
+      progressEl.textContent = resolvedCount + ' / ' + totalNotes + ' addressed' + fallbackSuffix;
     }
     if (emptyFilterEl) {
       emptyFilterEl.classList.toggle('is-visible', totalNotes > 0 && visibleCount === 0);
@@ -2057,6 +2237,7 @@
     if (!dataEl) return;
     try {
       var session = JSON.parse(dataEl.textContent || '{}');
+      var touchedIds = Object.keys(touchedStatuses);
       if (Array.isArray(session.notes)) {
         for (var i = 0; i < session.notes.length; i++) {
           var n = session.notes[i];
@@ -2065,6 +2246,9 @@
             n.status = normalizeStatus(statusMap[id]);
           } else {
             n.status = normalizeStatus(n.status);
+          }
+          if (hasOwn.call(touchedStatuses, id)) {
+            n.statusUpdatedAt = touchedStatuses[id];
           }
           var editorReplies = hasOwn.call(repliesMap, id) && Array.isArray(repliesMap[id]) ? repliesMap[id] : [];
           if (editorReplies.length) {
@@ -2079,6 +2263,16 @@
           }
         }
       }
+      session.touchedStatusIds = touchedIds;
+      var existingGenReplies = Array.isArray(session.generalReplies) ? session.generalReplies.slice() : [];
+      for (var g = 0; g < generalReplies.length; g++) {
+        existingGenReplies.push({
+          author: generalReplies[g].author || 'Editor',
+          text: String(generalReplies[g].text || ''),
+          createdAt: generalReplies[g].createdAt || new Date().toISOString()
+        });
+      }
+      session.generalReplies = existingGenReplies;
       session.exportedAt = new Date().toISOString();
       var blob = new Blob([JSON.stringify(session, null, 2)], { type: 'application/json' });
       var url = URL.createObjectURL(blob);
@@ -2092,6 +2286,12 @@
         a.remove();
         URL.revokeObjectURL(url);
       }, 30000);
+      hasUnsavedChanges = false;
+      downloadedJustNow = true;
+      if (downloadBtn) {
+        downloadBtn.textContent = 'Downloaded \u2713';
+        downloadBtn.classList.remove('has-edits');
+      }
     } catch (e) {}
   }
 
@@ -2126,7 +2326,15 @@
   loadAuthorPref();
   loadState();
   renderAllEditorReplies();
+  renderGeneralReplies();
   syncChecksUi();
+
+  window.addEventListener('beforeunload', function (e) {
+    if (hasUnsavedChanges) {
+      e.preventDefault();
+      e.returnValue = '';
+    }
+  });
 
   if (authorInput) {
     authorInput.addEventListener('input', saveAuthorPref);
@@ -2196,6 +2404,19 @@
           syncChecksUi();
         }
         searchInput.blur();
+        return;
+      }
+      if (active && active.closest && active.closest('.general-reply-edit-form')) {
+        renderGeneralReplies();
+        return;
+      }
+      if (active && active === generalReplyInput) {
+        active.blur();
+        if (generalReplyForm && !active.value.trim()) {
+          generalReplyForm.hidden = true;
+          if (generalSection) generalSection.classList.remove('is-composing');
+          if (generalReplyToggle) generalReplyToggle.setAttribute('aria-expanded', 'false');
+        }
         return;
       }
       if (active && active.closest && active.closest('.reply-edit-form')) {
@@ -2271,9 +2492,7 @@
       if (!spaceCard) return;
       e.preventDefault();
       var curSt = hasOwn.call(statusMap, focusedNoteId) ? normalizeStatus(statusMap[focusedNoteId]) : 'open';
-      statusMap[focusedNoteId] = curSt === 'resolved' ? 'open' : 'resolved';
-      saveState();
-      syncChecksUi();
+      setNoteStatus(focusedNoteId, curSt === 'resolved' ? 'open' : 'resolved');
       return;
     }
 
@@ -2282,9 +2501,7 @@
       if (!skipCard) return;
       e.preventDefault();
       var curSkipSt = hasOwn.call(statusMap, focusedNoteId) ? normalizeStatus(statusMap[focusedNoteId]) : 'open';
-      statusMap[focusedNoteId] = curSkipSt === 'skipped' ? 'open' : 'skipped';
-      saveState();
-      syncChecksUi();
+      setNoteStatus(focusedNoteId, curSkipSt === 'skipped' ? 'open' : 'skipped');
       return;
     }
 
@@ -2319,11 +2536,9 @@
     if (sel) {
       var sid = sel.getAttribute('data-note-id');
       if (!sid) return;
-      statusMap[sid] = normalizeStatus(sel.value);
       var sCard = sel.closest('.note');
       if (sCard) setFocusedCard(sCard, false);
-      saveState();
-      syncChecksUi();
+      setNoteStatus(sid, sel.value);
       return;
     }
 
@@ -2331,14 +2546,51 @@
     if (!box) return;
     var id = box.getAttribute('data-note-id');
     if (!id) return;
-    statusMap[id] = box.checked ? 'resolved' : 'open';
     var card = box.closest('.note');
     if (card) setFocusedCard(card, false);
-    saveState();
-    syncChecksUi();
+    setNoteStatus(id, box.checked ? 'resolved' : 'open');
   });
 
   document.addEventListener('submit', function (e) {
+    var genEditForm = e.target.closest('.general-reply-edit-form');
+    if (genEditForm) {
+      e.preventDefault();
+      var gIdx = parseInt(genEditForm.getAttribute('data-general-reply-index'), 10);
+      var gInput = genEditForm.querySelector('.reply-input');
+      if (!gInput || !generalReplies[gIdx]) return;
+      var nextGenText = gInput.value.trim();
+      if (nextGenText) {
+        generalReplies[gIdx].text = nextGenText;
+        markUnsaved();
+        saveState();
+      }
+      renderGeneralReplies();
+      syncHasEditsUi();
+      return;
+    }
+
+    var genForm = e.target.closest('#general-reply-form');
+    if (genForm) {
+      e.preventDefault();
+      if (!generalReplyInput) return;
+      var genText = generalReplyInput.value.trim();
+      if (!genText) return;
+      generalReplies.push({
+        author: getEditorAuthor(),
+        text: genText,
+        createdAt: new Date().toISOString()
+      });
+      generalReplyInput.value = '';
+      genForm.hidden = true;
+      if (generalSection) generalSection.classList.remove('is-composing');
+      if (generalReplyToggle) generalReplyToggle.setAttribute('aria-expanded', 'false');
+      markUnsaved();
+      saveState();
+      renderGeneralReplies();
+      syncHasEditsUi();
+      return;
+    }
+
     var editForm = e.target.closest('.reply-edit-form');
     if (editForm) {
       e.preventDefault();
@@ -2351,6 +2603,7 @@
       var nextText = eInput.value.trim();
       if (nextText) {
         repliesMap[eId][eIdx].text = nextText;
+        markUnsaved();
         saveState();
       }
       renderEditorRepliesForNote(eId);
@@ -2379,6 +2632,7 @@
     var card = form.closest('.note');
     var toggle = card && card.querySelector('.btn-reply-toggle');
     if (toggle) toggle.setAttribute('aria-expanded', 'false');
+    markUnsaved();
     saveState();
     renderEditorRepliesForNote(id);
     syncChecksUi();
@@ -2388,6 +2642,68 @@
     var filterBtn = e.target.closest('.filter-btn');
     if (filterBtn) {
       setFilter(filterBtn.getAttribute('data-filter') || 'all');
+      return;
+    }
+
+    var genCancelBtn = e.target.closest('.btn-general-reply-cancel');
+    if (genCancelBtn) {
+      renderGeneralReplies();
+      return;
+    }
+
+    var genEditBtn = e.target.closest('.btn-general-reply-edit');
+    if (genEditBtn) {
+      var grIdx = parseInt(genEditBtn.getAttribute('data-general-reply-index'), 10);
+      var gRow = genEditBtn.closest('.reply.is-general-reply');
+      if (!gRow || !generalReplies[grIdx]) return;
+      var curGen = generalReplies[grIdx];
+      gRow.innerHTML = '';
+      var gef = document.createElement('form');
+      gef.className = 'reply-edit-form general-reply-edit-form';
+      gef.setAttribute('data-general-reply-index', String(grIdx));
+      var gInp = document.createElement('input');
+      gInp.type = 'text';
+      gInp.className = 'reply-input';
+      gInp.maxLength = 1000;
+      gInp.value = String(curGen.text || '');
+      gInp.setAttribute('aria-label', 'Edit overall comment');
+      var gSaveBtn = document.createElement('button');
+      gSaveBtn.type = 'submit';
+      gSaveBtn.className = 'btn-reply-add';
+      gSaveBtn.textContent = 'Save';
+      var gCancelBtn = document.createElement('button');
+      gCancelBtn.type = 'button';
+      gCancelBtn.className = 'btn-reply-cancel btn-general-reply-cancel';
+      gCancelBtn.textContent = 'Cancel';
+      gef.appendChild(gInp);
+      gef.appendChild(gSaveBtn);
+      gef.appendChild(gCancelBtn);
+      gRow.appendChild(gef);
+      gInp.focus();
+      gInp.setSelectionRange(gInp.value.length, gInp.value.length);
+      return;
+    }
+
+    var genDelBtn = e.target.closest('.btn-general-reply-del');
+    if (genDelBtn) {
+      var gdIdx = parseInt(genDelBtn.getAttribute('data-general-reply-index'), 10);
+      if (gdIdx >= 0 && gdIdx < generalReplies.length) {
+        generalReplies.splice(gdIdx, 1);
+        markUnsaved();
+        saveState();
+        renderGeneralReplies();
+        syncHasEditsUi();
+      }
+      return;
+    }
+
+    var genToggleBtn = e.target.closest('#btn-general-reply-toggle');
+    if (genToggleBtn && generalReplyForm) {
+      var genOpening = generalReplyForm.hidden;
+      generalReplyForm.hidden = !genOpening;
+      genToggleBtn.setAttribute('aria-expanded', String(genOpening));
+      if (generalSection) generalSection.classList.toggle('is-composing', genOpening);
+      if (genOpening && generalReplyInput) generalReplyInput.focus();
       return;
     }
 
@@ -2444,6 +2760,7 @@
       if (dIdx >= 0 && dIdx < repliesMap[dNoteId].length) {
         repliesMap[dNoteId].splice(dIdx, 1);
         if (repliesMap[dNoteId].length === 0) delete repliesMap[dNoteId];
+        markUnsaved();
         saveState();
         renderEditorRepliesForNote(dNoteId);
         syncChecksUi();
@@ -2518,11 +2835,15 @@
 
   const STANDARD_START_TCS = new Set(['00:00:00:00', '01:00:00:00', '00:59:50:00', '10:00:00:00']);
 
-  function validateCustomStartTc(rawStr, fps) {
-    if (typeof rawStr !== 'string') return { valid: false, normalized: '00:00:00:00' };
+  function validateCustomStartTc(rawStr, fps, dropFrame) {
+    if (typeof rawStr !== 'string') {
+      return { valid: false, normalized: '00:00:00:00', reason: 'Enter a valid custom start timecode (HH:MM:SS:FF).' };
+    }
     const trimmed = rawStr.trim();
     const m = trimmed.match(/^(\d{1,2}):(\d{1,2}):(\d{1,2})([:;])(\d{1,2})$/);
-    if (!m) return { valid: false, normalized: '00:00:00:00' };
+    if (!m) {
+      return { valid: false, normalized: '00:00:00:00', reason: 'Enter a valid custom start timecode (HH:MM:SS:FF).' };
+    }
     const hrs = parseInt(m[1], 10);
     const mins = parseInt(m[2], 10);
     const secs = parseInt(m[3], 10);
@@ -2530,13 +2851,31 @@
     const frames = parseInt(m[5], 10);
     const dfInfo = getDropFrameInfo(fps);
     if (hrs < 0 || hrs > 23 || mins < 0 || mins > 59 || secs < 0 || secs > 59) {
-      return { valid: false, normalized: '00:00:00:00' };
+      return { valid: false, normalized: '00:00:00:00', reason: 'Hours must be 00–23 and minutes/seconds 00–59.' };
     }
     if (frames < 0 || frames >= dfInfo.nominalFps) {
-      return { valid: false, normalized: '00:00:00:00' };
+      return {
+        valid: false,
+        normalized: '00:00:00:00',
+        reason: `Frames must be 00–${String(dfInfo.nominalFps - 1).padStart(2, '0')}.`,
+      };
+    }
+    if (
+      dfInfo.supported &&
+      (sep === ';' || dropFrame === true) &&
+      secs === 0 &&
+      mins % 10 !== 0 &&
+      frames < dfInfo.dropFrames
+    ) {
+      return {
+        valid: false,
+        normalized: '00:00:00:00',
+        reason: `${trimmed} is a dropped DF label (starts at ;${String(dfInfo.dropFrames).padStart(2, '0')})`,
+      };
     }
     const pad2 = (n) => String(n).padStart(2, '0');
-    const safeSep = sep === ';' && dfInfo.supported ? ';' : ':';
+    const useDfSep = dfInfo.supported && (dropFrame === true || (dropFrame == null && sep === ';'));
+    const safeSep = useDfSep ? ';' : ':';
     return {
       valid: true,
       normalized: `${pad2(hrs)}:${pad2(mins)}:${pad2(secs)}${safeSep}${pad2(frames)}`,
@@ -2550,6 +2889,7 @@
       this.onClose = opts.onClose || (() => {});
       this.onTimecodePrefsChange = opts.onTimecodePrefsChange || null;
       this.onExportComplete = opts.onExportComplete || null;
+      this.uiMode = 'easy';
       this._exporting = false;
       this._cancelRequested = false;
       this._abortController = null;
@@ -2572,13 +2912,73 @@
       return false;
     }
 
+    _getDirectMarkerRow() {
+      return (
+        this.el.directMarkerRow ||
+        (typeof document !== 'undefined' && typeof document.getElementById === 'function'
+          ? document.getElementById('direct-marker-row')
+          : null)
+      );
+    }
+
+    _syncDirectMarkerRowUi(uiMode) {
+      this.uiMode = uiMode === 'advanced' ? 'advanced' : 'easy';
+      const row = this._getDirectMarkerRow();
+      if (row && row.classList) {
+        row.classList.toggle('hidden', this.uiMode === 'easy');
+      }
+    }
+
+    _normalizeStartTcInputsForDropFrame(isDropFrame) {
+      const df = Boolean(isDropFrame);
+      if (this.el.startTcSelect && this.el.startTcSelect.options) {
+        const curIdx = this.el.startTcSelect.selectedIndex;
+        for (let i = 0; i < this.el.startTcSelect.options.length; i++) {
+          const opt = this.el.startTcSelect.options[i];
+          if (!opt || opt.value === 'custom') continue;
+          if (isValidStartTc(opt.value)) {
+            const nextVal = normalizeStartTcSeparator(opt.value, df);
+            opt.value = nextVal;
+            if (typeof opt.textContent === 'string') {
+              opt.textContent = opt.textContent.replace(/^\d{1,2}:\d{1,2}:\d{1,2}[:;]\d{1,2}/, nextVal);
+            }
+          }
+        }
+        if (curIdx >= 0 && curIdx < this.el.startTcSelect.options.length) {
+          this.el.startTcSelect.selectedIndex = curIdx;
+        }
+      }
+      if (this.el.startTcCustomInput && typeof this.el.startTcCustomInput.value === 'string') {
+        const raw = this.el.startTcCustomInput.value.trim();
+        if (raw && isValidStartTc(raw)) {
+          this.el.startTcCustomInput.value = normalizeStartTcSeparator(raw, df);
+        }
+      }
+    }
+
+    _findMatchingStartTcOption(tc) {
+      if (!this.el.startTcSelect || !this.el.startTcSelect.options || !tc || tc === 'custom') return null;
+      const targetNdf = isValidStartTc(tc) ? normalizeStartTcSeparator(tc, false) : tc;
+      for (let i = 0; i < this.el.startTcSelect.options.length; i++) {
+        const val = this.el.startTcSelect.options[i].value;
+        if (val === 'custom') continue;
+        if (val === tc) return val;
+        if (isValidStartTc(val) && normalizeStartTcSeparator(val, false) === targetNdf) {
+          return val;
+        }
+      }
+      return null;
+    }
+
     _syncStartTcUi(rawTc) {
       const tc = typeof rawTc === 'string' && rawTc.trim() ? rawTc.trim() : '00:00:00:00';
       if (!this.el.startTcSelect) return;
-      const hasPresetOption = this._selectHasOption(this.el.startTcSelect, tc);
+      const isDf = Boolean(this.el.chkDropFrame && !this.el.chkDropFrame.disabled && this.el.chkDropFrame.checked);
+      const normalizedTc = isValidStartTc(tc) ? normalizeStartTcSeparator(tc, isDf) : tc;
+      const matchedVal = this._findMatchingStartTcOption(normalizedTc);
       const hasCustomOption = this._selectHasOption(this.el.startTcSelect, 'custom');
-      if (hasPresetOption && tc !== 'custom') {
-        this.el.startTcSelect.value = tc;
+      if (matchedVal && matchedVal !== 'custom') {
+        this.el.startTcSelect.value = matchedVal;
         if (this.el.startTcCustomInput) {
           this.el.startTcCustomInput.classList.add('hidden');
           this.el.startTcCustomInput.classList.remove('is-invalid');
@@ -2586,14 +2986,15 @@
       } else if (hasCustomOption) {
         this.el.startTcSelect.value = 'custom';
         if (this.el.startTcCustomInput) {
-          this.el.startTcCustomInput.value = tc === 'custom' ? '00:00:00:00' : tc;
+          this.el.startTcCustomInput.value =
+            tc === 'custom' ? normalizeStartTcSeparator('00:00:00:00', isDf) : normalizedTc;
           this.el.startTcCustomInput.classList.remove('hidden');
           this.el.startTcCustomInput.classList.remove('is-invalid');
         }
-      } else if (STANDARD_START_TCS.has(tc)) {
-        this.el.startTcSelect.value = tc;
+      } else if (STANDARD_START_TCS.has(normalizeStartTcSeparator(tc, false))) {
+        this.el.startTcSelect.value = normalizedTc;
       } else {
-        this.el.startTcSelect.value = '00:00:00:00';
+        this.el.startTcSelect.value = normalizeStartTcSeparator('00:00:00:00', isDf);
       }
     }
 
@@ -2606,6 +3007,7 @@
         (typeof document !== 'undefined' && typeof document.getElementById === 'function'
           ? document.getElementById('export-dropframe-reason')
           : null);
+      let activeDf = false;
       if (dfInfo.supported) {
         if (chk) {
           chk.disabled = false;
@@ -2616,6 +3018,7 @@
             // Default to Non-Drop-Frame (:) on 29.97 / 59.94 unless tmcd/user explicitly enables DF
             chk.checked = false;
           }
+          activeDf = Boolean(chk.checked);
         }
         if (wrap) {
           wrap.classList.remove('is-disabled');
@@ -2640,26 +3043,40 @@
           reason.classList.remove('hidden');
         }
       }
+      this._normalizeStartTcInputsForDropFrame(activeDf);
     }
 
     _getEffectiveTimecodeSettings(fps) {
       const dfInfo = getDropFrameInfo(fps);
-      let startTc = '00:00:00:00';
+      const dropFrame = Boolean(
+        dfInfo.supported &&
+          this.el.chkDropFrame &&
+          !this.el.chkDropFrame.disabled &&
+          this.el.chkDropFrame.checked,
+      );
+      let startTc = normalizeStartTcSeparator('00:00:00:00', dropFrame);
       let customValid = true;
+      let customReason = '';
       if (this.el.startTcSelect) {
         const selVal = String(this.el.startTcSelect.value || '00:00:00:00');
         if (selVal === 'custom' && this.el.startTcCustomInput) {
-          const check = validateCustomStartTc(this.el.startTcCustomInput.value, fps);
+          const check = validateCustomStartTc(this.el.startTcCustomInput.value, fps, dropFrame);
           customValid = check.valid;
-          startTc = check.valid ? check.normalized : '00:00:00:00';
+          customReason = check.reason || '';
+          startTc = check.valid
+            ? normalizeStartTcSeparator(check.normalized, dropFrame)
+            : normalizeStartTcSeparator('00:00:00:00', dropFrame);
           this.el.startTcCustomInput.classList.toggle('is-invalid', !check.valid);
           if (typeof this.el.startTcCustomInput.setCustomValidity === 'function') {
             this.el.startTcCustomInput.setCustomValidity(
-              check.valid ? '' : `Enter valid timecode HH:MM:SS:FF (frames 00-${String(dfInfo.nominalFps - 1).padStart(2, '0')})`,
+              check.valid
+                ? ''
+                : customReason ||
+                    `Enter valid timecode HH:MM:SS:FF (frames 00-${String(dfInfo.nominalFps - 1).padStart(2, '0')})`,
             );
           }
         } else {
-          startTc = selVal;
+          startTc = normalizeStartTcSeparator(selVal, dropFrame);
           if (this.el.startTcCustomInput) {
             this.el.startTcCustomInput.classList.remove('is-invalid');
             if (typeof this.el.startTcCustomInput.setCustomValidity === 'function') {
@@ -2668,12 +3085,8 @@
           }
         }
       }
-      const dropFrame =
-        dfInfo.supported &&
-        (Boolean(this.el.chkDropFrame && !this.el.chkDropFrame.disabled && this.el.chkDropFrame.checked) ||
-          startTc.includes(';'));
       const startTcFrames = parseStartTcToFrames(startTc, fps, dropFrame);
-      return { startTc, dropFrame, startTcFrames, startTcOffsetFrames: startTcFrames, customValid };
+      return { startTc, dropFrame, startTcFrames, startTcOffsetFrames: startTcFrames, customValid, customReason };
     }
 
     _notifyTimecodePrefsChange() {
@@ -2724,6 +3137,7 @@
       if (!ctx || !ctx.meta) return;
 
       this._syncScopeUi(ctx);
+      this._syncDirectMarkerRowUi(ctx.uiMode);
 
       const savedPrefs =
         (ctx.exportPrefs && typeof ctx.exportPrefs === 'object' ? ctx.exportPrefs : null) ||
@@ -2735,11 +3149,6 @@
       }
 
       const fps = ctx.meta.fps || 30;
-      const preferredStartTc =
-        (typeof ctx.startTc === 'string' && ctx.startTc.trim() ? ctx.startTc.trim() : null) ||
-        (savedPrefs && typeof savedPrefs.startTc === 'string' && savedPrefs.startTc.trim() ? savedPrefs.startTc.trim() : '00:00:00:00');
-      this._syncStartTcUi(preferredStartTc);
-
       const preferredDropFrame =
         typeof ctx.dropFrame === 'boolean'
           ? ctx.dropFrame
@@ -2749,6 +3158,11 @@
               ? savedPrefs.dropFrame
               : false;
       this._syncDropFrameUi(fps, preferredDropFrame);
+
+      const preferredStartTc =
+        (typeof ctx.startTc === 'string' && ctx.startTc.trim() ? ctx.startTc.trim() : null) ||
+        (savedPrefs && typeof savedPrefs.startTc === 'string' && savedPrefs.startTc.trim() ? savedPrefs.startTc.trim() : '00:00:00:00');
+      this._syncStartTcUi(preferredStartTc);
 
       this.el.roundTitle.value = ctx.roundTitle || '';
       this.el.progressWrap.classList.add('hidden');
@@ -2957,12 +3371,19 @@
       if (this.el.btnDirectXml) this.el.btnDirectXml.disabled = disabled;
       if (this.el.btnDirectFcpxml) this.el.btnDirectFcpxml.disabled = disabled;
       if (this.el.btnDirectCsv) this.el.btnDirectCsv.disabled = disabled;
+      if (this.el.backdrop && typeof this.el.backdrop.querySelectorAll === 'function') {
+        const extra = this.el.backdrop.querySelectorAll('[data-direct-marker]');
+        for (const btn of extra) {
+          btn.disabled = disabled;
+        }
+      }
     }
 
     _updateBreakdown() {
       const ctx = this.onGetExportContext();
       if (!ctx) return;
       this._syncScopeUi(ctx);
+      this._syncDirectMarkerRowUi(ctx.uiMode);
       const chosen = this._getChosenNotes(ctx);
       const simple = usesSimpleBreakdown(chosen, ctx.uiMode);
       const drawnCount = chosen.filter((n) => Array.isArray(n.strokes) && n.strokes.length > 0).length;
@@ -3069,7 +3490,7 @@
       const tcOpts = this._getEffectiveTimecodeSettings(fps);
       if (!tcOpts.customValid) {
         if (this.el.error) {
-          this.el.error.textContent = 'Enter a valid custom start timecode (HH:MM:SS:FF).';
+          this.el.error.textContent = tcOpts.customReason || 'Enter a valid custom start timecode (HH:MM:SS:FF).';
           this.el.error.classList.remove('hidden');
         }
         return;
@@ -3096,7 +3517,7 @@
       const tcOpts = this._getEffectiveTimecodeSettings(fps);
       if (!tcOpts.customValid) {
         if (this.el.error) {
-          this.el.error.textContent = 'Enter a valid custom start timecode (HH:MM:SS:FF).';
+          this.el.error.textContent = tcOpts.customReason || 'Enter a valid custom start timecode (HH:MM:SS:FF).';
           this.el.error.classList.remove('hidden');
         }
         return;
@@ -3106,23 +3527,24 @@
       const roundTitle = this.el.roundTitle ? this.el.roundTitle.value.trim() : '';
       if (ctx.onRoundTitleChange) ctx.onRoundTitleChange(roundTitle);
 
+      const filePrefix = slugify((ctx.meta && ctx.meta.videoName) || 'cutmark');
       let content = '';
       let filename = '';
       let mime = 'text/plain;charset=utf-8';
       if (kind === 'edl') {
         content = buildEdlMarkers(ctx.meta, chosen, roundTitle, ctx.uiMode, tcOpts);
-        filename = 'markers.edl';
+        filename = `${filePrefix}_markers.edl`;
       } else if (kind === 'xml') {
         content = buildXmlMarkers(ctx.meta, chosen, roundTitle, ctx.uiMode, tcOpts);
-        filename = 'markers.xml';
+        filename = `${filePrefix}_markers.xml`;
         mime = 'application/xml;charset=utf-8';
       } else if (kind === 'fcpxml') {
         content = buildFcpxmlMarkers(ctx.meta, chosen, roundTitle, ctx.uiMode, tcOpts);
-        filename = 'markers.fcpxml';
+        filename = `${filePrefix}_markers.fcpxml`;
         mime = 'application/xml;charset=utf-8';
       } else if (kind === 'csv') {
         content = buildCsvMarkers(ctx.meta, chosen, roundTitle, ctx.uiMode, tcOpts);
-        filename = 'markers.csv';
+        filename = `${filePrefix}_markers.csv`;
         mime = 'text/csv;charset=utf-8';
       } else {
         return;
@@ -3146,7 +3568,7 @@
       const tcOpts = this._getEffectiveTimecodeSettings(fps);
       if (!tcOpts.customValid) {
         if (this.el.error) {
-          this.el.error.textContent = 'Enter a valid custom start timecode (HH:MM:SS:FF).';
+          this.el.error.textContent = tcOpts.customReason || 'Enter a valid custom start timecode (HH:MM:SS:FF).';
           this.el.error.classList.remove('hidden');
         }
         return;
@@ -3217,7 +3639,7 @@
                   const pct = 8 + ((i + 0.5) / captureJobs.length) * 82;
                   setProgress(pct, `Embedding frame ${i + 1} of ${captureJobs.length} (${formatTimecode(n.frame, fps)})…`);
 
-                  const files = { clean: null, annotated: null, end: null };
+                  const files = { clean: null, annotated: null, end: null, endRedacted: false };
                   const seekOk = await grabber.seekToFrame(n.frame);
                   if (isAborted()) return;
 
@@ -3263,15 +3685,23 @@
                     const endSeekOk = await grabber.seekToFrame(n.endFrame);
                     if (isAborted()) return;
                     if (endSeekOk) {
-                      const bytes = await Cutmark.captureFrameJpegBytes(grabber.vid, null, {
-                        canvas: exportCanvas,
-                        maxEdge: embedMaxEdge,
-                        quality: embedQuality,
-                      });
+                      const blurStrokes = Array.isArray(n.strokes)
+                        ? n.strokes.filter((s) => s && s.tool === 'blur')
+                        : [];
+                      const bytes = await Cutmark.captureFrameJpegBytes(
+                        grabber.vid,
+                        blurStrokes.length ? blurStrokes : null,
+                        {
+                          canvas: exportCanvas,
+                          maxEdge: embedMaxEdge,
+                          quality: embedQuality,
+                        },
+                      );
                       if (isAborted()) return;
                       const uri = jpegBytesToDataUri(bytes);
                       if (uri) {
                         files.end = uri;
+                        files.endRedacted = blurStrokes.length > 0;
                       } else {
                         skippedFrames++;
                       }
@@ -3400,7 +3830,7 @@
       const fps = ctx.meta.fps || 30;
       const tcOpts = this._getEffectiveTimecodeSettings(fps);
       if (!tcOpts.customValid) {
-        this.el.error.textContent = 'Enter a valid custom start timecode (HH:MM:SS:FF).';
+        this.el.error.textContent = tcOpts.customReason || 'Enter a valid custom start timecode (HH:MM:SS:FF).';
         this.el.error.classList.remove('hidden');
         return;
       }
@@ -3479,7 +3909,7 @@
                   const pct = 8 + ((i + 0.5) / captureJobs.length) * 80;
                   setProgress(pct, `Capturing frame ${i + 1} of ${captureJobs.length} (${formatTimecode(n.frame, fps)})…`);
 
-                  const files = { clean: null, annotated: null, end: null };
+                  const files = { clean: null, annotated: null, end: null, endRedacted: false };
                   const seekOk = await grabber.seekToFrame(n.frame);
                   if (isAborted()) return;
 
@@ -3530,17 +3960,25 @@
                     const endSeekOk = await grabber.seekToFrame(n.endFrame);
                     if (isAborted()) return;
                     if (endSeekOk) {
+                      const blurStrokes = Array.isArray(n.strokes)
+                        ? n.strokes.filter((s) => s && s.tool === 'blur')
+                        : [];
                       const endSlug = formatTimecodeFilename(n.endFrame, fps);
-                      const bytes = await Cutmark.captureFrameJpegBytes(grabber.vid, null, {
-                        canvas: exportCanvas,
-                        maxEdge,
-                        quality: 0.9,
-                      });
+                      const bytes = await Cutmark.captureFrameJpegBytes(
+                        grabber.vid,
+                        blurStrokes.length ? blurStrokes : null,
+                        {
+                          canvas: exportCanvas,
+                          maxEdge,
+                          quality: 0.9,
+                        },
+                      );
                       if (isAborted()) return;
                       if (bytes) {
                         const path = `frames/${num}_${endSlug}_end.jpg`;
                         zip.addFile(path, bytes);
                         files.end = path;
+                        files.endRedacted = blurStrokes.length > 0;
                       } else {
                         skippedFrames++;
                       }
@@ -3755,19 +4193,34 @@
         this.el.startTcCustomInput.addEventListener('change', refreshTimecodeOption);
         this.el.startTcCustomInput.addEventListener('input', refreshTimecodeOption);
       }
-      if (this.el.chkDropFrame) this.el.chkDropFrame.addEventListener('change', refreshTimecodeOption);
+      if (this.el.chkDropFrame) {
+        this.el.chkDropFrame.addEventListener('change', () => {
+          this._normalizeStartTcInputsForDropFrame(Boolean(this.el.chkDropFrame.checked));
+          refreshTimecodeOption();
+        });
+      }
 
-      if (this.el.btnDirectEdl) {
-        this.el.btnDirectEdl.addEventListener('click', () => this._downloadDirectMarker('edl'));
+      const directBtns = [
+        [this.el.btnDirectEdl, 'edl'],
+        [this.el.btnDirectXml, 'xml'],
+        [this.el.btnDirectFcpxml, 'fcpxml'],
+        [this.el.btnDirectCsv, 'csv'],
+      ];
+      const boundDirectBtns = new Set();
+      for (const [btn, kind] of directBtns) {
+        if (btn) {
+          boundDirectBtns.add(btn);
+          btn.addEventListener('click', () => this._downloadDirectMarker(kind));
+        }
       }
-      if (this.el.btnDirectXml) {
-        this.el.btnDirectXml.addEventListener('click', () => this._downloadDirectMarker('xml'));
-      }
-      if (this.el.btnDirectFcpxml) {
-        this.el.btnDirectFcpxml.addEventListener('click', () => this._downloadDirectMarker('fcpxml'));
-      }
-      if (this.el.btnDirectCsv) {
-        this.el.btnDirectCsv.addEventListener('click', () => this._downloadDirectMarker('csv'));
+      if (this.el.backdrop) {
+        this.el.backdrop.addEventListener('click', (e) => {
+          const btn =
+            e.target && typeof e.target.closest === 'function' ? e.target.closest('[data-direct-marker]') : null;
+          if (!btn || boundDirectBtns.has(btn)) return;
+          const kind = btn.getAttribute('data-direct-marker');
+          if (kind) this._downloadDirectMarker(kind);
+        });
       }
       if (this.el.btnDownloadStandaloneHtml) {
         this.el.btnDownloadStandaloneHtml.addEventListener('click', () => this._runStandaloneHtmlExport());
@@ -3802,6 +4255,8 @@
 
   Cutmark.ExportDialog = ExportDialog;
   Cutmark.resolveTimecodeOptions = resolveTimecodeOptions;
+  Cutmark.validateCustomStartTc = validateCustomStartTc;
+  Cutmark.getFcpxmlFormatName = getFcpxmlFormatName;
   Cutmark.buildMarkdownReport = buildMarkdownReport;
   Cutmark.buildPlainTextReport = buildPlainTextReport;
   Cutmark.buildVisualHtmlReport = buildVisualHtmlReport;

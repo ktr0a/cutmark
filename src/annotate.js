@@ -73,9 +73,53 @@
   ];
 
   const WIDTHS = [
-    { id: 'thin', label: 'Thin', blurLabel: 'Fine mosaic', rel: 0.003, dot: 4 },
-    { id: 'medium', label: 'Medium', blurLabel: 'Coarse mosaic', rel: 0.006, dot: 7 },
-    { id: 'thick', label: 'Thick', blurLabel: 'Solid blackout', rel: 0.011, dot: 10 },
+    {
+      id: 'thin',
+      label: 'Thin',
+      blurLabel: 'Fine mosaic',
+      blurPill: 'Fine',
+      blurSvg:
+        '<svg class="an-blur-pill-icon" viewBox="0 0 12 12" fill="currentColor" aria-hidden="true">' +
+        '<rect x="1" y="1" width="2.4" height="2.4" rx="0.4" opacity="0.95"/>' +
+        '<rect x="4.8" y="1" width="2.4" height="2.4" rx="0.4" opacity="0.38"/>' +
+        '<rect x="8.6" y="1" width="2.4" height="2.4" rx="0.4" opacity="0.85"/>' +
+        '<rect x="1" y="4.8" width="2.4" height="2.4" rx="0.4" opacity="0.42"/>' +
+        '<rect x="4.8" y="4.8" width="2.4" height="2.4" rx="0.4" opacity="0.95"/>' +
+        '<rect x="8.6" y="4.8" width="2.4" height="2.4" rx="0.4" opacity="0.35"/>' +
+        '<rect x="1" y="8.6" width="2.4" height="2.4" rx="0.4" opacity="0.82"/>' +
+        '<rect x="4.8" y="8.6" width="2.4" height="2.4" rx="0.4" opacity="0.4"/>' +
+        '<rect x="8.6" y="8.6" width="2.4" height="2.4" rx="0.4" opacity="0.95"/>' +
+        '</svg>',
+      rel: 0.003,
+      dot: 4,
+    },
+    {
+      id: 'medium',
+      label: 'Medium',
+      blurLabel: 'Coarse mosaic',
+      blurPill: 'Coarse',
+      blurSvg:
+        '<svg class="an-blur-pill-icon" viewBox="0 0 12 12" fill="currentColor" aria-hidden="true">' +
+        '<rect x="1" y="1" width="4.5" height="4.5" rx="0.6" opacity="0.95"/>' +
+        '<rect x="6.5" y="1" width="4.5" height="4.5" rx="0.6" opacity="0.38"/>' +
+        '<rect x="1" y="6.5" width="4.5" height="4.5" rx="0.6" opacity="0.42"/>' +
+        '<rect x="6.5" y="6.5" width="4.5" height="4.5" rx="0.6" opacity="0.95"/>' +
+        '</svg>',
+      rel: 0.006,
+      dot: 7,
+    },
+    {
+      id: 'thick',
+      label: 'Thick',
+      blurLabel: 'Solid blackout',
+      blurPill: 'Blackout',
+      blurSvg:
+        '<svg class="an-blur-pill-icon" viewBox="0 0 12 12" fill="currentColor" aria-hidden="true">' +
+        '<rect x="1" y="1" width="10" height="10" rx="2"/>' +
+        '</svg>',
+      rel: 0.011,
+      dot: 10,
+    },
   ];
 
   const VALID_BLUR_STYLES = new Set(['fine', 'coarse', 'blackout']);
@@ -737,6 +781,12 @@
       return Boolean(this._textInput);
     }
 
+    commitPendingText() {
+      if (!this._textInput) return false;
+      this._finishTextInput(true);
+      return true;
+    }
+
     getStrokes() {
       return cloneStrokes(this._strokes);
     }
@@ -875,7 +925,16 @@
         btn.addEventListener('mousedown', preventBlur);
         btn.addEventListener('click', () => this.setWidth(w.rel));
         widthGroup.appendChild(btn);
-        widthButtons.push({ rel: w.rel, btn });
+        widthButtons.push({
+          rel: w.rel,
+          btn,
+          dotEl: dot,
+          blurPill: w.blurPill,
+          blurSvg: w.blurSvg,
+          blurLabel: w.blurLabel,
+          strokeLabel: `${w.label} stroke`,
+          isBlurMode: false,
+        });
       }
       bar.appendChild(widthGroup);
       bar.appendChild(this._makeSep());
@@ -1003,15 +1062,56 @@
           if (tool === 'pen') {
             const pts = stroke.points;
             if (pts.length === 1) {
+              const px = pts[0][0] * w;
+              const py = pts[0][1] * h;
+              ctx.save();
+              ctx.shadowColor = 'rgba(0, 0, 0, 0.40)';
+              ctx.shadowBlur = Math.max(2, lw * 0.55);
+              ctx.fillStyle = 'rgba(11, 13, 17, 0.52)';
               ctx.beginPath();
-              ctx.arc(pts[0][0] * w, pts[0][1] * h, lw * 0.5, 0, Math.PI * 2);
+              ctx.arc(px, py, lw * 0.5 + 1, 0, Math.PI * 2);
+              ctx.fill();
+              ctx.restore();
+
+              ctx.shadowBlur = 0;
+              ctx.shadowColor = 'transparent';
+              ctx.fillStyle = color;
+              ctx.beginPath();
+              ctx.arc(px, py, lw * 0.5, 0, Math.PI * 2);
               ctx.fill();
             } else {
-              ctx.beginPath();
-              ctx.moveTo(pts[0][0] * w, pts[0][1] * h);
-              for (let i = 1; i < pts.length; i++) {
-                ctx.lineTo(pts[i][0] * w, pts[i][1] * h);
-              }
+              const tracePen = () => {
+                ctx.beginPath();
+                ctx.moveTo(pts[0][0] * w, pts[0][1] * h);
+                for (let i = 1; i < pts.length - 1; i++) {
+                  const cx = pts[i][0] * w;
+                  const cy = pts[i][1] * h;
+                  const mx = ((pts[i][0] + pts[i + 1][0]) * 0.5) * w;
+                  const my = ((pts[i][1] + pts[i + 1][1]) * 0.5) * h;
+                  ctx.quadraticCurveTo(cx, cy, mx, my);
+                }
+                const last = pts[pts.length - 1];
+                ctx.lineTo(last[0] * w, last[1] * h);
+              };
+
+              ctx.save();
+              ctx.shadowColor = 'rgba(0, 0, 0, 0.40)';
+              ctx.shadowBlur = Math.max(2, lw * 0.55);
+              ctx.strokeStyle = 'rgba(11, 13, 17, 0.52)';
+              ctx.lineWidth = lw + 2;
+              ctx.lineCap = 'round';
+              ctx.lineJoin = 'round';
+              tracePen();
+              ctx.stroke();
+              ctx.restore();
+
+              ctx.shadowBlur = 0;
+              ctx.shadowColor = 'transparent';
+              ctx.strokeStyle = color;
+              ctx.lineWidth = lw;
+              ctx.lineCap = 'round';
+              ctx.lineJoin = 'round';
+              tracePen();
               ctx.stroke();
             }
           } else if (tool === 'arrow') {
@@ -1095,6 +1195,22 @@
             const rw = Math.abs(p1[0] - p0[0]) * w;
             const rh = Math.abs(p1[1] - p0[1]) * h;
             if (rw >= 0.5 || rh >= 0.5) {
+              ctx.save();
+              ctx.shadowColor = 'rgba(0, 0, 0, 0.40)';
+              ctx.shadowBlur = Math.max(2, lw * 0.55);
+              ctx.strokeStyle = 'rgba(11, 13, 17, 0.52)';
+              ctx.lineWidth = lw + 2;
+              ctx.lineCap = 'round';
+              ctx.lineJoin = 'round';
+              ctx.strokeRect(rx, ry, rw, rh);
+              ctx.restore();
+
+              ctx.shadowBlur = 0;
+              ctx.shadowColor = 'transparent';
+              ctx.strokeStyle = color;
+              ctx.lineWidth = lw;
+              ctx.lineCap = 'round';
+              ctx.lineJoin = 'round';
               ctx.strokeRect(rx, ry, rw, rh);
             }
           } else if (tool === 'ellipse') {
@@ -1105,8 +1221,29 @@
             const rx = Math.abs(p1[0] - p0[0]) * 0.5 * w;
             const ry = Math.abs(p1[1] - p0[1]) * 0.5 * h;
             if (rx >= 0.5 || ry >= 0.5) {
+              const erx = Math.max(0.5, rx);
+              const ery = Math.max(0.5, ry);
+
+              ctx.save();
+              ctx.shadowColor = 'rgba(0, 0, 0, 0.40)';
+              ctx.shadowBlur = Math.max(2, lw * 0.55);
+              ctx.strokeStyle = 'rgba(11, 13, 17, 0.52)';
+              ctx.lineWidth = lw + 2;
+              ctx.lineCap = 'round';
+              ctx.lineJoin = 'round';
               ctx.beginPath();
-              ctx.ellipse(cx, cy, Math.max(0.5, rx), Math.max(0.5, ry), 0, 0, Math.PI * 2);
+              ctx.ellipse(cx, cy, erx, ery, 0, 0, Math.PI * 2);
+              ctx.stroke();
+              ctx.restore();
+
+              ctx.shadowBlur = 0;
+              ctx.shadowColor = 'transparent';
+              ctx.strokeStyle = color;
+              ctx.lineWidth = lw;
+              ctx.lineCap = 'round';
+              ctx.lineJoin = 'round';
+              ctx.beginPath();
+              ctx.ellipse(cx, cy, erx, ery, 0, 0, Math.PI * 2);
               ctx.stroke();
             }
           } else if (tool === 'blur') {
@@ -1264,7 +1401,7 @@
               }
 
               for (let i = 0; i < layout.lines.length; i++) {
-                const ly = layout.y + i * layout.lineH + layout.fontSize * 0.52;
+                const ly = layout.y + i * layout.lineH + layout.fontSize * 0.48;
                 ctx.fillText(layout.lines[i], layout.x, ly);
               }
               ctx.restore();
@@ -1274,14 +1411,25 @@
             const rawNum = Number(stroke.pinNumber);
             const numStr = String(Number.isFinite(rawNum) && rawNum >= 1 ? Math.round(rawNum) : 1);
 
+            ctx.save();
+            ctx.shadowColor = 'rgba(0, 0, 0, 0.45)';
+            ctx.shadowBlur = 4;
+            ctx.shadowOffsetX = 0;
+            ctx.shadowOffsetY = 1;
             ctx.beginPath();
             ctx.arc(cx, cy, r, 0, Math.PI * 2);
             ctx.fillStyle = color;
             ctx.fill();
+            ctx.restore();
 
+            ctx.shadowColor = 'transparent';
             ctx.shadowBlur = 0;
-            ctx.lineWidth = 2;
-            ctx.strokeStyle = 'rgba(11, 12, 15, 0.85)';
+            ctx.shadowOffsetX = 0;
+            ctx.shadowOffsetY = 0;
+            ctx.beginPath();
+            ctx.arc(cx, cy, r, 0, Math.PI * 2);
+            ctx.lineWidth = 1.5;
+            ctx.strokeStyle = 'rgba(11, 13, 17, 0.85)';
             ctx.stroke();
 
             const fontSize = Math.round(r * (numStr.length >= 2 ? 1.02 : 1.2));
@@ -1370,17 +1518,24 @@
         btn.classList.toggle('an-swatch-active', active);
         btn.setAttribute('aria-pressed', String(active));
       }
-      const strokeTitles = ['Thin stroke', 'Medium stroke', 'Thick stroke'];
-      const blurTitles = ['Fine mosaic', 'Coarse mosaic', 'Solid blackout'];
       for (let i = 0; i < widthButtons.length; i++) {
         const item = widthButtons[i];
         const active = Math.abs(item.rel - displayWidth) < 1e-6;
         item.btn.classList.toggle('an-btn-active', active);
         item.btn.setAttribute('aria-pressed', String(active));
-        const tip = blurOnly ? blurTitles[i] : strokeTitles[i];
+        const tip = blurOnly ? item.blurLabel : item.strokeLabel;
         if (tip) {
           item.btn.title = tip;
           item.btn.setAttribute('aria-label', tip);
+        }
+        if (item.isBlurMode !== blurOnly) {
+          item.isBlurMode = blurOnly;
+          if (blurOnly) {
+            item.btn.innerHTML = `${item.blurSvg}<span class="an-blur-pill-label">${item.blurPill}</span>`;
+          } else {
+            item.btn.innerHTML = '';
+            item.btn.appendChild(item.dotEl);
+          }
         }
       }
       if (this._colorGroupEl) {
@@ -1464,15 +1619,23 @@
     }
 
     _nextPinNumber() {
-      let maxNum = 0;
+      const used = new Set();
       for (const s of this._strokes) {
         if (s && s.tool === 'pin') {
           const n = Number(s.pinNumber);
-          if (Number.isFinite(n) && n > maxNum) maxNum = Math.round(n);
-          else if (maxNum < 1) maxNum = 1;
+          if (Number.isFinite(n) && n >= 1) {
+            used.add(Math.round(n));
+          } else {
+            used.add(1);
+          }
         }
       }
-      return maxNum + 1;
+      for (let i = 1; i <= 99; i++) {
+        if (!used.has(i)) return i;
+      }
+      let next = 100;
+      while (used.has(next)) next++;
+      return next;
     }
 
     _getStrokeBounds(stroke, w, h) {
@@ -1790,6 +1953,52 @@
       return -1;
     }
 
+    _hitTestTextStroke(cssX, cssY) {
+      const w = this._cssW;
+      const h = this._cssH;
+      if (w <= 0 || h <= 0) return -1;
+      for (let i = this._strokes.length - 1; i >= 0; i--) {
+        const s = this._strokes[i];
+        if (!s || s.tool !== 'text' || !Array.isArray(s.points) || s.points.length === 0) continue;
+        const layout = getTextLayout(this._ctx, s, w, h);
+        if (
+          cssX >= layout.pillX - 6 &&
+          cssX <= layout.pillX + layout.pillW + 6 &&
+          cssY >= layout.pillY - 6 &&
+          cssY <= layout.pillY + layout.pillH + 6
+        ) {
+          return i;
+        }
+      }
+      return -1;
+    }
+
+    _editExistingTextStroke(index) {
+      if (
+        !Number.isInteger(index) ||
+        index < 0 ||
+        index >= this._strokes.length ||
+        !this._strokes[index] ||
+        this._strokes[index].tool !== 'text'
+      ) {
+        return false;
+      }
+      this._cancelActiveStroke();
+      this._finishTextInput(true);
+      if (
+        index >= this._strokes.length ||
+        !this._strokes[index] ||
+        this._strokes[index].tool !== 'text'
+      ) {
+        return false;
+      }
+      if (this._tool === 'select') {
+        this._selectedIndex = index;
+      }
+      this._openTextInput(this._strokes[index].points[0], index);
+      return true;
+    }
+
     _eventToCss(e) {
       const rect = this._canvas.getBoundingClientRect();
       if (rect.width <= 0 || rect.height <= 0) return [0, 0];
@@ -1957,6 +2166,12 @@
         e.preventDefault();
         e.stopPropagation();
         this._finishTextInput(true);
+        const [cssX, cssY] = this._eventToCss(e);
+        const hitText = this._hitTestTextStroke(cssX, cssY);
+        if (hitText >= 0) {
+          this._editExistingTextStroke(hitText);
+          return;
+        }
         this._openTextInput(pt, -1);
         return;
       }
@@ -2201,17 +2416,20 @@
     }
 
     _handleDblClick(e) {
-      if (!this._enabled || this._tool !== 'select') return;
+      if (!this._enabled || (this._tool !== 'select' && this._tool !== 'text')) return;
       this._syncSize();
       const [cssX, cssY] = this._eventToCss(e);
-      const hit = this._hitTestStroke(cssX, cssY);
+      if (this._textInput && this._editingTextIndex >= 0) {
+        const curHit = this._hitTestTextStroke(cssX, cssY);
+        if (curHit === this._editingTextIndex) return;
+      }
+      this._finishTextInput(true);
+      const hit =
+        this._tool === 'text' ? this._hitTestTextStroke(cssX, cssY) : this._hitTestStroke(cssX, cssY);
       if (hit >= 0 && this._strokes[hit] && this._strokes[hit].tool === 'text') {
         e.preventDefault();
         e.stopPropagation();
-        this._cancelActiveStroke();
-        this._finishTextInput(false);
-        this._selectedIndex = hit;
-        this._openTextInput(this._strokes[hit].points[0], hit);
+        this._editExistingTextStroke(hit);
       }
     }
 

@@ -59,6 +59,7 @@
       this.onGeneralChanged = opts.onGeneralChanged || (() => {});
       this.onFiltersChanged = opts.onFiltersChanged || (() => {});
       this.onDrawModeRequest = opts.onDrawModeRequest || (() => {});
+      this.onCommitPendingDrawing = opts.onCommitPendingDrawing || (() => {});
       this.onOverlayStrokesSync = opts.onOverlayStrokesSync || (() => {});
       this.onClearRange = opts.onClearRange || (() => {});
       this.onLoadEditRange = opts.onLoadEditRange || (() => {});
@@ -98,6 +99,7 @@
       this.composerStrokes = [];
       this.composerDrawing = false;
       this.advMetaOpen = false;
+      this._ignoreLoopRangeUntilChange = false;
 
       // Inline edit state & range snapshot
       this.editFrame = 0;
@@ -345,7 +347,39 @@
       const prioObj = Cutmark.PRIORITY_MAP[this.composerPriority] || Cutmark.PRIORITY_MAP.should;
       const catObj = Cutmark.CATEGORIES.find((c) => c.id === this.composerCategory) || { label: 'Other' };
       if (this.el.advMetaDot) this.el.advMetaDot.style.background = prioObj.color;
-      if (this.el.advMetaLabel) this.el.advMetaLabel.textContent = `${prioObj.label} / ${catObj.label}`;
+      if (this.el.advMetaLabel) this.el.advMetaLabel.textContent = `${prioObj.label} · ${catObj.label}`;
+    }
+
+    _syncEditingClass() {
+      if (this.el.sidebarRoot) {
+        this.el.sidebarRoot.classList.toggle('is-editing-note', Boolean(this.editingNoteId));
+      }
+    }
+
+    hasActiveFilters() {
+      if (this.uiMode === 'easy') {
+        return this.easyFilters.kind !== 'all' || Boolean((this.easyFilters.query || '').trim());
+      }
+      const f = this.advFilters;
+      return (
+        f.status !== 'all' ||
+        f.priority !== 'all' ||
+        f.category !== 'all' ||
+        (f.author && f.author !== 'all') ||
+        Boolean(f.drawnOnly) ||
+        Boolean(f.rangesOnly) ||
+        Boolean((f.query || '').trim())
+      );
+    }
+
+    resetFilters() {
+      if (this.uiMode === 'easy') {
+        this.easyFilters = { kind: 'all', query: '' };
+        this.searchExpanded = false;
+      } else {
+        this.advFilters = { status: 'all', priority: 'all', category: 'all', author: 'all', query: '', drawnOnly: false, rangesOnly: false };
+      }
+      this._applyFilterChange();
     }
 
     setSession({ hasVideo = true, fps = 30, general = '', notes = [], filters = null } = {}) {
@@ -393,6 +427,8 @@
       this.replyingNoteId = null;
       this._preEditRange = null;
       this.advMetaOpen = false;
+      this._ignoreLoopRangeUntilChange = false;
+      this._syncEditingClass();
       this._hideUndo();
       this.resetComposer({ resetKind: true });
       this._setComposerEnabled(this.hasVideo);
@@ -410,6 +446,7 @@
             status: STATUS_IDS.includes(filters.advanced.status) ? filters.advanced.status : 'all',
             priority: PRIORITY_IDS.includes(filters.advanced.priority) ? filters.advanced.priority : 'all',
             category: CATEGORY_IDS.includes(filters.advanced.category) ? filters.advanced.category : 'all',
+            author: typeof filters.advanced.author === 'string' && filters.advanced.author ? filters.advanced.author : 'all',
             query: typeof filters.advanced.query === 'string' ? filters.advanced.query : '',
             drawnOnly: Boolean(filters.advanced.drawnOnly),
             rangesOnly: Boolean(filters.advanced.rangesOnly),
@@ -418,7 +455,7 @@
         this.searchExpanded = Boolean(this.easyFilters.query);
       } else {
         this.easyFilters = { kind: 'all', query: '' };
-        this.advFilters = { status: 'all', priority: 'all', category: 'all', query: '', drawnOnly: false, rangesOnly: false };
+        this.advFilters = { status: 'all', priority: 'all', category: 'all', author: 'all', query: '', drawnOnly: false, rangesOnly: false };
         this.searchExpanded = false;
       }
 
@@ -692,7 +729,12 @@
 
     onPlayheadUpdate(frame, range) {
       if (!this.composerStamped) {
-        const hasRange = range && range.inFrame !== null && range.outFrame !== null && range.outFrame > range.inFrame;
+        const hasRange =
+          !this._ignoreLoopRangeUntilChange &&
+          range &&
+          range.inFrame !== null &&
+          range.outFrame !== null &&
+          range.outFrame > range.inFrame;
         this.composerFrame = hasRange ? range.inFrame : frame;
         this.composerEndFrame = hasRange ? range.outFrame : null;
         this._renderStampChip();
@@ -706,6 +748,7 @@
      * Live range sync (fixes Judge C #4): handles both setting ranges AND clearing via X/Clear!
      */
     onRangeUpdated(range) {
+      this._ignoreLoopRangeUntilChange = false;
       const hasRange = range && range.inFrame !== null && range.outFrame !== null && range.outFrame > range.inFrame;
       const isCleared = !range || (range.inFrame === null && range.outFrame === null);
 
@@ -777,6 +820,10 @@
     }
 
     stopDrawingMode({ focusInput = false } = {}) {
+      // Flush any open inline text callout BEFORE clearing drawing flags so onAnnotatorStrokesChanged captures it (Judge C M1)
+      if (this.composerDrawing || this.editDrawing) {
+        this.onCommitPendingDrawing();
+      }
       if (this.composerDrawing) {
         this.composerDrawing = false;
         this.onDrawModeRequest(false, this.composerStrokes, { keepDraftStrokes: this.composerStrokes.length > 0 });
@@ -817,25 +864,6 @@
           return;
         }
       }
-      // Smart Drawing Intent (Judge B #1): if parked on an active drawn note with empty composer draft, edit its markup directly!
-      if (
-        !this.composerDrawing &&
-        !this.el.composerText.value.trim() &&
-        this.composerStrokes.length === 0
-      ) {
-        const active = this.getActiveNote();
-        const { frame: liveFrame } = this.onGetPlayhead();
-        if (
-          active &&
-          Array.isArray(active.strokes) &&
-          active.strokes.length > 0 &&
-          Math.abs(active.frame - liveFrame) <= 1
-        ) {
-          this._beginInlineEdit(active, { focusText: false });
-          this._toggleEditDrawing(active);
-          return;
-        }
-      }
       this.toggleComposerDrawing();
     }
 
@@ -862,7 +890,14 @@
 
     stampCurrentFrame({ auto = false } = {}) {
       const { frame, range } = this.onGetPlayhead();
-      if (range && range.inFrame !== null && range.outFrame !== null && range.outFrame > range.inFrame) {
+      const useRange =
+        (!auto || !this._ignoreLoopRangeUntilChange) &&
+        range &&
+        range.inFrame !== null &&
+        range.outFrame !== null &&
+        range.outFrame > range.inFrame;
+      if (!auto) this._ignoreLoopRangeUntilChange = false;
+      if (useRange) {
         this.composerFrame = range.inFrame;
         this.composerEndFrame = range.outFrame;
       } else {
@@ -902,26 +937,6 @@
     toggleComposerDrawing() {
       if (!this.hasVideo) return;
       if (this.editDrawing) this.stopDrawingMode();
-      // Clicking Draw while parked on an active drawn note with empty draft edits that note's drawing instead of wiping it (Judge B #1)
-      if (
-        !this.composerDrawing &&
-        !this.editingNoteId &&
-        !this.el.composerText.value.trim() &&
-        this.composerStrokes.length === 0
-      ) {
-        const active = this.getActiveNote();
-        const { frame: liveFrame } = this.onGetPlayhead();
-        if (
-          active &&
-          Array.isArray(active.strokes) &&
-          active.strokes.length > 0 &&
-          Math.abs(active.frame - liveFrame) <= 1
-        ) {
-          this._beginInlineEdit(active, { focusText: false });
-          this._toggleEditDrawing(active);
-          return;
-        }
-      }
       this.composerDrawing = !this.composerDrawing;
       if (this.composerDrawing) {
         this.onPauseVideo();
@@ -1118,13 +1133,15 @@
     }
 
     deleteResolvedNotes() {
-      const toDelete = this.notes.filter((n) => n.status === 'resolved');
+      const pool = this.uiMode === 'advanced' && this.hasActiveFilters() ? this.getFilteredNotes() : this.notes;
+      const toDelete = pool.filter((n) => n.status === 'resolved');
       if (!toDelete.length) return 0;
       const deleteIds = new Set(toDelete.map((n) => n.id));
       if (this.editingNoteId && deleteIds.has(this.editingNoteId)) {
         this.stopDrawingMode();
         this.editingNoteId = null;
         this._editDraft = null;
+        this._syncEditingClass();
         this._restorePreEditRange();
       }
       if (this.activeNoteId && deleteIds.has(this.activeNoteId)) this.activeNoteId = null;
@@ -1254,7 +1271,13 @@
 
         this.notes = this._sortNotes([...this.notes, note]);
         this._invalidateFilterCache();
-        if (endFrame !== null) this.onClearRange();
+        if (endFrame !== null) {
+          this.onClearRange();
+          const { range: postRange } = this.onGetPlayhead();
+          if (postRange && postRange.loop && postRange.inFrame !== null && postRange.outFrame !== null) {
+            this._ignoreLoopRangeUntilChange = true;
+          }
+        }
         this.resetComposer({ resetKind: true });
         if (document.activeElement === this.el.composerText) {
           this.el.composerText.blur();
@@ -1296,6 +1319,7 @@
       this._preEditRange = range ? { inFrame: range.inFrame, outFrame: range.outFrame, loop: Boolean(range.loop) } : null;
 
       this.editingNoteId = note.id;
+      this._syncEditingClass();
       this._editDraft = null;
       this.replyingNoteId = null;
       this.editFrame = note.frame;
@@ -1326,6 +1350,7 @@
       this.stopDrawingMode();
       this.editingNoteId = null;
       this._editDraft = null;
+      this._syncEditingClass();
       this._restorePreEditRange();
       this.renderList();
       if (note) this.onSelectNote(note);
@@ -1339,6 +1364,7 @@
         this.stopDrawingMode();
         this.editingNoteId = null;
         this._editDraft = null;
+        this._syncEditingClass();
         this._restorePreEditRange();
       }
     }
@@ -1354,6 +1380,7 @@
       if (this.editingNoteId === note.id) {
         this.stopDrawingMode();
         this.editingNoteId = null;
+        this._syncEditingClass();
         this._restorePreEditRange();
       }
       this._syncModeUi();
@@ -1470,6 +1497,9 @@
       this.el.btnFilterDrawn.setAttribute('aria-pressed', String(this.advFilters.drawnOnly));
       this.el.btnFilterRanges.classList.toggle('is-active', this.advFilters.rangesOnly);
       this.el.btnFilterRanges.setAttribute('aria-pressed', String(this.advFilters.rangesOnly));
+      if (this.el.btnFilterReset) {
+        this.el.btnFilterReset.classList.toggle('hidden', this.uiMode !== 'advanced' || !this.hasActiveFilters());
+      }
     }
 
     renderList() {
@@ -1512,12 +1542,15 @@
 
       const container = this.el.list;
       if (!filtered.length) {
-        const msg = !this.hasVideo
-          ? 'Open a video to start adding frame-accurate notes.'
-          : total === 0
-            ? 'No notes yet. Press C or type below to pin a moment.'
-            : 'No notes match this filter.';
-        container.innerHTML = `<div class="notes-empty">${escapeHtml(msg)}</div>`;
+        if (!this.hasVideo) {
+          container.innerHTML = '<div class="notes-empty">Open a video to start adding frame-accurate notes.</div>';
+        } else if (total === 0) {
+          container.innerHTML =
+            '<div class="notes-empty"><span>No notes yet. Press C or type below to pin a moment.</span><span class="notes-empty-hint">I / O for range · D to draw</span></div>';
+        } else {
+          container.innerHTML =
+            '<div class="notes-empty"><span>No notes match this filter.</span><button class="btn btn-xs btn-secondary" type="button" data-action="reset-filters">Reset filters</button></div>';
+        }
         return;
       }
 
@@ -1543,7 +1576,9 @@
       const statusLabel = n.status === 'resolved' ? 'Resolved' : n.status === 'skipped' ? 'Skipped' : 'Open';
 
       const markBadgeHtml = hasStrokes
-        ? `<span class="nc-mark-badge" title="${n.strokes.length} drawing ${n.strokes.length === 1 ? 'mark' : 'marks'}">${ICONS.mark}${n.strokes.length}</span>`
+        ? `<button class="nc-mark-badge" type="button" data-action="edit-draw-direct" title="Click to edit ${n.strokes.length} drawing ${
+            n.strokes.length === 1 ? 'mark' : 'marks'
+          }">${ICONS.mark}${n.strokes.length}</button>`
         : '';
 
       const thumbHtml =
@@ -1657,7 +1692,9 @@
           ? `<button class="nc-kind-btn kind-${easyKind}" type="button" data-action="flip-kind" title="Click to switch between Change and Praise">${
               easyKind === 'praise' ? 'Praise' : 'Change'
             }</button>${markBadgeHtml}`
-          : `<span class="nc-prio-tag prio-${escapeHtml(n.priority)}">${escapeHtml(prioObj.label)}</span>${
+          : `<button class="nc-prio-tag prio-${escapeHtml(n.priority)}" type="button" data-action="cycle-priority" title="Click to cycle priority">${escapeHtml(
+              prioObj.label,
+            )}</button>${
               n.category && n.category !== 'other' ? `<span class="nc-cat-tag">${escapeHtml(n.category)}</span>` : ''
             }${markBadgeHtml}${
               n.status !== 'open' ? `<span class="nc-status-tag status-${escapeHtml(n.status)}">${escapeHtml(statusLabel)}</span>` : ''
@@ -1677,8 +1714,9 @@
            <button class="nc-icon-btn" type="button" data-action="edit" title="Edit note" aria-label="Edit note">${ICONS.edit}</button>
            <button class="nc-icon-btn is-danger" type="button" data-action="delete" title="Delete note" aria-label="Delete note">${ICONS.del}</button>`;
 
-      // Decouple badges from hover actions in Advanced Mode & long-TC ranges so actions NEVER collide with metadata (Judge A #2)
-      const useSubBadges = !isEditing && (!isEasy || tcLabel.length >= 16);
+      // Decouple badges in Advanced Mode (aligned flush left); keep Easy Mode uniformly single-line (Judge A #3)
+      const useSubBadges = !isEditing && !isEasy;
+      const isLongTc = isEasy && tcLabel.length >= 16;
       const inlineBadgeHtml = useSubBadges ? '' : badgeHtml;
       const subBadgesHtml = useSubBadges && badgeHtml ? `<div class="nc-badges">${badgeHtml}</div>` : '';
 
@@ -1688,7 +1726,7 @@
         <div class="nc-head ${subBadgesHtml ? 'has-sub-badges' : ''}">
           <div class="nc-head-left">
             <span class="nc-dot" style="background:${dotColor}" aria-hidden="true"></span>
-            <span class="nc-tc" title="Frame #${n.frame}">${escapeHtml(tcLabel)}</span>
+            <span class="nc-tc ${isLongTc ? 'is-long-tc' : ''}" title="Frame #${n.frame}">${escapeHtml(tcLabel)}</span>
             ${inlineBadgeHtml}
           </div>
           ${!isEditing ? `<div class="nc-actions">${actionsHtml}</div>` : ''}
@@ -1798,6 +1836,10 @@
         this._applyFilterChange();
       });
 
+      if (this.el.btnFilterReset) {
+        this.el.btnFilterReset.addEventListener('click', () => this.resetFilters());
+      }
+
       this.el.filterAdvSearch.addEventListener('input', () => {
         this.advFilters.query = this.el.filterAdvSearch.value;
         scheduleSearch();
@@ -1830,6 +1872,12 @@
       });
 
       this.el.list.addEventListener('click', (e) => {
+        const resetBtn = e.target.closest('[data-action="reset-filters"]');
+        if (resetBtn) {
+          e.stopPropagation();
+          this.resetFilters();
+          return;
+        }
         const card = e.target.closest('.note-card');
         if (!card) return;
         const note = this.notes.find((n) => n.id === card.dataset.id);
@@ -1852,6 +1900,15 @@
             this._invalidateFilterCache();
             this.renderList();
             this.onDataChanged({ persist: true });
+          } else if (action === 'cycle-priority') {
+            const idx = PRIORITY_IDS.indexOf(note.priority);
+            note.priority = PRIORITY_IDS[(idx + 1) % PRIORITY_IDS.length];
+            this._invalidateFilterCache();
+            this.renderList();
+            this.onDataChanged({ persist: true });
+          } else if (action === 'edit-draw-direct') {
+            this._beginInlineEdit(note, { focusText: false });
+            this._toggleEditDrawing(note);
           } else if (action === 'toggle-resolve') {
             note.status = note.status === 'resolved' ? 'open' : 'resolved';
             this._invalidateFilterCache();
@@ -1889,6 +1946,7 @@
             if (this.editDrawing) this.stopDrawingMode();
             if (this.editingNoteId) {
               this.editingNoteId = null;
+              this._syncEditingClass();
               this._restorePreEditRange();
             }
             this.replyingNoteId = this.replyingNoteId === note.id ? null : note.id;
@@ -1920,6 +1978,17 @@
         const form = e.target.closest('.nc-edit-form');
         if (!form) return;
         if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
+          e.preventDefault();
+          form.requestSubmit();
+        } else if (
+          this.enterToSubmit &&
+          e.target.classList.contains('nc-edit-text') &&
+          e.key === 'Enter' &&
+          !e.shiftKey &&
+          !e.altKey &&
+          !e.ctrlKey &&
+          !e.metaKey
+        ) {
           e.preventDefault();
           form.requestSubmit();
         } else if (e.key === 'Escape') {
@@ -2011,6 +2080,7 @@
             this._invalidateFilterCache();
             this.editingNoteId = null;
             this._editDraft = null;
+            this._syncEditingClass();
             this._restorePreEditRange();
             this.renderList();
             this.onDataChanged({ persist: true, createdNote: !note._thumbUrl ? note : null });

@@ -230,6 +230,18 @@
     0 0 0 3.5px var(--ink, #eeece6);
 }
 
+.an-group-disabled .an-swatch-active {
+  box-shadow: none;
+}
+
+.an-group-disabled .an-swatch.an-swatch-active .an-swatch-fill {
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.34);
+}
+
+.an-group-disabled .an-swatch.an-swatch-active[data-color="#111214"] .an-swatch-fill {
+  box-shadow: inset 0 0 0 1.25px rgba(255, 255, 255, 0.54);
+}
+
 .an-width-btn {
   min-width: 28px;
   padding: 0 4px;
@@ -244,6 +256,32 @@
 
 .an-group.an-width-blur-mode .an-width-dot {
   border-radius: 2px;
+}
+
+.an-group.an-width-blur-mode .an-width-btn {
+  min-width: auto;
+  height: 28px;
+  padding: 0 7px;
+  gap: 4px;
+  font-family: var(--font-ui, inherit);
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 1;
+  letter-spacing: 0.01em;
+  white-space: nowrap;
+}
+
+.an-group.an-width-blur-mode .an-width-btn svg,
+.an-width-btn .an-blur-pill-icon {
+  width: 12px;
+  height: 12px;
+  display: block;
+  flex-shrink: 0;
+}
+
+.an-blur-pill-label {
+  display: inline-block;
+  line-height: 1;
 }
 
 .an-action-btn.an-danger:hover:not(:disabled) {
