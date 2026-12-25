@@ -9,7 +9,7 @@
 </head>
 <body>
   <input id="file-input-video" type="file" accept="video/*,.mp4,.mov,.webm,.mkv,.m4v" class="sr-only">
-  <input id="file-input-session" type="file" accept=".json,application/json" class="sr-only">
+  <input id="file-input-session" type="file" accept=".json,.zip,application/json,application/zip" class="sr-only">
 
   <div id="app" class="app-shell is-empty">
     <!-- Top Instrument Bar -->
@@ -66,9 +66,24 @@
           </button>
           <div id="session-menu" class="dropdown-menu hidden" role="menu">
             <button class="dropdown-item" type="button" role="menuitem" data-menu-action="open-video">Switch video file…</button>
-            <button class="dropdown-item" type="button" role="menuitem" data-menu-action="import-json">Import session JSON…</button>
+            <button class="dropdown-item" type="button" role="menuitem" data-menu-action="import-json">Import session JSON / ZIP…</button>
             <button class="dropdown-item" type="button" role="menuitem" data-menu-action="save-json">Save session JSON</button>
             <button class="dropdown-item" type="button" role="menuitem" data-menu-action="copy-md">Copy Markdown summary</button>
+            <button class="dropdown-item" type="button" role="menuitem" data-menu-action="ripple-shift">Ripple-shift timestamps…</button>
+
+            <div class="dropdown-sep" role="separator"></div>
+
+            <div class="dropdown-select-row">
+              <label for="safe-zone-select">Safe-zone guide</label>
+              <select id="safe-zone-select" class="studio-select dropdown-inline-select" aria-label="Safe-zone guide overlay">
+                <option value="off" selected>Off</option>
+                <option value="shorts">YouTube Shorts</option>
+                <option value="reels">Instagram Reels</option>
+                <option value="tiktok">TikTok</option>
+                <option value="broadcast">16:9 Action / Title</option>
+                <option value="thirds">Rule of thirds</option>
+              </select>
+            </div>
 
             <div class="dropdown-sep" role="separator"></div>
 
@@ -86,9 +101,9 @@
             </button>
 
             <div class="dropdown-sep mobile-only-sep" role="separator"></div>
-            <div class="dropdown-fps-row mobile-only-item">
+            <div class="dropdown-select-row mobile-only-item">
               <label for="mobile-fps-select">Frame rate</label>
-              <select id="mobile-fps-select" class="studio-select dropdown-fps-select" aria-label="Frame rate">
+              <select id="mobile-fps-select" class="studio-select dropdown-inline-select" aria-label="Frame rate">
                 <option value="23.976">23.976 fps</option>
                 <option value="24">24 fps</option>
                 <option value="25">25 fps</option>
@@ -131,7 +146,9 @@
         <div id="player-container" class="player-container">
           <div id="player-stage" class="player-stage">
             <video id="video-el" class="video-el" preload="auto" playsinline></video>
-            <div id="annot-host" class="annot-host" aria-label="Frame drawing overlay"></div>
+            <div id="annot-host" class="annot-host" aria-label="Frame drawing overlay">
+              <div id="safe-zone-overlay" class="safe-zone-overlay hidden" aria-hidden="true"></div>
+            </div>
 
             <div id="player-hud" class="player-hud hidden" aria-live="polite"></div>
             <div id="stage-toast" class="stage-toast hidden" role="status" aria-live="polite"></div>
@@ -160,7 +177,7 @@
 
                 <div class="vf-body">
                   <h1 class="vf-title">Open a video to start reviewing</h1>
-                  <p class="vf-sub">Drop MP4, WebM, or MOV anywhere — offline, frame-accurate review and ZIP export.</p>
+                  <p class="vf-sub">Drop MP4, WebM, MOV, or a Cutmark ZIP anywhere — 100% offline review.</p>
 
                   <div id="pending-import-card" class="pending-import hidden">
                     <div class="pending-import-info">
@@ -172,7 +189,7 @@
 
                   <div class="vf-actions">
                     <button id="btn-empty-open" class="btn btn-primary" type="button">Choose video file</button>
-                    <button id="btn-empty-import" class="btn btn-secondary" type="button">Load session JSON</button>
+                    <button id="btn-empty-import" class="btn btn-secondary" type="button">Load session JSON / ZIP</button>
                   </div>
 
                   <div id="recent-sessions" class="recent-sessions hidden">
@@ -231,14 +248,16 @@
             </div>
 
             <div class="transport-group transport-right">
-              <select id="speed-select" class="speed-select studio-select" title="Playback speed" aria-label="Playback speed">
+              <select id="speed-select" class="speed-select studio-select" title="Playback speed ([ / ])" aria-label="Playback speed">
                 <option value="0.25">0.25×</option>
                 <option value="0.5">0.5×</option>
                 <option value="0.75">0.75×</option>
                 <option value="1" selected>1×</option>
                 <option value="1.25">1.25×</option>
                 <option value="1.5">1.5×</option>
+                <option value="1.75">1.75×</option>
                 <option value="2">2×</option>
+                <option value="2.5">2.5×</option>
               </select>
 
               <div class="volume-group hide-mobile">
@@ -271,9 +290,9 @@
           </div>
         </div>
 
-        <!-- Zoomable Timeline (reclaimed 24px: zoom controls float quietly over waveform corner) -->
+        <!-- Zoomable Timeline (zoom docked cleanly inside top-right of ruler; 100% unobstructed waveform) -->
         <section id="timeline-panel" class="timeline-panel only-loaded" aria-label="Video timeline">
-          <div id="tl-viewport" class="tl-viewport" title="Drag to scrub, Shift+drag to paint range, Ctrl+wheel to zoom">
+          <div id="tl-viewport" class="tl-viewport" title="Drag to scrub, Shift+drag to paint range, scroll wheel to zoom">
             <canvas id="tl-canvas" class="tl-canvas"></canvas>
 
             <div class="tl-floating-controls" aria-label="Timeline zoom and waveform">
@@ -348,7 +367,7 @@
           </div>
         </div>
 
-        <!-- Adaptive Filters Bar (hidden in Easy Mode when 0 notes; compact 2-row strip in Advanced Mode) -->
+        <!-- Adaptive Filters Bar -->
         <div id="filters-bar" class="filters-bar hidden">
           <!-- Easy Mode: Single Calm Row + Optional Search -->
           <div id="filter-easy-row" class="filter-easy-wrap">
@@ -364,7 +383,7 @@
             </div>
           </div>
 
-          <!-- Advanced Mode: Compact 2-Row Filter Strip (reclaims ~42px vs v2) -->
+          <!-- Advanced Mode: Compact 2-Row Filter Strip -->
           <div id="filter-adv-wrap" class="filter-adv-wrap hidden">
             <div class="filter-row filter-search-row">
               <input id="filter-adv-search" class="filter-search" type="search" placeholder="Search notes…" aria-label="Search notes">
@@ -386,7 +405,7 @@
                 <option value="praise">Praise</option>
               </select>
               <select id="filter-category" class="filter-select studio-select" aria-label="Filter by category">
-                <option value="all">All categories</option>
+                <option value="all">All types</option>
                 <option value="pacing">Pacing</option>
                 <option value="story">Story</option>
                 <option value="sound">Sound</option>
@@ -396,6 +415,17 @@
                 <option value="other">Other</option>
               </select>
             </div>
+          </div>
+        </div>
+
+        <!-- Cut 1 -> Cut 2 Stem Carry-Over Suggestion Banner -->
+        <div id="carryover-banner" class="carryover-banner hidden" role="status">
+          <span id="carryover-text" class="carryover-text"></span>
+          <div class="undo-actions">
+            <button id="btn-carryover-apply" class="btn btn-xs btn-bone" type="button">Carry over</button>
+            <button id="btn-carryover-dismiss" class="btn btn-xs btn-ghost modal-close" type="button" aria-label="Dismiss">
+              <svg viewBox="0 0 14 14" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><line x1="3" y1="3" x2="11" y2="11"/><line x1="11" y1="3" x2="3" y2="11"/></svg>
+            </button>
           </div>
         </div>
 
@@ -413,7 +443,7 @@
         <!-- Scrollable Notes Feed -->
         <div id="notes-list" class="notes-list" role="list"></div>
 
-        <!-- Streamlined Frame-Stamping Composer -->
+        <!-- Streamlined Frame-Stamping Composer (aligned cleanly to console horizon) -->
         <div id="composer" class="composer">
           <div class="composer-top">
             <button id="composer-stamp" class="stamp-chip" type="button" title="Click to pin the current frame or In/Out range">
@@ -433,7 +463,7 @@
           <textarea id="composer-text" class="composer-text" rows="2"
                     placeholder="Add a note… Enter saves, Shift+Enter new line"></textarea>
 
-          <!-- Collapsible Advanced Metadata Drawer (toggled via summary pill so Advanced stays spacious!) -->
+          <!-- Collapsible Advanced Metadata Drawer -->
           <div id="composer-adv-meta" class="composer-meta hidden">
             <div id="composer-priority" class="chip-row" role="group" aria-label="Priority">
               <button class="chip prio-must" data-priority="must" type="button" aria-pressed="false" title="Must fix (1 / Alt+1)"><kbd>1</kbd> Must</button>
@@ -479,27 +509,27 @@
       </aside>
     </main>
 
-    <!-- Mobile Sticky Bottom Quick-Add Bar (shown <= 640px when video loaded) -->
+    <!-- Mobile Sticky Bottom Quick-Add Bar (shown <= 640px when composer is offscreen) -->
     <div id="mobile-add-bar" class="mobile-add-bar only-loaded">
       <button id="btn-mobile-quick-note" class="mobile-quick-trigger" type="button">
         <span class="stamp-dot"></span>
         <span id="mobile-quick-label">Add note at 0:00.00…</span>
       </button>
-      <button id="btn-mobile-quick-draw" class="btn btn-secondary btn-sm" type="button" aria-label="Draw on current frame">Draw</button>
+      <button id="btn-mobile-quick-draw" class="btn btn-secondary btn-sm" type="button" aria-pressed="false" aria-label="Draw on current frame">Draw</button>
     </div>
   </div>
 
   <!-- Full-Window Drag & Drop Overlay -->
   <div id="drop-overlay" class="drop-overlay hidden" aria-hidden="true">
     <div class="drop-frame">
-      <div class="drop-title">Drop video or session JSON</div>
+      <div class="drop-title">Drop video, session JSON, or Cutmark ZIP</div>
       <div class="drop-sub">Opens immediately offline in your browser</div>
     </div>
   </div>
 
   <!-- Export Review Package Modal -->
   <div id="export-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="export-modal-title">
-    <div class="modal-card">
+    <div class="modal-card modal-card-export">
       <div class="modal-header">
         <h2 id="export-modal-title" class="modal-title">Export review package</h2>
         <button id="btn-export-close" class="btn btn-ghost btn-xs modal-close" type="button" aria-label="Close">
@@ -531,7 +561,7 @@
 
         <div id="export-breakdown" class="export-breakdown"></div>
 
-        <!-- Clean 3-Preset Selector -->
+        <!-- Clean 3-Preset Selector (568px modal ensures crisp 2-line cards with zero widow wraps) -->
         <div class="field-block">
           <div class="field-label">Package preset</div>
           <div class="preset-grid" role="radiogroup" aria-label="Export preset">
@@ -539,21 +569,21 @@
               <input class="studio-radio" type="radio" name="export-preset" value="full" checked>
               <div class="preset-copy">
                 <span class="preset-title">Full review ZIP</span>
-                <span class="preset-sub">All frames + reports + HTML</span>
+                <span class="preset-sub">All frames + all reports</span>
               </div>
             </label>
             <label class="preset-card">
               <input class="studio-radio" type="radio" name="export-preset" value="visual">
               <div class="preset-copy">
                 <span class="preset-title">Quick visual share</span>
-                <span class="preset-sub">Drawn frames + HTML + MD</span>
+                <span class="preset-sub">Drawn frames + HTML</span>
               </div>
             </label>
             <label class="preset-card">
               <input class="studio-radio" type="radio" name="export-preset" value="brief">
               <div class="preset-copy">
                 <span class="preset-title">AI / text brief</span>
-                <span class="preset-sub">Drawn frames + MD + JSON</span>
+                <span class="preset-sub">Drawn frames + MD/JSON</span>
               </div>
             </label>
           </div>
@@ -598,9 +628,18 @@
                 <label class="check-item"><input id="chk-export-txt" class="studio-check" type="checkbox" checked><span>feedback.txt</span></label>
                 <label class="check-item"><input id="chk-export-html" class="studio-check" type="checkbox" checked><span>review.html</span></label>
                 <label class="check-item"><input id="chk-export-json" class="studio-check" type="checkbox" checked><span>session.json</span></label>
-                <label class="check-item"><input id="chk-export-edl" class="studio-check" type="checkbox"><span>markers.edl (Resolve)</span></label>
-                <label class="check-item"><input id="chk-export-csv" class="studio-check" type="checkbox"><span>markers.csv (NLE)</span></label>
+                <label class="check-item"><input id="chk-export-edl" class="studio-check" type="checkbox"><span>markers.edl <span class="file-tag">Resolve</span></span></label>
+                <label class="check-item"><input id="chk-export-xml" class="studio-check" type="checkbox"><span>markers.xml <span class="file-tag">Premiere</span></span></label>
+                <label class="check-item"><input id="chk-export-csv" class="studio-check" type="checkbox"><span>markers.csv <span class="file-tag">NLE</span></span></label>
               </div>
+            </div>
+
+            <div class="field-inline-row">
+              <label class="field-label" for="export-start-tc">NLE timeline start TC</label>
+              <select id="export-start-tc" class="studio-select modal-inline-select" aria-label="NLE timeline start timecode">
+                <option value="00:00:00:00" selected>00:00:00:00 (clip zero)</option>
+                <option value="01:00:00:00">01:00:00:00 (Resolve / Premiere default)</option>
+              </select>
             </div>
           </div>
         </div>
@@ -628,6 +667,53 @@
     </div>
   </div>
 
+  <!-- Ripple-Shift Timestamps Modal (Cut 1 -> Cut 2 Alignment) -->
+  <div id="ripple-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="ripple-modal-title">
+    <div class="modal-card modal-card-narrow">
+      <div class="modal-header">
+        <h2 id="ripple-modal-title" class="modal-title">Ripple-shift timestamps</h2>
+        <button id="btn-ripple-close" class="btn btn-ghost btn-xs modal-close" type="button" aria-label="Close">
+          <svg viewBox="0 0 14 14" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><line x1="3" y1="3" x2="11" y2="11"/><line x1="11" y1="3" x2="3" y2="11"/></svg>
+        </button>
+      </div>
+      <div class="modal-body">
+        <p class="modal-prose">Shift note timestamps when an intro or segment is trimmed or extended in a new cut.</p>
+
+        <div class="field-block">
+          <label class="field-label" for="ripple-amount">Offset (negative shifts earlier, positive shifts later)</label>
+          <div class="ripple-input-row">
+            <input id="ripple-amount" class="modal-input" type="number" step="0.1" value="0" placeholder="e.g. -4 or +15">
+            <select id="ripple-unit" class="studio-select modal-inline-select" aria-label="Offset unit">
+              <option value="seconds" selected>Seconds</option>
+              <option value="frames">Frames</option>
+            </select>
+          </div>
+        </div>
+
+        <div class="field-block">
+          <div class="field-label">Apply to</div>
+          <div class="radio-stack" role="radiogroup" aria-label="Ripple scope">
+            <label class="radio-row">
+              <input class="studio-radio" type="radio" name="ripple-scope" value="all" checked>
+              <span>All notes in this session</span>
+            </label>
+            <label class="radio-row">
+              <input class="studio-radio" type="radio" name="ripple-scope" value="from-playhead">
+              <span id="ripple-playhead-label">Notes from current playhead onward</span>
+            </label>
+          </div>
+        </div>
+
+        <div id="ripple-preview" class="ripple-preview">Enter a non-zero offset to preview changes.</div>
+
+        <div class="modal-footer">
+          <button id="btn-ripple-cancel" class="btn btn-ghost btn-sm" type="button">Cancel</button>
+          <button id="btn-ripple-apply" class="btn btn-bone btn-sm" type="button" disabled>Apply shift</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
   <!-- Import Conflict Modal (Merge vs Replace) -->
   <div id="import-conflict-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="import-conflict-title">
     <div class="modal-card modal-card-narrow">
@@ -648,16 +734,18 @@
     </div>
   </div>
 
-  <!-- Cinema Frame Lightbox Modal (edge-to-edge, prev/next, clean/annotated toggle) -->
+  <!-- Cinema Frame Lightbox Modal (adaptive aspect width, copy frame, clean/annotated, prev/next) -->
   <div id="lightbox-modal" class="modal-backdrop modal-backdrop-cinema hidden" role="dialog" aria-modal="true" aria-labelledby="lightbox-title">
     <div id="lightbox-shell" class="lightbox-shell" tabindex="-1">
       <div class="lightbox-topbar">
         <div class="lightbox-title-group">
           <span id="lightbox-dot" class="meta-dot"></span>
           <h2 id="lightbox-title" class="lightbox-title">Frame preview</h2>
+          <span id="lightbox-badge" class="lightbox-badge hidden"></span>
           <span id="lightbox-index" class="lightbox-index"></span>
         </div>
         <div class="lightbox-controls">
+          <button id="btn-lightbox-copy" class="btn btn-xs btn-ghost" type="button" title="Copy frame image to clipboard">Copy frame</button>
           <button id="btn-lightbox-toggle-annot" class="btn btn-xs btn-secondary hidden" type="button">Show clean</button>
           <div class="lightbox-nav">
             <button id="btn-lightbox-prev" class="btn btn-ghost btn-xs btn-icon" type="button" title="Previous note (Left)" aria-label="Previous note">
@@ -699,6 +787,7 @@
             <div><dt><kbd>Space</kbd> / <kbd>K</kbd></dt><dd>Play or pause</dd></div>
             <div><dt><kbd>Shift</kbd>+<kbd>Space</kbd></dt><dd>Play active note context</dd></div>
             <div><dt><kbd>J</kbd> / <kbd>L</kbd></dt><dd>Shuttle reverse or forward</dd></div>
+            <div><dt><kbd>[</kbd> / <kbd>]</kbd></dt><dd>Decrease or increase speed</dd></div>
             <div><dt><kbd>←</kbd> / <kbd>→</kbd></dt><dd>Step 1 frame</dd></div>
             <div><dt><kbd>Shift</kbd>+<kbd>←</kbd> / <kbd>→</kbd></dt><dd>Step 10 frames</dd></div>
             <div><dt><kbd>Alt</kbd>+<kbd>←</kbd> / <kbd>→</kbd></dt><dd>Jump 5 seconds</dd></div>
@@ -716,10 +805,12 @@
             <div><dt><kbd>C</kbd></dt><dd>Pause, pin frame, and write note</dd></div>
             <div><dt id="sc-submit-keys"><kbd>Enter</kbd></dt><dd id="sc-submit-desc">Add note (Shift+Enter new line)</dd></div>
             <div><dt><kbd>↑</kbd> / <kbd>↓</kbd></dt><dd>Previous or next note</dd></div>
+            <div><dt><kbd>Shift</kbd>+<kbd>↑</kbd> / <kbd>↓</kbd></dt><dd>Prev / next open note (Advanced)</dd></div>
+            <div><dt><kbd>Shift</kbd>+<kbd>R</kbd></dt><dd>Resolve / reopen active note (Advanced)</dd></div>
             <div><dt id="sc-type-keys"><kbd>1</kbd> / <kbd>2</kbd></dt><dd id="sc-type-desc">Change / Praise (Alt+1–2 while typing)</dd></div>
             <div><dt><kbd>D</kbd></dt><dd>Toggle frame drawing mode</dd></div>
-            <div><dt><kbd>P</kbd> <kbd>A</kbd> <kbd>R</kbd> <kbd>E</kbd> <kbd>T</kbd></dt><dd>Pen, Arrow, Rect, Ellipse, Text (while drawing)</dd></div>
-            <div><dt><kbd>Ctrl</kbd>+<kbd>Z</kbd> / <kbd>Y</kbd></dt><dd>Undo / redo stroke</dd></div>
+            <div><dt><kbd>V</kbd> <kbd>A</kbd> <kbd>P</kbd> <kbd>R</kbd> <kbd>E</kbd> <kbd>T</kbd> <kbd>N</kbd></dt><dd>Select, Arrow, Pen, Rect, Ellipse, Text, Pin</dd></div>
+            <div><dt><kbd>Del</kbd> / <kbd>Ctrl</kbd>+<kbd>Z</kbd></dt><dd>Delete selected mark / Undo</dd></div>
             <div><dt><kbd>Ctrl</kbd>+<kbd>F</kbd></dt><dd>Search notes</dd></div>
             <div><dt><kbd>Esc</kbd></dt><dd>Finish drawing, blur, or close</dd></div>
           </dl>

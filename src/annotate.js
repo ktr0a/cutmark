@@ -6,34 +6,53 @@
 
   const TOOLS = [
     {
+      id: 'select',
+      label: 'Select / Move',
+      shortcut: 'V',
+      key: 'v',
+      svg: '<svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M5 3.5l10.5 6.8-4.7 1.1-2.5 4.4L5 3.5z"/></svg>',
+    },
+    {
       id: 'pen',
       label: 'Freehand pen',
       shortcut: 'P',
+      key: 'p',
       svg: '<svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M13.8 3.2l3 3L7.2 15.8l-3.8.8.8-3.8 9.6-9.6z"/></svg>',
     },
     {
       id: 'arrow',
       label: 'Arrow',
       shortcut: 'A',
+      key: 'a',
       svg: '<svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M4 16L16 4"/><path d="M9 4h7v7"/></svg>',
     },
     {
       id: 'rect',
       label: 'Rectangle',
       shortcut: 'R',
+      key: 'r',
       svg: '<svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"><rect x="3.5" y="4.5" width="13" height="11" rx="1"/></svg>',
     },
     {
       id: 'ellipse',
       label: 'Ellipse',
       shortcut: 'E',
+      key: 'e',
       svg: '<svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7"><ellipse cx="10" cy="10" rx="6.8" ry="5.2"/></svg>',
     },
     {
       id: 'text',
       label: 'Text callout',
       shortcut: 'T',
+      key: 't',
       svg: '<svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M4.5 5.5V4h11v1.5"/><path d="M10 4v12"/><path d="M7.5 16h5"/></svg>',
+    },
+    {
+      id: 'pin',
+      label: 'Numbered pin',
+      shortcut: 'N',
+      key: 'n',
+      svg: '<svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"><circle cx="10" cy="10" r="6.8"/><path d="M9.1 7.6L10.3 6.7v6.6"/><path d="M8.6 13.3h3.2"/></svg>',
     },
   ];
 
@@ -55,9 +74,10 @@
   const VALID_TOOLS = new Set(TOOLS.map((t) => t.id));
   const VALID_COLORS = new Map(COLORS.map((c) => [c.css.toLowerCase(), c.css]));
   const VALID_WIDTHS = WIDTHS.map((w) => w.rel);
-  const TOOL_SHORTCUTS = new Map(TOOLS.map((t) => [t.shortcut.toLowerCase(), t.id]));
+  const TOOL_SHORTCUTS = new Map(TOOLS.map((t) => [(t.key || t.shortcut).toLowerCase(), t.id]));
   const ANNOT_PREFS_KEY = 'cutmark_v1:annot_prefs';
   const MAX_PEN_POINTS = 220;
+  const MAX_UNDO_DEPTH = 100;
 
   function loadAnnotPrefs() {
     const prefs = {
@@ -71,7 +91,7 @@
       if (!raw) return prefs;
       const parsed = JSON.parse(raw);
       if (!parsed || typeof parsed !== 'object') return prefs;
-      if (typeof parsed.tool === 'string' && VALID_TOOLS.has(parsed.tool)) {
+      if (typeof parsed.tool === 'string' && VALID_TOOLS.has(parsed.tool) && parsed.tool !== 'select') {
         prefs.tool = parsed.tool;
       }
       if (typeof parsed.color === 'string') {
@@ -122,6 +142,83 @@
     return 0.042;
   }
 
+  function pinRadiusFor(w, h) {
+    return Math.max(11, Math.min(w, h) * 0.022);
+  }
+
+  function getPinCenter(stroke, w, h) {
+    const p0 = stroke.points[0];
+    const r = pinRadiusFor(w, h);
+    const pad = r + 2;
+    const minX = Math.min(pad, w * 0.5);
+    const maxX = Math.max(minX, w - pad);
+    const minY = Math.min(pad, h * 0.5);
+    const maxY = Math.max(minY, h - pad);
+    return {
+      cx: Math.min(maxX, Math.max(minX, p0[0] * w)),
+      cy: Math.min(maxY, Math.max(minY, p0[1] * h)),
+      r,
+    };
+  }
+
+  function isLightColor(css) {
+    if (typeof css !== 'string') return false;
+    const s = css.trim().toLowerCase();
+    if (s === 'white' || s === 'yellow' || s === 'cyan' || s === 'lime' || s === 'aqua') return true;
+    let hex = s.startsWith('#') ? s.slice(1) : '';
+    if (hex.length === 3) {
+      hex = hex[0] + hex[0] + hex[1] + hex[1] + hex[2] + hex[2];
+    }
+    if (hex.length === 6 && /^[0-9a-f]{6}$/.test(hex)) {
+      const r = parseInt(hex.slice(0, 2), 16);
+      const g = parseInt(hex.slice(2, 4), 16);
+      const b = parseInt(hex.slice(4, 6), 16);
+      return 0.299 * r + 0.587 * g + 0.114 * b >= 135;
+    }
+    return false;
+  }
+
+  function getTextLayout(ctx, stroke, w, h) {
+    const str = typeof stroke.text === 'string' ? stroke.text : '';
+    const p0 = stroke.points[0];
+    const pad = 4;
+    const relWidth = Number(stroke.width) > 0 ? Number(stroke.width) : 0.006;
+    const fontSize = Math.max(12, textFontScale(relWidth) * h);
+    const font = `600 ${fontSize}px "Bahnschrift", "DIN Alternate", system-ui, sans-serif`;
+    const lines = str.split('\n');
+    const lineH = fontSize * 1.2;
+    const maxAvailW = Math.max(1, w - pad * 2);
+    let maxLineW = 0;
+
+    if (ctx && typeof ctx.measureText === 'function') {
+      ctx.save();
+      ctx.font = font;
+      for (let i = 0; i < lines.length; i++) {
+        const metrics = ctx.measureText(lines[i]);
+        if (metrics && Number.isFinite(metrics.width) && metrics.width > maxLineW) {
+          maxLineW = metrics.width;
+        }
+      }
+      ctx.restore();
+    }
+    if (maxLineW <= 0 && str.length > 0) {
+      let longest = 0;
+      for (let i = 0; i < lines.length; i++) {
+        if (lines[i].length > longest) longest = lines[i].length;
+      }
+      maxLineW = Math.max(24, longest * fontSize * 0.6);
+    }
+
+    const blockW = Math.min(maxLineW, maxAvailW);
+    const blockH = Math.max(lineH, lines.length * lineH);
+    const maxX = Math.max(pad, w - pad - blockW);
+    const maxY = Math.max(pad, h - pad - blockH);
+    const x = Math.min(maxX, Math.max(pad, p0[0] * w));
+    const y = Math.min(maxY, Math.max(pad, p0[1] * h));
+
+    return { x, y, width: blockW, height: blockH, fontSize, font, lines, lineH, maxAvailW, maxLineW };
+  }
+
   function cloneStroke(s) {
     const out = {
       tool: s.tool,
@@ -131,6 +228,10 @@
     };
     if (s.tool === 'text') {
       out.text = typeof s.text === 'string' ? s.text : '';
+    }
+    if (s.tool === 'pin') {
+      const n = Number(s.pinNumber);
+      out.pinNumber = Number.isFinite(n) && n >= 1 ? Math.round(n) : 1;
     }
     return out;
   }
@@ -213,10 +314,15 @@
       const prefs = loadAnnotPrefs();
       this._enabled = false;
       this._tool = prefs.tool;
+      this._lastDrawTool = prefs.tool !== 'select' ? prefs.tool : 'arrow';
       this._color = prefs.color;
       this._width = prefs.width;
       this._strokes = [];
+      this._undoStack = [];
       this._redoStack = [];
+      this._selectedIndex = -1;
+      this._dragState = null;
+      this._editingTextIndex = -1;
       this._activeStroke = null;
       this._pointerId = null;
       this._textInput = null;
@@ -231,6 +337,7 @@
       this._onPointerMove = this._handlePointerMove.bind(this);
       this._onPointerUp = this._handlePointerUp.bind(this);
       this._onPointerCancel = this._handlePointerCancel.bind(this);
+      this._onDblClick = this._handleDblClick.bind(this);
       this._onKeyDown = this._handleKeyDown.bind(this);
       this._onResize = this._syncSize.bind(this);
 
@@ -238,6 +345,7 @@
       this._canvas.addEventListener('pointermove', this._onPointerMove);
       this._canvas.addEventListener('pointerup', this._onPointerUp);
       this._canvas.addEventListener('pointercancel', this._onPointerCancel);
+      this._canvas.addEventListener('dblclick', this._onDblClick);
       window.addEventListener('keydown', this._onKeyDown);
       window.addEventListener('resize', this._onResize);
 
@@ -253,11 +361,20 @@
     }
 
     _savePrefs() {
+      const persistedTool = this._tool === 'select' ? this._lastDrawTool : this._tool;
       saveAnnotPrefs({
-        tool: this._tool,
+        tool: persistedTool || 'arrow',
         color: this._color,
         width: this._width,
       });
+    }
+
+    _pushUndoSnapshot(snapshot) {
+      this._undoStack.push(snapshot ? cloneStrokes(snapshot) : cloneStrokes(this._strokes));
+      if (this._undoStack.length > MAX_UNDO_DEPTH) {
+        this._undoStack.shift();
+      }
+      this._redoStack = [];
     }
 
     setEnabled(on) {
@@ -267,8 +384,10 @@
       if (!next) {
         this._finishTextInput(true);
         this._cancelActiveStroke();
+        this._selectedIndex = -1;
       }
       this._updateCanvasClasses();
+      this._redraw();
       this._syncToolbar();
     }
 
@@ -278,8 +397,13 @@
         this._finishTextInput(true);
         this._cancelActiveStroke();
         this._tool = name;
+        if (name !== 'select') {
+          this._lastDrawTool = name;
+          this._selectedIndex = -1;
+        }
         this._savePrefs();
         this._updateCanvasClasses();
+        this._redraw();
         this._syncToolbar();
       }
     }
@@ -290,6 +414,7 @@
       this._savePrefs();
       if (this._textInput) {
         this._textInput.style.color = this._color;
+        this._textInput.dataset.color = this._color;
       }
       this._syncToolbar();
     }
@@ -300,6 +425,7 @@
       this._width = v;
       this._savePrefs();
       if (this._textInput) {
+        this._textInput.dataset.width = String(this._width);
         this._positionTextInput();
       }
       this._syncToolbar();
@@ -313,7 +439,9 @@
       this._finishTextInput(false);
       this._cancelActiveStroke();
       this._strokes = cloneStrokes(strokes);
+      this._undoStack = [];
       this._redoStack = [];
+      this._selectedIndex = -1;
       this._redraw();
       this._syncToolbar();
     }
@@ -322,8 +450,9 @@
       this._finishTextInput(false);
       this._cancelActiveStroke();
       if (this._strokes.length === 0) return;
+      this._pushUndoSnapshot();
       this._strokes = [];
-      this._redoStack = [];
+      this._selectedIndex = -1;
       this._redraw();
       this._syncToolbar();
       this._emitChange();
@@ -334,8 +463,16 @@
         this._finishTextInput(false);
         return;
       }
-      if (this._strokes.length === 0) return;
-      this._redoStack.push(this._strokes.pop());
+      if (this._undoStack.length > 0) {
+        this._redoStack.push(cloneStrokes(this._strokes));
+        this._strokes = this._undoStack.pop();
+      } else if (this._strokes.length > 0) {
+        this._redoStack.push(cloneStrokes(this._strokes));
+        this._strokes.pop();
+      } else {
+        return;
+      }
+      this._selectedIndex = -1;
       this._redraw();
       this._syncToolbar();
       this._emitChange();
@@ -343,7 +480,9 @@
 
     redo() {
       if (this._redoStack.length === 0) return;
-      this._strokes.push(this._redoStack.pop());
+      this._undoStack.push(cloneStrokes(this._strokes));
+      this._strokes = this._redoStack.pop();
+      this._selectedIndex = -1;
       this._redraw();
       this._syncToolbar();
       this._emitChange();
@@ -561,48 +700,48 @@
         } else if (tool === 'text') {
           const str = typeof stroke.text === 'string' ? stroke.text : '';
           if (str.length > 0) {
-            const p0 = stroke.points[0];
-            const pad = 4;
-            const fontSize = Math.max(12, textFontScale(relWidth) * h);
+            const layout = getTextLayout(ctx, stroke, w, h);
             ctx.shadowBlur = 0;
-            ctx.font = `600 ${fontSize}px "Bahnschrift", "DIN Alternate", system-ui, sans-serif`;
+            ctx.font = layout.font;
             ctx.textBaseline = 'top';
             ctx.textAlign = 'left';
             ctx.strokeStyle = 'rgba(10, 11, 13, 0.9)';
-            ctx.lineWidth = Math.max(2.5, fontSize * 0.14);
+            ctx.lineWidth = Math.max(2.5, layout.fontSize * 0.14);
             ctx.lineJoin = 'round';
             ctx.fillStyle = color;
 
-            const lines = str.split('\n');
-            const lineH = fontSize * 1.2;
-            const maxAvailW = Math.max(1, w - pad * 2);
-            let maxLineW = 0;
-            if (typeof ctx.measureText === 'function') {
-              for (let i = 0; i < lines.length; i++) {
-                const metrics = ctx.measureText(lines[i]);
-                if (metrics && Number.isFinite(metrics.width) && metrics.width > maxLineW) {
-                  maxLineW = metrics.width;
-                }
-              }
-            }
-            const blockW = Math.min(maxLineW, maxAvailW);
-            const blockH = lines.length * lineH;
-            const maxX = Math.max(pad, w - pad - blockW);
-            const maxY = Math.max(pad, h - pad - blockH);
-            const x = Math.min(maxX, Math.max(pad, p0[0] * w));
-            const y = Math.min(maxY, Math.max(pad, p0[1] * h));
-
-            for (let i = 0; i < lines.length; i++) {
-              const ly = y + i * lineH;
-              if (maxLineW > maxAvailW) {
-                ctx.strokeText(lines[i], x, ly, maxAvailW);
-                ctx.fillText(lines[i], x, ly, maxAvailW);
+            for (let i = 0; i < layout.lines.length; i++) {
+              const ly = layout.y + i * layout.lineH;
+              if (layout.maxLineW > layout.maxAvailW) {
+                ctx.strokeText(layout.lines[i], layout.x, ly, layout.maxAvailW);
+                ctx.fillText(layout.lines[i], layout.x, ly, layout.maxAvailW);
               } else {
-                ctx.strokeText(lines[i], x, ly);
-                ctx.fillText(lines[i], x, ly);
+                ctx.strokeText(layout.lines[i], layout.x, ly);
+                ctx.fillText(layout.lines[i], layout.x, ly);
               }
             }
           }
+        } else if (tool === 'pin') {
+          const { cx, cy, r } = getPinCenter(stroke, w, h);
+          const rawNum = Number(stroke.pinNumber);
+          const numStr = String(Number.isFinite(rawNum) && rawNum >= 1 ? Math.round(rawNum) : 1);
+
+          ctx.beginPath();
+          ctx.arc(cx, cy, r, 0, Math.PI * 2);
+          ctx.fillStyle = color;
+          ctx.fill();
+
+          ctx.shadowBlur = 0;
+          ctx.lineWidth = 2;
+          ctx.strokeStyle = 'rgba(11, 12, 15, 0.85)';
+          ctx.stroke();
+
+          const fontSize = Math.round(r * (numStr.length >= 2 ? 1.02 : 1.2));
+          ctx.font = `700 ${fontSize}px "Bahnschrift", "DIN Alternate", system-ui, sans-serif`;
+          ctx.textAlign = 'center';
+          ctx.textBaseline = 'middle';
+          ctx.fillStyle = isLightColor(color) ? '#101113' : '#ffffff';
+          ctx.fillText(numStr, cx, cy + 0.5);
         }
 
         ctx.restore();
@@ -620,6 +759,11 @@
     _updateCanvasClasses() {
       this._canvas.classList.toggle('an-enabled', this._enabled);
       this._canvas.classList.toggle('an-tool-text', this._tool === 'text');
+      this._canvas.classList.toggle('an-tool-select', this._tool === 'select');
+      this._canvas.classList.toggle('an-dragging', Boolean(this._dragState));
+      if (!this._enabled || this._tool !== 'select') {
+        this._canvas.classList.remove('an-hover-stroke');
+      }
     }
 
     _syncToolbar() {
@@ -642,7 +786,7 @@
         item.btn.setAttribute('aria-pressed', String(active));
       }
       const empty = this._strokes.length === 0;
-      undoBtn.disabled = empty && !this._textInput;
+      undoBtn.disabled = this._undoStack.length === 0 && empty && !this._textInput;
       redoBtn.disabled = this._redoStack.length === 0;
       clearBtn.disabled = empty;
     }
@@ -676,10 +820,172 @@
       ctx.setTransform(1, 0, 0, 1, 0, 0);
       ctx.clearRect(0, 0, this._canvas.width, this._canvas.height);
       ctx.setTransform(this._dpr, 0, 0, this._dpr, 0, 0);
-      Annotator.render(ctx, this._strokes, this._cssW, this._cssH);
+      const visibleStrokes =
+        this._editingTextIndex >= 0
+          ? this._strokes.filter((_, idx) => idx !== this._editingTextIndex)
+          : this._strokes;
+      Annotator.render(ctx, visibleStrokes, this._cssW, this._cssH);
       if (this._activeStroke) {
         Annotator.render(ctx, [this._activeStroke], this._cssW, this._cssH);
       }
+      if (
+        this._enabled &&
+        this._selectedIndex >= 0 &&
+        this._selectedIndex < this._strokes.length &&
+        this._selectedIndex !== this._editingTextIndex
+      ) {
+        this._drawSelectionBox(ctx, this._strokes[this._selectedIndex], this._cssW, this._cssH);
+      }
+    }
+
+    _nextPinNumber() {
+      let maxNum = 0;
+      for (const s of this._strokes) {
+        if (s && s.tool === 'pin') {
+          const n = Number(s.pinNumber);
+          if (Number.isFinite(n) && n > maxNum) maxNum = Math.round(n);
+          else if (maxNum < 1) maxNum = 1;
+        }
+      }
+      return maxNum + 1;
+    }
+
+    _getStrokeBounds(stroke, w, h) {
+      if (!stroke || !Array.isArray(stroke.points) || stroke.points.length === 0) return null;
+      const tool = stroke.tool;
+      if (tool === 'pin') {
+        const { cx, cy, r } = getPinCenter(stroke, w, h);
+        return { x: cx - r, y: cy - r, width: r * 2, height: r * 2 };
+      }
+      if (tool === 'text') {
+        const layout = getTextLayout(this._ctx, stroke, w, h);
+        return { x: layout.x, y: layout.y, width: layout.width, height: layout.height };
+      }
+      let minX = Infinity;
+      let minY = Infinity;
+      let maxX = -Infinity;
+      let maxY = -Infinity;
+      for (const p of stroke.points) {
+        const px = p[0] * w;
+        const py = p[1] * h;
+        if (px < minX) minX = px;
+        if (py < minY) minY = py;
+        if (px > maxX) maxX = px;
+        if (py > maxY) maxY = py;
+      }
+      const relWidth = Number(stroke.width) > 0 ? Number(stroke.width) : 0.006;
+      const lw = Math.max(1.25, relWidth * h);
+      const pad = lw * 0.5;
+      return {
+        x: minX - pad,
+        y: minY - pad,
+        width: Math.max(1, maxX - minX + lw),
+        height: Math.max(1, maxY - minY + lw),
+      };
+    }
+
+    _drawSelectionBox(ctx, stroke, w, h) {
+      const box = this._getStrokeBounds(stroke, w, h);
+      if (!box) return;
+      const pad = 6;
+      const bx = box.x - pad;
+      const by = box.y - pad;
+      const bw = box.width + pad * 2;
+      const bh = box.height + pad * 2;
+
+      ctx.save();
+      if (typeof ctx.setLineDash === 'function') {
+        ctx.setLineDash([5, 4]);
+      }
+      ctx.lineWidth = 3;
+      ctx.strokeStyle = 'rgba(10, 11, 13, 0.78)';
+      ctx.strokeRect(bx, by, bw, bh);
+      ctx.lineWidth = 1.5;
+      ctx.strokeStyle = 'rgba(238, 236, 230, 0.85)';
+      ctx.strokeRect(bx, by, bw, bh);
+      ctx.restore();
+    }
+
+    _hitTestStroke(cssX, cssY) {
+      const w = this._cssW;
+      const h = this._cssH;
+      if (w <= 0 || h <= 0) return -1;
+
+      for (let i = this._strokes.length - 1; i >= 0; i--) {
+        const s = this._strokes[i];
+        if (!s || !Array.isArray(s.points) || s.points.length === 0) continue;
+        const tool = s.tool;
+        const relWidth = Number(s.width) > 0 ? Number(s.width) : 0.006;
+        const lw = Math.max(1.25, relWidth * h);
+
+        if (tool === 'pin') {
+          const { cx, cy, r } = getPinCenter(s, w, h);
+          if (Math.hypot(cssX - cx, cssY - cy) <= r + 8) return i;
+        } else if (tool === 'text') {
+          const layout = getTextLayout(this._ctx, s, w, h);
+          if (
+            cssX >= layout.x - 8 &&
+            cssX <= layout.x + layout.width + 8 &&
+            cssY >= layout.y - 8 &&
+            cssY <= layout.y + layout.height + 8
+          ) {
+            return i;
+          }
+        } else if (tool === 'rect' || tool === 'ellipse') {
+          const p0 = s.points[0];
+          const p1 = s.points[s.points.length - 1];
+          const x0 = Math.min(p0[0], p1[0]) * w;
+          const x1 = Math.max(p0[0], p1[0]) * w;
+          const y0 = Math.min(p0[1], p1[1]) * h;
+          const y1 = Math.max(p0[1], p1[1]) * h;
+          if (cssX >= x0 - 8 && cssX <= x1 + 8 && cssY >= y0 - 8 && cssY <= y1 + 8) {
+            return i;
+          }
+        } else if (tool === 'arrow') {
+          const p0 = s.points[0];
+          const p1 = s.points[s.points.length - 1];
+          const x0 = p0[0] * w;
+          const y0 = p0[1] * h;
+          const x1 = p1[0] * w;
+          const y1 = p1[1] * h;
+          const tol = Math.max(10, lw + 6);
+          if (perpDistance([cssX, cssY], [x0, y0], [x1, y1]) <= tol) return i;
+          const dx = x1 - x0;
+          const dy = y1 - y0;
+          if (Math.hypot(dx, dy) >= 0.5) {
+            const angle = Math.atan2(dy, dx);
+            const headLen = Math.max(4 * lw, 0.022 * h);
+            const spread = 0.5;
+            const l1 = [x1 - headLen * Math.cos(angle - spread), y1 - headLen * Math.sin(angle - spread)];
+            const l2 = [x1 - headLen * Math.cos(angle + spread), y1 - headLen * Math.sin(angle + spread)];
+            if (
+              perpDistance([cssX, cssY], [x1, y1], l1) <= tol ||
+              perpDistance([cssX, cssY], [x1, y1], l2) <= tol
+            ) {
+              return i;
+            }
+          }
+        } else if (tool === 'pen') {
+          const pts = s.points;
+          const tol = Math.max(10, lw + 6);
+          if (pts.length === 1) {
+            if (Math.hypot(cssX - pts[0][0] * w, cssY - pts[0][1] * h) <= tol) return i;
+          } else {
+            for (let j = 0; j < pts.length - 1; j++) {
+              const a = [pts[j][0] * w, pts[j][1] * h];
+              const b = [pts[j + 1][0] * w, pts[j + 1][1] * h];
+              if (perpDistance([cssX, cssY], a, b) <= tol) return i;
+            }
+          }
+        }
+      }
+      return -1;
+    }
+
+    _eventToCss(e) {
+      const rect = this._canvas.getBoundingClientRect();
+      if (rect.width <= 0 || rect.height <= 0) return [0, 0];
+      return [e.clientX - rect.left, e.clientY - rect.top];
     }
 
     _eventToNorm(e) {
@@ -709,11 +1015,59 @@
       this._syncSize();
       const pt = this._eventToNorm(e);
 
+      if (this._tool === 'select') {
+        this._finishTextInput(true);
+        const [cssX, cssY] = this._eventToCss(e);
+        const hit = this._hitTestStroke(cssX, cssY);
+        if (hit >= 0) {
+          e.preventDefault();
+          this._selectedIndex = hit;
+          const origPoints = this._strokes[hit].points.map((p) => [p[0], p[1]]);
+          this._dragState = {
+            index: hit,
+            startCssX: cssX,
+            startCssY: cssY,
+            origPoints,
+            beforeSnapshot: cloneStrokes(this._strokes),
+            moved: false,
+          };
+          this._pointerId = e.pointerId;
+          try {
+            this._canvas.setPointerCapture(e.pointerId);
+          } catch {
+            // ignore
+          }
+          this._updateCanvasClasses();
+          this._redraw();
+        } else if (this._selectedIndex !== -1) {
+          this._selectedIndex = -1;
+          this._redraw();
+        }
+        return;
+      }
+
+      if (this._tool === 'pin') {
+        e.preventDefault();
+        this._finishTextInput(true);
+        this._pushUndoSnapshot();
+        this._strokes.push({
+          tool: 'pin',
+          color: this._color,
+          width: this._width,
+          points: [[round4(pt[0]), round4(pt[1])]],
+          pinNumber: this._nextPinNumber(),
+        });
+        this._redraw();
+        this._syncToolbar();
+        this._emitChange();
+        return;
+      }
+
       if (this._tool === 'text') {
         e.preventDefault();
         e.stopPropagation();
         this._finishTextInput(true);
-        this._openTextInput(pt);
+        this._openTextInput(pt, -1);
         return;
       }
 
@@ -737,6 +1091,34 @@
     }
 
     _handlePointerMove(e) {
+      if (this._dragState && e.pointerId === this._pointerId) {
+        e.preventDefault();
+        const [cssX, cssY] = this._eventToCss(e);
+        const dx = cssX - this._dragState.startCssX;
+        const dy = cssY - this._dragState.startCssY;
+        if (Math.hypot(dx, dy) >= 1) {
+          this._dragState.moved = true;
+        }
+        const dnx = this._cssW > 0 ? dx / this._cssW : 0;
+        const dny = this._cssH > 0 ? dy / this._cssH : 0;
+        const stroke = this._strokes[this._dragState.index];
+        if (stroke) {
+          stroke.points = this._dragState.origPoints.map((p) => [
+            round4(clamp01(p[0] + dnx)),
+            round4(clamp01(p[1] + dny)),
+          ]);
+        }
+        this._redraw();
+        return;
+      }
+
+      if (this._enabled && this._tool === 'select' && !this._activeStroke) {
+        const [cssX, cssY] = this._eventToCss(e);
+        const over = this._hitTestStroke(cssX, cssY) >= 0;
+        this._canvas.classList.toggle('an-hover-stroke', over);
+        return;
+      }
+
       if (!this._activeStroke || e.pointerId !== this._pointerId) return;
       e.preventDefault();
       const pt = this._eventToNorm(e);
@@ -754,6 +1136,34 @@
     }
 
     _handlePointerUp(e) {
+      if (this._dragState && e.pointerId === this._pointerId) {
+        e.preventDefault();
+        const drag = this._dragState;
+        this._dragState = null;
+        this._pointerId = null;
+        try {
+          if (this._canvas.hasPointerCapture(e.pointerId)) {
+            this._canvas.releasePointerCapture(e.pointerId);
+          }
+        } catch {
+          // ignore
+        }
+        this._updateCanvasClasses();
+        if (drag.moved) {
+          this._pushUndoSnapshot(drag.beforeSnapshot);
+          this._redraw();
+          this._syncToolbar();
+          this._emitChange();
+        } else {
+          const stroke = this._strokes[drag.index];
+          if (stroke) {
+            stroke.points = drag.origPoints.map((p) => [p[0], p[1]]);
+          }
+          this._redraw();
+        }
+        return;
+      }
+
       if (!this._activeStroke || e.pointerId !== this._pointerId) return;
       e.preventDefault();
       const pt = this._eventToNorm(e);
@@ -774,8 +1184,8 @@
           stroke.points.push([round4(pt[0]), round4(pt[1])]);
         }
         stroke.points = smoothAndThinPenPoints(stroke.points);
+        this._pushUndoSnapshot();
         this._strokes.push(stroke);
-        this._redoStack = [];
         this._redraw();
         this._syncToolbar();
         this._emitChange();
@@ -784,8 +1194,8 @@
         const dx = stroke.points[1][0] - stroke.points[0][0];
         const dy = stroke.points[1][1] - stroke.points[0][1];
         if (Math.hypot(dx, dy) >= 0.004) {
+          this._pushUndoSnapshot();
           this._strokes.push(stroke);
-          this._redoStack = [];
           this._redraw();
           this._syncToolbar();
           this._emitChange();
@@ -800,32 +1210,106 @@
       this._cancelActiveStroke();
     }
 
+    _handleDblClick(e) {
+      if (!this._enabled) return;
+      this._syncSize();
+      const [cssX, cssY] = this._eventToCss(e);
+      const hit = this._hitTestStroke(cssX, cssY);
+      if (hit >= 0 && this._strokes[hit] && this._strokes[hit].tool === 'text') {
+        e.preventDefault();
+        e.stopPropagation();
+        this._cancelActiveStroke();
+        this._finishTextInput(false);
+        this._selectedIndex = hit;
+        this._openTextInput(this._strokes[hit].points[0], hit);
+      }
+    }
+
     _cancelActiveStroke() {
+      if (this._dragState) {
+        this._strokes = this._dragState.beforeSnapshot;
+        this._dragState = null;
+      }
       this._activeStroke = null;
       this._pointerId = null;
+      this._updateCanvasClasses();
       this._redraw();
     }
 
-    _openTextInput(normPt) {
+    _openTextInput(normPt, editIndex = -1) {
+      const isEdit =
+        Number.isInteger(editIndex) &&
+        editIndex >= 0 &&
+        editIndex < this._strokes.length &&
+        this._strokes[editIndex] &&
+        this._strokes[editIndex].tool === 'text';
+      const existing = isEdit ? this._strokes[editIndex] : null;
+      const strokeColor = existing ? existing.color : this._color;
+      const strokeWidth = existing ? existing.width : this._width;
+
       const input = document.createElement('input');
       input.type = 'text';
       input.className = 'an-text-input';
       input.placeholder = 'Label text, press Enter';
+      if (existing) {
+        input.value = typeof existing.text === 'string' ? existing.text : '';
+      }
       const rawNx = String(round4(clamp01(normPt[0])));
       const rawNy = String(round4(clamp01(normPt[1])));
       input.dataset.rawNx = rawNx;
       input.dataset.rawNy = rawNy;
       input.dataset.nx = rawNx;
       input.dataset.ny = rawNy;
-      input.style.color = this._color;
+      input.dataset.color = strokeColor;
+      input.dataset.width = String(strokeWidth);
+      input.style.color = strokeColor;
+
+      if (isEdit) {
+        this._editingTextIndex = editIndex;
+      }
 
       let finished = false;
       const finish = (commit) => {
         if (finished) return;
         finished = true;
         if (this._textInput === input) this._textInput = null;
+        if (isEdit && this._editingTextIndex === editIndex) {
+          this._editingTextIndex = -1;
+        }
         const value = input.value.trim();
         if (input.parentNode) input.parentNode.removeChild(input);
+
+        if (isEdit) {
+          const target = this._strokes[editIndex];
+          if (commit && target && target.tool === 'text') {
+            const nextColor = input.dataset.color || target.color;
+            const nextWidth = Number(input.dataset.width) > 0 ? Number(input.dataset.width) : target.width;
+            if (value.length === 0) {
+              this._pushUndoSnapshot();
+              this._strokes.splice(editIndex, 1);
+              if (this._selectedIndex === editIndex) this._selectedIndex = -1;
+              else if (this._selectedIndex > editIndex) this._selectedIndex -= 1;
+              this._redraw();
+              this._syncToolbar();
+              this._emitChange();
+              return;
+            }
+            if (value !== target.text || nextColor !== target.color || nextWidth !== target.width) {
+              this._pushUndoSnapshot();
+              target.text = value;
+              target.color = nextColor;
+              target.width = nextWidth;
+              this._redraw();
+              this._syncToolbar();
+              this._emitChange();
+              return;
+            }
+          }
+          this._redraw();
+          this._syncToolbar();
+          return;
+        }
+
         if (commit && value.length > 0) {
           const nxRaw =
             input.dataset.rawNx !== undefined && input.dataset.rawNx !== ''
@@ -837,18 +1321,21 @@
               : input.dataset.ny;
           const nx = Number(nxRaw);
           const ny = Number(nyRaw);
+          const nextColor = input.dataset.color || this._color;
+          const nextWidth = Number(input.dataset.width) > 0 ? Number(input.dataset.width) : this._width;
+          this._pushUndoSnapshot();
           this._strokes.push({
             tool: 'text',
-            color: this._color,
-            width: this._width,
+            color: nextColor,
+            width: nextWidth,
             points: [[round4(clamp01(nx)), round4(clamp01(ny))]],
             text: value,
           });
-          this._redoStack = [];
           this._redraw();
           this._syncToolbar();
           this._emitChange();
         } else {
+          this._redraw();
           this._syncToolbar();
         }
       };
@@ -856,6 +1343,7 @@
       input._finish = finish;
       input.addEventListener('keydown', (ev) => {
         ev.stopPropagation();
+        if (ev.isComposing || ev.keyCode === 229) return;
         if (ev.key === 'Enter') {
           ev.preventDefault();
           finish(true);
@@ -872,9 +1360,15 @@
       this._textInput = input;
       this._host.appendChild(input);
       this._positionTextInput();
+      this._redraw();
       this._syncToolbar();
       requestAnimationFrame(() => {
-        if (this._textInput === input) input.focus();
+        if (this._textInput === input) {
+          input.focus();
+          if (isEdit && typeof input.select === 'function') {
+            input.select();
+          }
+        }
       });
     }
 
@@ -884,7 +1378,8 @@
       const rawNx = Number(input.dataset.rawNx ?? input.dataset.nx);
       const rawNy = Number(input.dataset.rawNy ?? input.dataset.ny);
       const pad = 4;
-      const fontSize = Math.round(Math.max(12, textFontScale(this._width) * this._cssH));
+      const widthRel = Number(input.dataset.width) > 0 ? Number(input.dataset.width) : this._width;
+      const fontSize = Math.round(Math.max(12, textFontScale(widthRel) * this._cssH));
       const minBoxW = Math.min(110, Math.max(0, this._cssW - pad * 2));
       const maxLeft = Math.max(pad, this._cssW - minBoxW - pad);
       const left = Math.min(maxLeft, Math.max(pad, Math.round(rawNx * this._cssW)));
@@ -914,7 +1409,7 @@
     _handleKeyDown(e) {
       if (!this._enabled) return;
       if (document.querySelector('.modal-backdrop:not(.hidden)')) return;
-      if (Cutmark.utils.isEditableElement(document.activeElement)) return;
+      if (Cutmark.utils && Cutmark.utils.isEditableElement && Cutmark.utils.isEditableElement(document.activeElement)) return;
       if ((e.ctrlKey || e.metaKey) && !e.altKey) {
         const k = e.key.toLowerCase();
         if (k === 'z' && !e.shiftKey) {
@@ -924,6 +1419,23 @@
           e.preventDefault();
           this.redo();
         }
+        return;
+      }
+      if (
+        (e.key === 'Delete' || e.key === 'Backspace') &&
+        !e.ctrlKey &&
+        !e.metaKey &&
+        !e.altKey &&
+        this._selectedIndex >= 0 &&
+        this._selectedIndex < this._strokes.length
+      ) {
+        e.preventDefault();
+        this._pushUndoSnapshot();
+        this._strokes.splice(this._selectedIndex, 1);
+        this._selectedIndex = -1;
+        this._redraw();
+        this._syncToolbar();
+        this._emitChange();
         return;
       }
       if (!e.ctrlKey && !e.metaKey && !e.altKey && typeof e.key === 'string' && e.key.length === 1) {

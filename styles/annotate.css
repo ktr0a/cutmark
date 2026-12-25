@@ -22,6 +22,15 @@
   cursor: text;
 }
 
+.an-canvas.an-enabled.an-tool-select {
+  cursor: default;
+}
+
+.an-canvas.an-enabled.an-tool-select.an-hover-stroke,
+.an-canvas.an-enabled.an-tool-select.an-dragging {
+  cursor: move;
+}
+
 .an-text-input {
   position: absolute;
   z-index: 20;
@@ -40,6 +49,11 @@
   line-height: 1.2;
   text-shadow: 0 1px 3px rgba(0, 0, 0, 0.95);
   box-sizing: border-box;
+}
+
+.an-text-input:focus,
+.an-text-input:focus-visible {
+  outline: none;
 }
 
 .an-text-input::placeholder {
@@ -113,10 +127,9 @@
 }
 
 .an-btn.an-btn-active {
-  background: rgba(46, 184, 166, 0.18);
-  background: color-mix(in srgb, var(--accent, #2eb8a6) 18%, transparent);
-  border-color: var(--accent, #2eb8a6);
-  color: var(--ink, #f2f0eb);
+  background: var(--surface-3, #22262e);
+  border-color: var(--border-strong, rgba(255, 255, 255, 0.22));
+  color: var(--ink, #eeece6);
 }
 
 .an-btn svg {
@@ -152,16 +165,17 @@
   outline-offset: 2px;
 }
 
-.an-swatch.an-swatch-active {
-  box-shadow: 0 0 0 2px var(--surface-2, #1a1d22), 0 0 0 3.5px var(--ink, #f2f0eb);
-}
-
 .an-swatch-fill {
   width: 13px;
   height: 13px;
   border-radius: 50%;
   display: block;
-  box-shadow: inset 0 0 0 1px var(--border-strong, rgba(255, 255, 255, 0.12));
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.34);
+  transition: box-shadow 120ms ease;
+}
+
+.an-swatch.an-swatch-active .an-swatch-fill {
+  box-shadow: 0 0 0 2px var(--surface-2, #1a1d22), 0 0 0 3.5px var(--ink, #eeece6);
 }
 
 .an-width-btn {

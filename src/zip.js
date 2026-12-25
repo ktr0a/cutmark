@@ -55,6 +55,7 @@
   }
 
   const encoder = new TextEncoder();
+  const decoder = new TextDecoder('utf-8');
 
   class ZipBuilder {
     constructor() {
@@ -62,7 +63,8 @@
     }
 
     /**
-     * Add a file entry to the ZIP archive.
+     * Add a file entry to the ZIP archive. Overwrites existing entries with the
+     * same normalized path in-place to prevent duplicate ZIP entries.
      * @param {string} path Forward-slash relative path inside the archive
      * @param {string|Uint8Array|ArrayBuffer} content
      * @param {Date} [mtime]
@@ -87,13 +89,20 @@
         throw new Error('ZIP entry exceeds 4 GiB ZIP32 limit');
       }
       const { dosTime, dosDate } = toDosDateTime(mtime);
-      this._entries.push({
+      const entry = {
+        cleanPath,
         nameBytes,
         data,
         crc: crc32(data),
         dosTime,
         dosDate,
-      });
+      };
+      const existingIdx = this._entries.findIndex((e) => e.cleanPath === cleanPath);
+      if (existingIdx !== -1) {
+        this._entries[existingIdx] = entry;
+      } else {
+        this._entries.push(entry);
+      }
     }
 
     /**
@@ -217,5 +226,128 @@
     }
   }
 
+  /**
+   * Extract a UTF-8 text file from a ZIP ArrayBuffer/Uint8Array (supports STORE & raw DEFLATE).
+   * Matches either exact targetFilename or a trailing /targetFilename (case-insensitive, ignoring __MACOSX/).
+   * Never throws unhandled errors; returns null if not found or invalid.
+   * @param {ArrayBuffer|Uint8Array} arrayBuffer
+   * @param {string} targetFilename
+   * @returns {Promise<string|null>}
+   */
+  async function extractFileFromZip(arrayBuffer, targetFilename) {
+    try {
+      if (!targetFilename || typeof targetFilename !== 'string') return null;
+      let bytes;
+      if (ArrayBuffer.isView(arrayBuffer)) {
+        bytes = new Uint8Array(arrayBuffer.buffer, arrayBuffer.byteOffset, arrayBuffer.byteLength);
+      } else if (
+        arrayBuffer instanceof ArrayBuffer ||
+        Object.prototype.toString.call(arrayBuffer) === '[object ArrayBuffer]'
+      ) {
+        bytes = new Uint8Array(arrayBuffer);
+      } else {
+        return null;
+      }
+      if (bytes.length < 22) return null;
+
+      const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+      const targetLower = targetFilename.replace(/\\/g, '/').replace(/^\/+/, '').toLowerCase();
+      if (!targetLower) return null;
+
+      // Scan backwards for End of Central Directory (0x06054b50), up to 65,557 bytes from end
+      const minEocdOffset = Math.max(0, bytes.length - 65557);
+      let eocdOffset = -1;
+      for (let i = bytes.length - 22; i >= minEocdOffset; i--) {
+        if (view.getUint32(i, true) === 0x06054b50) {
+          const commentLen = view.getUint16(i + 20, true);
+          if (i + 22 + commentLen === bytes.length) {
+            eocdOffset = i;
+            break;
+          }
+        }
+      }
+      if (eocdOffset === -1) return null;
+
+      const totalEntries = view.getUint16(eocdOffset + 10, true);
+      const cdSize = view.getUint32(eocdOffset + 12, true);
+      const cdOffset = view.getUint32(eocdOffset + 16, true);
+      if (cdOffset + cdSize > bytes.length) return null;
+
+      let pos = cdOffset;
+      const cdEnd = cdOffset + cdSize;
+      for (let idx = 0; idx < totalEntries && pos + 46 <= cdEnd; idx++) {
+        if (view.getUint32(pos, true) !== 0x02014b50) break;
+
+        const method = view.getUint16(pos + 10, true);
+        const compressedSize = view.getUint32(pos + 20, true);
+        const nameLen = view.getUint16(pos + 28, true);
+        const extraLen = view.getUint16(pos + 30, true);
+        const commentLen = view.getUint16(pos + 32, true);
+        const localHeaderOffset = view.getUint32(pos + 42, true);
+        const nextPos = pos + 46 + nameLen + extraLen + commentLen;
+        if (pos + 46 + nameLen > bytes.length) break;
+
+        const rawName = decoder.decode(bytes.subarray(pos + 46, pos + 46 + nameLen));
+        const normalizedName = rawName.replace(/\\/g, '/').replace(/^\/+/, '');
+        const lowerName = normalizedName.toLowerCase();
+        pos = nextPos;
+
+        if (lowerName.startsWith('__macosx/') || lowerName.includes('/__macosx/')) {
+          continue;
+        }
+        if (lowerName !== targetLower && !lowerName.endsWith(`/${targetLower}`)) {
+          continue;
+        }
+
+        if (localHeaderOffset + 30 > bytes.length) return null;
+        if (view.getUint32(localHeaderOffset, true) !== 0x04034b50) return null;
+        const lhNameLen = view.getUint16(localHeaderOffset + 26, true);
+        const lhExtraLen = view.getUint16(localHeaderOffset + 28, true);
+        const dataStart = localHeaderOffset + 30 + lhNameLen + lhExtraLen;
+        const dataEnd = dataStart + compressedSize;
+        if (dataEnd > bytes.length) return null;
+
+        const compressedSlice = bytes.subarray(dataStart, dataEnd);
+        if (method === 0) {
+          return decoder.decode(compressedSlice);
+        }
+        if (method === 8 && typeof DecompressionStream === 'function') {
+          const ds = new DecompressionStream('deflate-raw');
+          const writer = ds.writable.getWriter();
+          const reader = ds.readable.getReader();
+          const writeAll = (async () => {
+            await writer.write(compressedSlice);
+            await writer.close();
+          })();
+          const readAll = (async () => {
+            const chunks = [];
+            let totalLen = 0;
+            while (true) {
+              const { done, value } = await reader.read();
+              if (done) break;
+              chunks.push(value);
+              totalLen += value.length;
+            }
+            const out = new Uint8Array(totalLen);
+            let off = 0;
+            for (const c of chunks) {
+              out.set(c, off);
+              off += c.length;
+            }
+            return out;
+          })();
+          const [, inflated] = await Promise.all([writeAll, readAll]);
+          return decoder.decode(inflated);
+        }
+        return null;
+      }
+
+      return null;
+    } catch {
+      return null;
+    }
+  }
+
   Cutmark.ZipBuilder = ZipBuilder;
+  Cutmark.extractFileFromZip = extractFileFromZip;
 })(window);

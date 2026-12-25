@@ -4,7 +4,7 @@
 
   const Cutmark = (global.Cutmark = global.Cutmark || {});
 
-  Cutmark.VERSION = '3.0.0';
+  Cutmark.VERSION = '4.0.0';
 
   Cutmark.PRIORITIES = [
     { id: 'must', label: 'Must', color: '#e05252', shortcut: '1' },
@@ -251,9 +251,14 @@
   // LocalStorage persistence with clean pruning & quota recovery
   const SESSION_PREFIX = 'cutmark_v1:session:';
   const PLAYHEAD_PREFIX = 'cutmark_v1:playhead:';
+  const VIEW_PREFS_PREFIX = 'cutmark_v1:view:';
   const INDEX_KEY = 'cutmark_v1:index';
   const PREFS_KEY = 'cutmark_v1:prefs';
   const MAX_SAVED_SESSIONS = 16;
+
+  function getSessionStorageKey(fingerprint) {
+    return fingerprint ? `${SESSION_PREFIX}${fingerprint}` : '';
+  }
 
   function readJson(key, fallback) {
     try {
@@ -286,10 +291,26 @@
     return Array.isArray(idx) ? idx : [];
   }
 
+  function loadViewPrefs(fingerprint) {
+    if (!fingerprint) return null;
+    const raw = readJson(`${VIEW_PREFS_PREFIX}${fingerprint}`, null);
+    return raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : null;
+  }
+
+  function saveViewPrefs(fingerprint, patch) {
+    if (!fingerprint || !patch || typeof patch !== 'object') return false;
+    const cur = loadViewPrefs(fingerprint) || {};
+    return writeJson(`${VIEW_PREFS_PREFIX}${fingerprint}`, { ...cur, ...patch });
+  }
+
   function loadSession(fingerprint) {
     if (!fingerprint) return null;
     const data = readJson(`${SESSION_PREFIX}${fingerprint}`, null);
     if (!data) return null;
+    const vp = readJson(`${VIEW_PREFS_PREFIX}${fingerprint}`, null);
+    if (vp && typeof vp === 'object' && !Array.isArray(vp)) {
+      data.prefs = { ...(data.prefs || {}), ...vp };
+    }
     const ph = readJson(`${PLAYHEAD_PREFIX}${fingerprint}`, null);
     if (ph && typeof ph.frame === 'number') {
       data.prefs = { ...(data.prefs || {}), frame: ph.frame };
@@ -313,6 +334,165 @@
         item.noteCount > 0,
     );
     return match ? loadSession(match.fingerprint) : null;
+  }
+
+  const STEM_SUFFIX_RE =
+    /(?:[-_ .]+(?:cut|v|ver|version|rev|revision|draft|edit|pass|export|final)[-_ .]*\d*|(?:cut|v|ver|version|rev|revision|draft|edit|pass|export|final)\d+)$/i;
+
+  function normalizeVideoStem(videoName) {
+    if (typeof videoName !== 'string') return '';
+    let stem = videoName.trim().replace(/\.[^.]+$/, '');
+    for (let pass = 0; pass < 2; pass++) {
+      const next = stem.replace(STEM_SUFFIX_RE, '');
+      if (next === stem) break;
+      stem = next;
+    }
+    return stem.replace(/[-_ .]+$/, '').toLowerCase();
+  }
+
+  /**
+   * Fuzzy filename stem match across revision/cut names (e.g. Episode04_Cut1 -> Episode04_Cut2).
+   * Returns { summary, session } for the most recently updated matching session with notes, or null.
+   */
+  function findRelatedSessionByStem(videoName, excludeFingerprint) {
+    const targetStem = normalizeVideoStem(videoName);
+    if (targetStem.length < 3) return null;
+    const idx = listSavedSessions();
+    const candidates = idx
+      .map((item, order) => ({ item, order }))
+      .filter(
+        ({ item }) =>
+          item &&
+          item.fingerprint &&
+          item.fingerprint !== excludeFingerprint &&
+          typeof item.videoName === 'string' &&
+          item.noteCount > 0 &&
+          normalizeVideoStem(item.videoName) === targetStem,
+      )
+      .sort((a, b) => {
+        const ta = Date.parse(a.item.updatedAt || '') || 0;
+        const tb = Date.parse(b.item.updatedAt || '') || 0;
+        if (tb !== ta) return tb - ta;
+        return a.order - b.order;
+      });
+
+    for (const { item } of candidates) {
+      const session = loadSession(item.fingerprint);
+      if (session) return { summary: item, session };
+    }
+    return null;
+  }
+
+  // Zero-dependency IndexedDB handle persistence for Chromium File System Access API
+  const HANDLE_DB_NAME = 'cutmark_handles_v1';
+  const HANDLE_STORE = 'handles';
+
+  function openHandleDb() {
+    return new Promise((resolve) => {
+      try {
+        if (typeof indexedDB === 'undefined' || !indexedDB || typeof indexedDB.open !== 'function') {
+          resolve(null);
+          return;
+        }
+        const req = indexedDB.open(HANDLE_DB_NAME, 1);
+        req.onupgradeneeded = () => {
+          try {
+            const db = req.result;
+            if (!db.objectStoreNames.contains(HANDLE_STORE)) {
+              db.createObjectStore(HANDLE_STORE);
+            }
+          } catch {
+            // ignore
+          }
+        };
+        req.onsuccess = () => resolve(req.result);
+        req.onerror = () => resolve(null);
+        req.onblocked = () => resolve(null);
+      } catch {
+        resolve(null);
+      }
+    });
+  }
+
+  async function saveFileHandle(fingerprint, handle) {
+    if (!fingerprint || !handle) return false;
+    try {
+      const db = await openHandleDb();
+      if (!db) return false;
+      return await new Promise((resolve) => {
+        try {
+          const tx = db.transaction(HANDLE_STORE, 'readwrite');
+          tx.objectStore(HANDLE_STORE).put(handle, fingerprint);
+          tx.oncomplete = () => {
+            try { db.close(); } catch { /* ignore */ }
+            resolve(true);
+          };
+          tx.onerror = tx.onabort = () => {
+            try { db.close(); } catch { /* ignore */ }
+            resolve(false);
+          };
+        } catch {
+          try { db.close(); } catch { /* ignore */ }
+          resolve(false);
+        }
+      });
+    } catch {
+      return false;
+    }
+  }
+
+  async function loadFileHandle(fingerprint) {
+    if (!fingerprint) return null;
+    try {
+      const db = await openHandleDb();
+      if (!db) return null;
+      return await new Promise((resolve) => {
+        try {
+          const tx = db.transaction(HANDLE_STORE, 'readonly');
+          const req = tx.objectStore(HANDLE_STORE).get(fingerprint);
+          req.onsuccess = () => {
+            try { db.close(); } catch { /* ignore */ }
+            resolve(req.result || null);
+          };
+          req.onerror = () => {
+            try { db.close(); } catch { /* ignore */ }
+            resolve(null);
+          };
+        } catch {
+          try { db.close(); } catch { /* ignore */ }
+          resolve(null);
+        }
+      });
+    } catch {
+      return null;
+    }
+  }
+
+  async function deleteFileHandle(fingerprint) {
+    if (!fingerprint) return false;
+    try {
+      const db = await openHandleDb();
+      if (!db) return false;
+      return await new Promise((resolve) => {
+        try {
+          const tx = db.transaction(HANDLE_STORE, 'readwrite');
+          tx.objectStore(HANDLE_STORE).delete(fingerprint);
+          tx.oncomplete = () => {
+            try { db.close(); } catch { /* ignore */ }
+            resolve(true);
+          };
+          tx.onerror = tx.onabort = () => {
+            try { db.close(); } catch { /* ignore */ }
+            resolve(false);
+          };
+        } catch {
+          try { db.close(); } catch { /* ignore */ }
+          resolve(false);
+        }
+      });
+    } catch {
+      return false;
+    }
   }
 
   function savePlayhead(fingerprint, frame) {
@@ -355,6 +535,8 @@
         const oldest = evictable.pop();
         safeRemove(`${SESSION_PREFIX}${oldest.fingerprint}`);
         safeRemove(`${PLAYHEAD_PREFIX}${oldest.fingerprint}`);
+        safeRemove(`${VIEW_PREFS_PREFIX}${oldest.fingerprint}`);
+        deleteFileHandle(oldest.fingerprint);
         evictedFingerprints.add(oldest.fingerprint);
         ok = writeJson(sessionKey, toStore);
       }
@@ -384,6 +566,8 @@
         if (item && item.fingerprint) {
           safeRemove(`${SESSION_PREFIX}${item.fingerprint}`);
           safeRemove(`${PLAYHEAD_PREFIX}${item.fingerprint}`);
+          safeRemove(`${VIEW_PREFS_PREFIX}${item.fingerprint}`);
+          deleteFileHandle(item.fingerprint);
         }
       }
       writeJson(INDEX_KEY, kept);
@@ -395,12 +579,19 @@
     if (!fingerprint) return;
     safeRemove(`${SESSION_PREFIX}${fingerprint}`);
     safeRemove(`${PLAYHEAD_PREFIX}${fingerprint}`);
+    safeRemove(`${VIEW_PREFS_PREFIX}${fingerprint}`);
+    deleteFileHandle(fingerprint);
     const idx = listSavedSessions().filter((item) => item.fingerprint !== fingerprint);
     writeJson(INDEX_KEY, idx);
   }
 
   function loadGlobalPrefs() {
     const raw = readJson(PREFS_KEY, {});
+    const exportPrefs =
+      raw.exportPrefs && typeof raw.exportPrefs === 'object' && !Array.isArray(raw.exportPrefs)
+        ? raw.exportPrefs
+        : null;
+    const safeZone = typeof raw.safeZone === 'string' && raw.safeZone.trim() ? raw.safeZone.trim() : 'off';
     return {
       ...raw,
       uiMode: raw.uiMode === 'advanced' ? 'advanced' : 'easy',
@@ -408,12 +599,52 @@
       enterToSubmit: raw.enterToSubmit !== false,
       compactCards: Boolean(raw.compactCards),
       sidebarWidth: Number.isFinite(Number(raw.sidebarWidth)) ? clamp(Number(raw.sidebarWidth), 300, 520) : null,
+      exportPrefs,
+      safeZone,
     };
   }
 
   function saveGlobalPrefs(patch) {
     const cur = readJson(PREFS_KEY, {});
     writeJson(PREFS_KEY, { ...cur, ...patch });
+  }
+
+  const FORBIDDEN_NOTE_IDS = new Set([
+    '__proto__',
+    'constructor',
+    'prototype',
+    'toString',
+    'valueOf',
+    'hasOwnProperty',
+  ]);
+
+  /**
+   * Compute a 3x3 spatial descriptor from normalized stroke point coordinates.
+   */
+  function describeStrokeRegion(strokes) {
+    if (!Array.isArray(strokes) || strokes.length === 0) return '';
+    let sumX = 0;
+    let sumY = 0;
+    let count = 0;
+    for (const s of strokes) {
+      if (!s || !Array.isArray(s.points)) continue;
+      for (const p of s.points) {
+        if (!Array.isArray(p) || p.length < 2) continue;
+        const x = Number(p[0]);
+        const y = Number(p[1]);
+        if (!Number.isFinite(x) || !Number.isFinite(y)) continue;
+        sumX += clamp(x, 0, 1);
+        sumY += clamp(y, 0, 1);
+        count++;
+      }
+    }
+    if (count === 0) return '';
+    const nx = sumX / count;
+    const ny = sumY / count;
+    const row = ny < 1 / 3 ? 'top' : ny <= 2 / 3 ? 'middle' : 'bottom';
+    const col = nx < 1 / 3 ? 'left' : nx <= 2 / 3 ? 'center' : 'right';
+    if (row === 'middle' && col === 'center') return 'center';
+    return `${row}-${col}`;
   }
 
   /**
@@ -424,7 +655,7 @@
     const validPrio = new Set(Cutmark.PRIORITIES.map((p) => p.id));
     const validCat = new Set(Cutmark.CATEGORIES.map((c) => c.id));
     const validStatus = new Set(Cutmark.STATUSES.map((s) => s.id));
-    const validTools = new Set(['pen', 'arrow', 'rect', 'ellipse', 'text']);
+    const validTools = new Set(['pen', 'arrow', 'rect', 'ellipse', 'text', 'pin']);
     const seenIds = new Set();
     const limit = Number.isFinite(maxFrame) ? maxFrame : Infinity;
 
@@ -432,7 +663,7 @@
       .filter((n) => n && typeof n === 'object')
       .map((n) => {
         let id = typeof n.id === 'string' && n.id.trim() ? n.id.trim() : uid();
-        if (seenIds.has(id)) id = uid();
+        if (FORBIDDEN_NOTE_IDS.has(id) || seenIds.has(id)) id = uid();
         seenIds.add(id);
 
         const rawFrame = Number(n.frame);
@@ -467,6 +698,15 @@
                   points: pts,
                 };
                 if (s.tool === 'text') out.text = typeof s.text === 'string' ? s.text : '';
+                if (
+                  s.tool === 'pin' &&
+                  s.pinNumber !== null &&
+                  s.pinNumber !== undefined &&
+                  s.pinNumber !== '' &&
+                  Number.isFinite(Number(s.pinNumber))
+                ) {
+                  out.pinNumber = clamp(Math.round(Number(s.pinNumber)), 1, 99);
+                }
                 return out;
               })
               .filter((s) => s.points.length > 0)
@@ -541,6 +781,7 @@
   }
 
   Cutmark.utils = {
+    SESSION_PREFIX,
     clamp,
     uid,
     escapeHtml,
@@ -561,14 +802,22 @@
     isEditableElement,
     isInteractiveControl,
     videoFingerprint,
+    getSessionStorageKey,
     listSavedSessions,
+    loadViewPrefs,
+    saveViewPrefs,
     loadSession,
     findSessionByFileName,
+    findRelatedSessionByStem,
+    saveFileHandle,
+    loadFileHandle,
+    deleteFileHandle,
     savePlayhead,
     saveSession,
     deleteSavedSession,
     loadGlobalPrefs,
     saveGlobalPrefs,
+    describeStrokeRegion,
     normalizeImportedNotes,
     copyTextToClipboard,
   };

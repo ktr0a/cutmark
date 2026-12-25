@@ -7,6 +7,7 @@
 
   const FORWARD_SHUTTLE = [1, 1.5, 2, 4];
   const REVERSE_SHUTTLE = [-1, -2, -4, -8];
+  const SPEED_STEPS = [0.25, 0.5, 0.75, 1, 1.25, 1.5, 1.75, 2, 2.5];
   const STANDARD_RATES = [23.976, 24, 25, 29.97, 30, 50, 59.94, 60];
 
   function snapFps(measured) {
@@ -154,6 +155,54 @@
     });
   }
 
+  async function copyFrameToClipboard(videoEl, strokes, opts) {
+    const nav = typeof navigator !== 'undefined' ? navigator : global.navigator;
+    const ClipboardItemCtor = typeof ClipboardItem !== 'undefined' ? ClipboardItem : global.ClipboardItem;
+    if (global.isSecureContext === false) {
+      return { ok: false, reason: 'Clipboard image copy requires a secure context (HTTPS or localhost).' };
+    }
+    if (!nav || !nav.clipboard || typeof nav.clipboard.write !== 'function' || typeof ClipboardItemCtor !== 'function') {
+      return { ok: false, reason: 'Clipboard image copy is not supported in this browser.' };
+    }
+
+    const options = opts || {};
+    const canvas = renderFrameToCanvas(videoEl, strokes, options);
+    if (!canvas) {
+      return { ok: false, reason: 'No video frame available to copy.' };
+    }
+
+    const ownsCanvas = !options.canvas;
+    const releaseCanvas = () => {
+      if (ownsCanvas) {
+        canvas.width = 0;
+        canvas.height = 0;
+      }
+    };
+
+    try {
+      const blob = await new Promise((resolve) => {
+        try {
+          canvas.toBlob((b) => resolve(b || null), 'image/png');
+        } catch {
+          resolve(null);
+        }
+      });
+      releaseCanvas();
+      if (!blob) {
+        return { ok: false, reason: 'Could not encode frame as PNG.' };
+      }
+      const item = new ClipboardItemCtor({ 'image/png': blob });
+      await nav.clipboard.write([item]);
+      return { ok: true };
+    } catch (err) {
+      releaseCanvas();
+      return {
+        ok: false,
+        reason: (err && err.message) || 'Clipboard write was blocked by the browser.',
+      };
+    }
+  }
+
   function blurIfMouseClick(e, btn) {
     if (e && e.detail > 0 && btn && typeof btn.blur === 'function') {
       btn.blur();
@@ -188,6 +237,7 @@
       this.currentFrame = 0;
 
       this._abortPendingLoad = null;
+      this._probingDuration = false;
       this._pendingFrame = null;
       this._normalSpeed = 1;
       this._shuttleRate = 0;
@@ -273,6 +323,7 @@
       this.inFrame = null;
       this.outFrame = null;
       this.loopRange = false;
+      this._probingDuration = false;
       this._pendingFrame = null;
       this.currentFrame = 0;
 
@@ -301,6 +352,7 @@
             probeCleanup();
             probeCleanup = null;
           }
+          this._probingDuration = false;
           if (this._abortPendingLoad === abort) this._abortPendingLoad = null;
         };
 
@@ -349,18 +401,15 @@
           if (settled) return;
           this.videoEl.removeEventListener('loadedmetadata', onLoaded);
           if (!Number.isFinite(this.videoEl.duration)) {
+            this._probingDuration = true;
             const onProbeDone = () => {
               if (settled) return;
               if (probeCleanup) {
                 probeCleanup();
                 probeCleanup = null;
               }
+              this._probingDuration = false;
               finishLoad();
-            };
-            const onProbeDurationReady = () => {
-              if (Number.isFinite(this.videoEl.duration) && this.videoEl.duration > 0) {
-                onProbeDone();
-              }
             };
             probeCleanup = () => {
               if (probeTimer !== null) {
@@ -368,12 +417,9 @@
                 probeTimer = null;
               }
               this.videoEl.removeEventListener('seeked', onProbeDone);
-              this.videoEl.removeEventListener('durationchange', onProbeDurationReady);
-              this.videoEl.removeEventListener('timeupdate', onProbeDurationReady);
+              this._probingDuration = false;
             };
             this.videoEl.addEventListener('seeked', onProbeDone);
-            this.videoEl.addEventListener('durationchange', onProbeDurationReady);
-            this.videoEl.addEventListener('timeupdate', onProbeDurationReady);
             probeTimer = setTimeout(onProbeDone, 1500);
             try {
               this.videoEl.currentTime = 1e7;
@@ -418,8 +464,12 @@
         if (this.outFrame !== null) {
           this.outFrame = clamp(Math.round((this.outFrame / prevFps) * this.fps), 0, this.maxFrame);
         }
+        if (!this._hasValidRange()) {
+          this.loopRange = false;
+        }
         this.controls.tcTotal.textContent = `/ ${formatTimecode(this.maxFrame, this.fps)}`;
         this._syncRangeUi();
+        this.onRangeChange(this.getRange());
         this._setCurrentFrame(this.currentTimeToFrame(curTime));
       }
       return { prevFps, newFps: this.fps, maxFrame: this.maxFrame };
@@ -547,10 +597,12 @@
       });
 
       v.addEventListener('seeking', () => {
+        if (this._probingDuration) return;
         this._resetFpsSampling();
       });
 
       v.addEventListener('seeked', () => {
+        if (this._probingDuration) return;
         this._resetFpsSampling();
         if (this._pendingFrame !== null) {
           const f = this.currentTimeToFrame(v.currentTime);
@@ -586,7 +638,7 @@
       });
 
       v.addEventListener('timeupdate', () => {
-        if (!this.loaded || this._pendingFrame !== null || this._shuttleRate < 0) return;
+        if (this._probingDuration || !this.loaded || this._pendingFrame !== null || this._shuttleRate < 0) return;
         if (!this._hasRvfc || performance.now() - this._lastRvfcAt > 120) {
           this._setCurrentFrame(this.currentTimeToFrame(v.currentTime));
         }
@@ -816,7 +868,7 @@
     }
 
     seekToFrame(frame, { pause = false, keepShuttle = false } = {}) {
-      if (!this.loaded) return;
+      if (!this.loaded) return false;
       this._resetFpsSampling();
       if (!keepShuttle) this._stopReverseShuttle();
       if (pause) {
@@ -838,9 +890,10 @@
       const targetTime = this.frameToMidpointTime(target);
       if (Math.abs(this.videoEl.currentTime - targetTime) > 1e-5) {
         this.videoEl.currentTime = targetTime;
-      } else {
-        this._pendingFrame = null;
+        return true;
       }
+      this._pendingFrame = null;
+      return false;
     }
 
     stepFrames(delta) {
@@ -862,13 +915,47 @@
     }
 
     setSpeed(rate, { persist = true } = {}) {
-      const r = clamp(Number(rate) || 1, 0.25, 2);
+      const r = clamp(Number(rate) || 1, 0.25, 2.5);
       this._normalSpeed = r;
       if (this._shuttleRate === 0) {
         this.videoEl.playbackRate = r;
       }
-      this.controls.speedSelect.value = String(r);
+      if (this.controls && this.controls.speedSelect) {
+        this.controls.speedSelect.value = String(r);
+      }
       if (persist) this.onSettingsChange({ speed: r });
+    }
+
+    stepSpeed(delta) {
+      const dir = delta > 0 ? 1 : delta < 0 ? -1 : 0;
+      if (!dir) return this._normalSpeed;
+      const cur = this._normalSpeed;
+      let exactIdx = -1;
+      for (let i = 0; i < SPEED_STEPS.length; i++) {
+        if (Math.abs(SPEED_STEPS[i] - cur) < 1e-6) {
+          exactIdx = i;
+          break;
+        }
+      }
+      let nextIdx;
+      if (exactIdx !== -1) {
+        nextIdx = clamp(exactIdx + dir, 0, SPEED_STEPS.length - 1);
+      } else if (dir > 0) {
+        nextIdx = SPEED_STEPS.findIndex((s) => s > cur);
+        if (nextIdx === -1) nextIdx = SPEED_STEPS.length - 1;
+      } else {
+        nextIdx = 0;
+        for (let i = SPEED_STEPS.length - 1; i >= 0; i--) {
+          if (SPEED_STEPS[i] < cur) {
+            nextIdx = i;
+            break;
+          }
+        }
+      }
+      const next = SPEED_STEPS[nextIdx];
+      this.setSpeed(next);
+      this.showHud(`${next}×`);
+      return next;
     }
 
     setVolume(vol, { persist = true } = {}) {
@@ -1160,9 +1247,11 @@
   }
 
   Cutmark.Player = Player;
+  Cutmark.SPEED_STEPS = SPEED_STEPS;
   Cutmark.snapFps = snapFps;
   Cutmark.renderFrameToCanvas = renderFrameToCanvas;
   Cutmark.captureFrameDataUrl = captureFrameDataUrl;
   Cutmark.captureFrameBlobUrl = captureFrameBlobUrl;
   Cutmark.captureFrameJpegBytes = captureFrameJpegBytes;
+  Cutmark.copyFrameToClipboard = copyFrameToClipboard;
 })(window);

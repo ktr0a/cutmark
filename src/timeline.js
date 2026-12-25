@@ -6,6 +6,7 @@
   const { clamp, formatTimecode, formatDuration, noteDisplayColor } = Cutmark.utils;
 
   const RULER_H = 20;
+  const TRACK_PAD_X = 8;
   const RANGE_LANE_H = 5;
   const RANGE_MAX_LANES = 3;
   const MARKERS_H = 24;
@@ -161,6 +162,18 @@
       this._waveCacheKey = '';
     }
 
+    _releaseWaveCache() {
+      this._waveCacheKey = '';
+      if (this._waveNeutralCanvas) {
+        this._waveNeutralCanvas.width = 0;
+        this._waveNeutralCanvas.height = 0;
+      }
+      if (this._wavePlayedCanvas) {
+        this._wavePlayedCanvas.width = 0;
+        this._wavePlayedCanvas.height = 0;
+      }
+    }
+
     setUiMode(mode) {
       this.uiMode = mode === 'advanced' ? 'advanced' : 'easy';
       this._overviewDirty = true;
@@ -171,13 +184,13 @@
     setVideo({ blobUrl, fps, duration, totalFrames, savedZoom = 1 }) {
       this.loaded = true;
       this.fps = fps || 30;
-      this.duration = duration || 0;
+      this.duration = Number.isFinite(duration) && duration > 0 ? duration : 0;
       this.totalFrames = Math.max(1, totalFrames || Math.round(this.duration * this.fps) || 1);
       this.currentFrame = 0;
       this.range = { inFrame: null, outFrame: null };
       this.waveformPeaks = null;
       this._wavePeaksVersion += 1;
-      this._invalidateWaveCache();
+      this._releaseWaveCache();
       this._closeClusterPopover();
       this.viewStart = 0;
       this.zoom = clamp(Number(savedZoom) || 1, 1, this.maxZoom);
@@ -199,10 +212,13 @@
       this.requestRender();
     }
 
-    updateTiming({ fps, totalFrames }) {
+    updateTiming({ fps, totalFrames, duration }) {
       if (!this.loaded) return;
       const frac = this.totalFrames > 0 ? this.viewStart / this.totalFrames : 0;
       this.fps = fps || this.fps;
+      if (Number.isFinite(duration) && duration > 0) {
+        this.duration = duration;
+      }
       this.totalFrames = Math.max(1, totalFrames || this.totalFrames);
       this.viewStart = clamp(frac * this.totalFrames, 0, Math.max(0, this.totalFrames - this.viewSpan));
       this._invalidateWaveCache();
@@ -227,6 +243,8 @@
         }
         if (btnEl) btnEl.classList.remove('hidden');
       } else if (state === 'unavailable') {
+        this.waveformPeaks = null;
+        this._releaseWaveCache();
         if (statusEl) {
           statusEl.textContent = detail || 'No audio track';
           statusEl.classList.remove('hidden');
@@ -239,14 +257,19 @@
         }
         if (btnEl) btnEl.classList.add('hidden');
       }
+      this.requestRender();
     }
 
     setWaveform(peaks, perSecond) {
       this.waveformPeaks = peaks || null;
       this.waveformPerSecond = perSecond || 80;
       this._wavePeaksVersion += 1;
-      this._invalidateWaveCache();
-      if (peaks) this.setWaveformState('ready');
+      if (!this.waveformPeaks) {
+        this._releaseWaveCache();
+      } else {
+        this._invalidateWaveCache();
+        this.setWaveformState('ready');
+      }
       this.requestRender();
     }
 
@@ -384,14 +407,14 @@
       const w = rect.width;
       const h = rect.height;
       const total = Math.max(1, this.totalFrames);
-      const tickH = Math.max(2, h - 2);
+      const tickH = Math.max(2, h - 4);
 
       for (const n of this.allNotes) {
         if (!this.filteredIds.has(n.id)) continue;
         const frac = clamp(n.frame, 0, total) / total;
         const x = Math.round(frac * Math.max(0, w - 2));
         ctx.fillStyle = noteDisplayColor(n, this.uiMode);
-        ctx.fillRect(x, 1, 2, tickH);
+        ctx.fillRect(x, 2, 2, tickH);
       }
 
       ctx.restore();
@@ -421,11 +444,15 @@
     }
 
     frameToX(frame) {
-      return ((frame - this.viewStart) / this.viewSpan) * this._width;
+      const rightX = Math.max(TRACK_PAD_X + 1, this._width - TRACK_PAD_X);
+      const usableW = rightX - TRACK_PAD_X;
+      return TRACK_PAD_X + ((frame - this.viewStart) / this.viewSpan) * usableW;
     }
 
     xToFrame(x) {
-      const frac = clamp(x / Math.max(1, this._width), 0, 1);
+      const rightX = Math.max(TRACK_PAD_X + 1, this._width - TRACK_PAD_X);
+      const usableW = rightX - TRACK_PAD_X;
+      const frac = clamp((x - TRACK_PAD_X) / usableW, 0, 1);
       return clamp(Math.round(this.viewStart + frac * this.viewSpan), 0, this.maxFrame);
     }
 
@@ -556,10 +583,13 @@
       const perSec = this.waveformPerSecond;
       const stepPx = 2;
       const barW = Math.max(1, stepPx - 0.5);
+      const xStart = TRACK_PAD_X;
+      const xEnd = Math.max(TRACK_PAD_X + 1, w - TRACK_PAD_X);
+      const usableW = xEnd - xStart;
 
-      for (let x = 0; x < w; x += stepPx) {
-        const f0 = this.viewStart + (x / w) * this.viewSpan;
-        const f1 = this.viewStart + ((x + stepPx) / w) * this.viewSpan;
+      for (let x = xStart; x < xEnd; x += stepPx) {
+        const f0 = this.viewStart + ((x - xStart) / usableW) * this.viewSpan;
+        const f1 = this.viewStart + ((Math.min(xEnd, x + stepPx) - xStart) / usableW) * this.viewSpan;
         const raw0 = Math.floor((f0 / this.fps) * perSec);
         const raw1 = Math.ceil((f1 / this.fps) * perSec);
 
@@ -572,11 +602,13 @@
           }
         }
 
+        const bw = Math.min(barW, xEnd - x);
+        if (bw <= 0) continue;
         const barH = Math.max(1, peak * halfAmp);
         const by = midY - barH;
         const bh = barH * 2;
-        nctx.fillRect(x, by, barW, bh);
-        pctx.fillRect(x, by, barW, bh);
+        nctx.fillRect(x, by, bw, bh);
+        pctx.fillRect(x, by, bw, bh);
       }
 
       nctx.restore();
@@ -584,6 +616,18 @@
 
       this._waveCacheKey = key;
       return true;
+    }
+
+    _getRulerControlsClearance(w) {
+      let ctrlW = 0;
+      if (this.zoomReadoutEl && typeof this.zoomReadoutEl.closest === 'function') {
+        const controls = this.zoomReadoutEl.closest('.tl-floating-controls');
+        if (controls) {
+          ctrlW = controls.offsetWidth || 0;
+        }
+      }
+      if (ctrlW <= 0) return 0;
+      return clamp(ctrlW + 10, 0, w * 0.65);
     }
 
     _renderNow() {
@@ -624,6 +668,29 @@
       this._drawRuler(ctx, w, RULER_H);
       this._drawWaveform(ctx, w, waveTop, waveH);
       this._drawRange(ctx, w, RULER_H, h - RULER_H);
+
+      // Marker lane background sits beneath the vertical playhead line so markers draw cleanly on top of the line
+      ctx.fillStyle = COLOR_MARKER_BG;
+      ctx.fillRect(0, rangeTrackTop, w, h - rangeTrackTop);
+      ctx.strokeStyle = COLOR_HAIRLINE;
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.moveTo(0, rangeTrackTop + 0.5);
+      ctx.lineTo(w, rangeTrackTop + 0.5);
+      ctx.stroke();
+
+      const playheadX = this.loaded ? this.frameToX(this.currentFrame) : null;
+      const playheadVisible = playheadX !== null && playheadX >= -2 && playheadX <= w + 2;
+
+      if (playheadVisible) {
+        ctx.strokeStyle = '#f2f0eb';
+        ctx.lineWidth = 1.5;
+        ctx.beginPath();
+        ctx.moveTo(playheadX, RULER_H);
+        ctx.lineTo(playheadX, h);
+        ctx.stroke();
+      }
+
       this._drawMarkers(
         ctx,
         w,
@@ -645,26 +712,16 @@
         ctx.stroke();
       }
 
-      if (this.loaded) {
-        const px = this.frameToX(this.currentFrame);
-        if (px >= -2 && px <= w + 2) {
-          ctx.strokeStyle = '#f2f0eb';
-          ctx.lineWidth = 1.5;
-          ctx.beginPath();
-          ctx.moveTo(px, 0);
-          ctx.lineTo(px, h);
-          ctx.stroke();
-
-          ctx.fillStyle = '#2eb8a6';
-          ctx.beginPath();
-          ctx.moveTo(px - 5, 0);
-          ctx.lineTo(px + 5, 0);
-          ctx.lineTo(px + 5, 6);
-          ctx.lineTo(px, 11);
-          ctx.lineTo(px - 5, 6);
-          ctx.closePath();
-          ctx.fill();
-        }
+      if (playheadVisible) {
+        ctx.fillStyle = '#2eb8a6';
+        ctx.beginPath();
+        ctx.moveTo(playheadX - 5, 0);
+        ctx.lineTo(playheadX + 5, 0);
+        ctx.lineTo(playheadX + 5, 6);
+        ctx.lineTo(playheadX, 11);
+        ctx.lineTo(playheadX - 5, 6);
+        ctx.closePath();
+        ctx.fill();
       }
 
       ctx.restore();
@@ -675,8 +732,9 @@
       ctx.fillRect(0, 0, w, h);
 
       if (this.loaded) {
+        const usableW = Math.max(1, w - TRACK_PAD_X * 2);
         const viewSec = this.viewSpan / this.fps;
-        const pxPerSec = w / Math.max(0.001, viewSec);
+        const pxPerSec = usableW / Math.max(0.001, viewSec);
         const stepsSec = [0.05, 0.1, 0.25, 0.5, 1, 2, 5, 10, 15, 30, 60, 120, 300, 600];
         let stepSec = stepsSec[stepsSec.length - 1];
         for (const s of stepsSec) {
@@ -689,6 +747,7 @@
         const startSec = this.viewStart / this.fps;
         const endSec = (this.viewStart + this.viewSpan) / this.fps;
         const firstTick = Math.ceil(startSec / stepSec) * stepSec;
+        const rightSafeX = this._getRulerControlsClearance(w);
 
         ctx.font = '10px "Cascadia Mono", "SF Mono", Consolas, monospace';
         ctx.textBaseline = 'top';
@@ -705,15 +764,17 @@
           ctx.lineTo(Math.round(x) + 0.5, h);
           ctx.stroke();
 
-          ctx.fillStyle = COLOR_RULER_LABEL;
-          const label =
-            stepSec < 1
-              ? formatTimecode(f, this.fps)
-              : formatDuration(Math.floor(t));
-          ctx.fillText(label, x + 4, 4);
+          if (x + 36 <= w - rightSafeX) {
+            ctx.fillStyle = COLOR_RULER_LABEL;
+            const label =
+              stepSec < 1
+                ? formatTimecode(f, this.fps)
+                : formatDuration(Math.floor(t));
+            ctx.fillText(label, x + 4, 4);
+          }
         }
 
-        const pxPerFrame = w / this.viewSpan;
+        const pxPerFrame = usableW / this.viewSpan;
         if (pxPerFrame >= 4) {
           const fStart = Math.floor(this.viewStart);
           const fEnd = Math.ceil(this.viewStart + this.viewSpan);
@@ -777,10 +838,14 @@
       const perSec = this.waveformPerSecond;
       const halfAmp = Math.max(1, h / 2 - 4);
       const stepPx = 2;
+      const barW = Math.max(1, stepPx - 0.5);
+      const xStart = TRACK_PAD_X;
+      const xEnd = Math.max(TRACK_PAD_X + 1, w - TRACK_PAD_X);
+      const usableW = xEnd - xStart;
 
-      for (let x = 0; x < w; x += stepPx) {
-        const f0 = this.viewStart + (x / w) * this.viewSpan;
-        const f1 = this.viewStart + ((x + stepPx) / w) * this.viewSpan;
+      for (let x = xStart; x < xEnd; x += stepPx) {
+        const f0 = this.viewStart + ((x - xStart) / usableW) * this.viewSpan;
+        const f1 = this.viewStart + ((Math.min(xEnd, x + stepPx) - xStart) / usableW) * this.viewSpan;
         const raw0 = Math.floor((f0 / this.fps) * perSec);
         const raw1 = Math.ceil((f1 / this.fps) * perSec);
 
@@ -793,9 +858,11 @@
           }
         }
 
+        const bw = Math.min(barW, xEnd - x);
+        if (bw <= 0) continue;
         const barH = Math.max(1, peak * halfAmp);
         ctx.fillStyle = x <= playheadX ? COLOR_WAVE_PLAYED : COLOR_WAVE_NEUTRAL;
-        ctx.fillRect(x, midY - barH, Math.max(1, stepPx - 0.5), barH * 2);
+        ctx.fillRect(x, midY - barH, bw, barH * 2);
       }
     }
 
@@ -835,16 +902,6 @@
     }
 
     _drawMarkers(ctx, w, waveTop, rangeTop, rangeTrackH, pointTop, pointH, packedRanges, pointNotes) {
-      // Marker lane background
-      ctx.fillStyle = COLOR_MARKER_BG;
-      ctx.fillRect(0, rangeTop, w, rangeTrackH + pointH);
-      ctx.strokeStyle = COLOR_HAIRLINE;
-      ctx.lineWidth = 1;
-      ctx.beginPath();
-      ctx.moveTo(0, rangeTop + 0.5);
-      ctx.lineTo(w, rangeTop + 0.5);
-      ctx.stroke();
-
       this._rangeHits = [];
       this._pointHits = [];
 
@@ -859,8 +916,9 @@
         const n = item.note;
         const isVisible = item.visible;
         const isActive = item.active;
+        const isDone = this.uiMode === 'advanced' && (n.status === 'resolved' || n.status === 'skipped');
         const color = noteDisplayColor(n, this.uiMode);
-        const alpha = isActive ? 1 : isVisible ? 0.9 : 0.2;
+        const alpha = isActive ? 1 : isVisible ? (isDone ? 0.38 : 0.9) : 0.2;
         const rx = item.rx;
         const rw = item.rw;
         const barY = rangeTop + 2 + item.lane * RANGE_LANE_H;
@@ -923,16 +981,24 @@
       for (const cl of clusters) {
         const notes = cl.items.map((i) => i.note);
         const activeNote = notes.find((n) => n.id === this.activeNoteId) || null;
-        const rep = activeNote || notes[0];
+        const rep =
+          activeNote ||
+          (this.uiMode === 'advanced'
+            ? notes.find((n) => n.status !== 'resolved' && n.status !== 'skipped') || notes[0]
+            : notes[0]);
         const color = noteDisplayColor(rep, this.uiMode);
         const isActive = Boolean(activeNote);
+        const isSingleDone =
+          notes.length === 1 &&
+          this.uiMode === 'advanced' &&
+          (rep.status === 'resolved' || rep.status === 'skipped');
         const alpha = isActive ? 1 : cl.visible ? 0.94 : 0.2;
         const x = cl.cx;
 
         ctx.save();
         // Vertical cue line into waveform
         ctx.strokeStyle = color;
-        ctx.globalAlpha = isActive ? 0.55 : cl.visible ? 0.2 : 0.05;
+        ctx.globalAlpha = isActive ? 0.55 : cl.visible ? (isSingleDone ? 0.1 : 0.2) : 0.05;
         ctx.lineWidth = isActive ? 1.5 : 1;
         ctx.beginPath();
         ctx.moveTo(x, waveTop);
@@ -942,23 +1008,54 @@
         ctx.globalAlpha = alpha;
         if (notes.length === 1) {
           const r = isActive ? 5.2 : 4.2;
-          ctx.fillStyle = color;
-          ctx.beginPath();
-          ctx.arc(x, midY, r, 0, Math.PI * 2);
-          ctx.fill();
-
-          if (Array.isArray(rep.strokes) && rep.strokes.length > 0) {
-            ctx.fillStyle = COLOR_CANVAS_BG;
+          if (isSingleDone) {
+            // Opaque marker-lane backing masks vertical playhead line cleanly behind hollow ring
+            ctx.globalAlpha = 1;
+            ctx.fillStyle = COLOR_MARKER_BG;
             ctx.beginPath();
-            ctx.arc(x, midY, 1.8, 0, Math.PI * 2);
+            ctx.arc(x, midY, r, 0, Math.PI * 2);
             ctx.fill();
-          }
-          if (isActive) {
-            ctx.strokeStyle = '#f2f0eb';
-            ctx.lineWidth = 1.5;
+
+            ctx.globalAlpha = isActive ? 0.9 : cl.visible ? 0.48 : 0.2;
+            ctx.strokeStyle = color;
+            ctx.lineWidth = 1.6;
             ctx.beginPath();
-            ctx.arc(x, midY, r + 0.5, 0, Math.PI * 2);
+            ctx.arc(x, midY, r - 0.5, 0, Math.PI * 2);
             ctx.stroke();
+
+            if (Array.isArray(rep.strokes) && rep.strokes.length > 0) {
+              ctx.fillStyle = color;
+              ctx.beginPath();
+              ctx.arc(x, midY, 1.3, 0, Math.PI * 2);
+              ctx.fill();
+            }
+            if (isActive) {
+              ctx.globalAlpha = 1;
+              ctx.strokeStyle = '#f2f0eb';
+              ctx.lineWidth = 1.5;
+              ctx.beginPath();
+              ctx.arc(x, midY, r + 1.1, 0, Math.PI * 2);
+              ctx.stroke();
+            }
+          } else {
+            ctx.fillStyle = color;
+            ctx.beginPath();
+            ctx.arc(x, midY, r, 0, Math.PI * 2);
+            ctx.fill();
+
+            if (Array.isArray(rep.strokes) && rep.strokes.length > 0) {
+              ctx.fillStyle = COLOR_CANVAS_BG;
+              ctx.beginPath();
+              ctx.arc(x, midY, 1.8, 0, Math.PI * 2);
+              ctx.fill();
+            }
+            if (isActive) {
+              ctx.strokeStyle = '#f2f0eb';
+              ctx.lineWidth = 1.5;
+              ctx.beginPath();
+              ctx.arc(x, midY, r + 0.5, 0, Math.PI * 2);
+              ctx.stroke();
+            }
           }
           this._pointHits.push({
             notes,
@@ -1060,6 +1157,7 @@
 
       const list = document.createElement('div');
       list.className = 'tl-cluster-list';
+      const itemBtns = [];
 
       for (const n of sorted) {
         const itemBtn = document.createElement('button');
@@ -1081,13 +1179,47 @@
         itemBtn.appendChild(dot);
         itemBtn.appendChild(tc);
         itemBtn.appendChild(txt);
+        if (Array.isArray(n.strokes) && n.strokes.length > 0) {
+          const mark = document.createElement('span');
+          mark.className = 'tl-cluster-mark';
+          mark.title = 'Has drawing';
+          mark.setAttribute('aria-label', 'Has drawing');
+          mark.innerHTML =
+            '<svg viewBox="0 0 14 14" width="11" height="11" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
+            '<path d="M9.8 2.2l2 2-6.8 6.8-2.6.6.6-2.6 6.8-6.8z"/>' +
+            '</svg>';
+          itemBtn.appendChild(mark);
+        }
         itemBtn.addEventListener('click', (ev) => {
           ev.stopPropagation();
           this._closeClusterPopover();
           this.onSelectNote(n);
         });
         list.appendChild(itemBtn);
+        itemBtns.push(itemBtn);
       }
+
+      list.addEventListener('keydown', (ev) => {
+        if (ev.key !== 'ArrowDown' && ev.key !== 'ArrowUp' && ev.key !== 'Home' && ev.key !== 'End') return;
+        if (!itemBtns.length) return;
+        const activeEl = typeof document !== 'undefined' ? document.activeElement : null;
+        const idx = itemBtns.indexOf(activeEl);
+        let nextIdx = 0;
+        if (ev.key === 'ArrowDown') {
+          nextIdx = idx < 0 ? 0 : (idx + 1) % itemBtns.length;
+        } else if (ev.key === 'ArrowUp') {
+          nextIdx = idx < 0 ? itemBtns.length - 1 : (idx - 1 + itemBtns.length) % itemBtns.length;
+        } else if (ev.key === 'Home') {
+          nextIdx = 0;
+        } else if (ev.key === 'End') {
+          nextIdx = itemBtns.length - 1;
+        }
+        ev.preventDefault();
+        ev.stopPropagation();
+        if (typeof itemBtns[nextIdx].focus === 'function') {
+          itemBtns[nextIdx].focus();
+        }
+      });
 
       pop.appendChild(list);
 
@@ -1101,15 +1233,25 @@
         ? this.hoverAnchorEl.getBoundingClientRect().top
         : vpRect.top + (Number.isFinite(hit.y0) ? hit.y0 : 0);
       const popW = pop.offsetWidth || 240;
+      const popH = pop.offsetHeight || 180;
       const winW = typeof window !== 'undefined' ? window.innerWidth : 1024;
       const winH = typeof window !== 'undefined' ? window.innerHeight : 768;
 
       const left = clamp(anchorClientX - popW / 2, 8, Math.max(8, winW - popW - 8));
-      const bottom = clamp(winH - anchorTop + 8, 8, Math.max(8, winH - 48));
+      const bottom = Math.max(8, Math.min(winH - anchorTop + 8, winH - popH - 8));
 
       pop.style.left = `${Math.round(left)}px`;
       pop.style.top = 'auto';
       pop.style.bottom = `${Math.round(bottom)}px`;
+
+      const firstItem = itemBtns[0];
+      if (firstItem && typeof firstItem.focus === 'function') {
+        try {
+          firstItem.focus({ preventScroll: true });
+        } catch {
+          firstItem.focus();
+        }
+      }
     }
 
     _closeClusterPopover() {
@@ -1258,7 +1400,31 @@
         );
       }
 
+      if (typeof window !== 'undefined') {
+        window.addEventListener(
+          'scroll',
+          (e) => {
+            if (!this._clusterOpen) return;
+            const t = e && e.target;
+            if (this.clusterPopoverEl && t && this.clusterPopoverEl.contains(t)) return;
+            // Only close when the page or an ancestor of #tl-viewport scrolls (not unrelated #notes-list scrolls!)
+            const affectsTimeline =
+              t === window ||
+              t === document ||
+              t === document.documentElement ||
+              t === document.body ||
+              (t && typeof t.contains === 'function' && this.viewportEl && t.contains(this.viewportEl));
+            if (affectsTimeline) this._closeClusterPopover();
+          },
+          { passive: true, capture: true },
+        );
+        window.addEventListener('resize', () => {
+          if (this._clusterOpen) this._closeClusterPopover();
+        });
+      }
+
       vp.addEventListener('pointerdown', (e) => {
+        if (e.target !== this.canvasEl) return;
         if (e.button !== 0 || !this.loaded) return;
         const rect = vp.getBoundingClientRect();
         const relX = clamp(e.clientX - rect.left, 0, rect.width);
@@ -1295,6 +1461,7 @@
         if (hit && hit.notes && hit.notes.length) {
           const hitNotes = hit.notes;
           if (hitNotes.length > 1 && this.clusterPopoverEl) {
+            e.preventDefault();
             this._openClusterPopover(hit, e.clientX);
             return;
           }
@@ -1318,6 +1485,10 @@
       });
 
       vp.addEventListener('pointermove', (e) => {
+        if (e.target !== this.canvasEl && !this._dragMode) {
+          this._hideHover();
+          return;
+        }
         if (!this.loaded) return;
         const rect = vp.getBoundingClientRect();
         const relX = clamp(e.clientX - rect.left, 0, rect.width);
@@ -1401,11 +1572,13 @@
       vp.addEventListener(
         'wheel',
         (e) => {
+          if (e.target !== this.canvasEl) return;
           if (!this.loaded) return;
           e.preventDefault();
           this._closeClusterPopover();
           const rect = vp.getBoundingClientRect();
-          const anchorFrac = clamp((e.clientX - rect.left) / Math.max(1, rect.width), 0, 1);
+          const usableW = Math.max(1, rect.width - TRACK_PAD_X * 2);
+          const anchorFrac = clamp((e.clientX - rect.left - TRACK_PAD_X) / usableW, 0, 1);
 
           if (e.shiftKey || Math.abs(e.deltaX) > Math.abs(e.deltaY)) {
             const delta = Math.abs(e.deltaX) > Math.abs(e.deltaY) ? e.deltaX : e.deltaY;
@@ -1525,24 +1698,57 @@
 
   /**
    * Decode audio track from a local video File using Web Audio API.
-   * Caps maximum buffer decoding to 450 MB and 30 minutes to avoid browser OOM crashes.
+   * Caps maximum buffer decoding to 300 MB and 30 minutes to avoid browser OOM crashes.
    */
-  const MAX_DECODE_BYTES = 450 * 1024 * 1024;
+  const MAX_DECODE_BYTES = 300 * 1024 * 1024;
   const MAX_DECODE_DURATION_SEC = 1800;
 
+  let activeAudioCtx = null;
+  let activeDecodeSeq = 0;
+
+  function abortWaveformDecode() {
+    activeDecodeSeq += 1;
+    const ctx = activeAudioCtx;
+    activeAudioCtx = null;
+    if (ctx && typeof ctx.close === 'function') {
+      try {
+        const res = ctx.close();
+        if (res && typeof res.catch === 'function') res.catch(() => {});
+      } catch {
+        // ignore close errors
+      }
+    }
+  }
+
   async function extractWaveformFromFile(file, durationSec) {
+    abortWaveformDecode();
+    const mySeq = activeDecodeSeq;
+
     if (file && file.size > MAX_DECODE_BYTES) {
-      throw new Error('File exceeds 450 MB limit for in-browser waveform decoding');
+      throw new Error('File exceeds 300 MB limit for in-browser waveform decoding');
     }
     if (Number.isFinite(durationSec) && durationSec > MAX_DECODE_DURATION_SEC) {
       throw new Error('Video exceeds 30 min limit for in-browser waveform decoding');
     }
     const AudioCtx = global.AudioContext || global.webkitAudioContext;
     if (!AudioCtx) throw new Error('Web Audio unavailable');
-    const buf = await file.arrayBuffer();
+
+    let buf = await file.arrayBuffer();
+    if (mySeq !== activeDecodeSeq) {
+      buf = null;
+      throw new Error('Waveform decode aborted');
+    }
+
     const ctx = new AudioCtx();
+    activeAudioCtx = ctx;
     try {
-      const audioBuf = await ctx.decodeAudioData(buf);
+      let audioBuf = await ctx.decodeAudioData(buf);
+      buf = null;
+      if (mySeq !== activeDecodeSeq) {
+        audioBuf = null;
+        throw new Error('Waveform decode aborted');
+      }
+
       const dur =
         audioBuf.duration > 0
           ? audioBuf.duration
@@ -1570,6 +1776,8 @@
           peaks[b] = max;
         }
       }
+      // Drop AudioBuffer reference immediately so decoded PCM channels can be garbage-collected
+      audioBuf = null;
 
       let globalMax = 0;
       for (let i = 0; i < peaks.length; i++) {
@@ -1582,11 +1790,23 @@
       }
       return { peaks, perSecond: totalBins / dur, duration: dur };
     } finally {
-      ctx.close().catch(() => {});
+      buf = null;
+      if (activeAudioCtx === ctx) {
+        activeAudioCtx = null;
+      }
+      if (typeof ctx.close === 'function') {
+        try {
+          const res = ctx.close();
+          if (res && typeof res.catch === 'function') res.catch(() => {});
+        } catch {
+          // ignore
+        }
+      }
     }
   }
 
   Cutmark.roundedRectPath = roundedRectPath;
   Cutmark.Timeline = Timeline;
   Cutmark.extractWaveformFromFile = extractWaveformFromFile;
+  Cutmark.abortWaveformDecode = abortWaveformDecode;
 })(window);
