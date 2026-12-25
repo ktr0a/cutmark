@@ -8,26 +8,31 @@
     {
       id: 'pen',
       label: 'Freehand pen',
+      shortcut: 'P',
       svg: '<svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M13.8 3.2l3 3L7.2 15.8l-3.8.8.8-3.8 9.6-9.6z"/></svg>',
     },
     {
       id: 'arrow',
       label: 'Arrow',
+      shortcut: 'A',
       svg: '<svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M4 16L16 4"/><path d="M9 4h7v7"/></svg>',
     },
     {
       id: 'rect',
       label: 'Rectangle',
+      shortcut: 'R',
       svg: '<svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"><rect x="3.5" y="4.5" width="13" height="11" rx="1"/></svg>',
     },
     {
       id: 'ellipse',
       label: 'Ellipse',
+      shortcut: 'E',
       svg: '<svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7"><ellipse cx="10" cy="10" rx="6.8" ry="5.2"/></svg>',
     },
     {
       id: 'text',
       label: 'Text callout',
+      shortcut: 'T',
       svg: '<svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M4.5 5.5V4h11v1.5"/><path d="M10 4v12"/><path d="M7.5 16h5"/></svg>',
     },
   ];
@@ -48,6 +53,7 @@
   ];
 
   const VALID_TOOLS = new Set(TOOLS.map((t) => t.id));
+  const TOOL_SHORTCUTS = new Map(TOOLS.map((t) => [t.shortcut.toLowerCase(), t.id]));
   const MAX_PEN_POINTS = 220;
 
   function clamp01(v) {
@@ -56,6 +62,15 @@
 
   function round4(v) {
     return Math.round(v * 10000) / 10000;
+  }
+
+  function textFontScale(relWidth) {
+    const w = Number(relWidth);
+    if (Number.isFinite(w)) {
+      if (w <= 0.004) return 0.032;
+      if (w >= 0.009) return 0.056;
+    }
+    return 0.042;
   }
 
   function cloneStroke(s) {
@@ -222,6 +237,9 @@
       const v = Number(rel);
       if (!Number.isFinite(v) || v <= 0) return;
       this._width = v;
+      if (this._textInput) {
+        this._positionTextInput();
+      }
       this._syncToolbar();
     }
 
@@ -286,7 +304,7 @@
         btn.type = 'button';
         btn.className = 'an-btn';
         btn.dataset.tool = tool.id;
-        btn.title = tool.label;
+        btn.title = `${tool.label} (${tool.shortcut})`;
         btn.setAttribute('aria-label', tool.label);
         btn.innerHTML = tool.svg;
         btn.addEventListener('click', () => this.setTool(tool.id));
@@ -295,6 +313,8 @@
       }
       bar.appendChild(toolGroup);
       bar.appendChild(this._makeSep());
+
+      const preventBlur = (e) => e.preventDefault();
 
       const colorGroup = document.createElement('div');
       colorGroup.className = 'an-group';
@@ -310,6 +330,8 @@
         fill.className = 'an-swatch-fill';
         fill.style.background = col.css;
         btn.appendChild(fill);
+        btn.addEventListener('pointerdown', preventBlur);
+        btn.addEventListener('mousedown', preventBlur);
         btn.addEventListener('click', () => this.setColor(col.css));
         colorGroup.appendChild(btn);
         colorButtons.set(col.css.toLowerCase(), btn);
@@ -332,6 +354,8 @@
         dot.style.width = `${w.dot}px`;
         dot.style.height = `${w.dot}px`;
         btn.appendChild(dot);
+        btn.addEventListener('pointerdown', preventBlur);
+        btn.addEventListener('mousedown', preventBlur);
         btn.addEventListener('click', () => this.setWidth(w.rel));
         widthGroup.appendChild(btn);
         widthButtons.push({ rel: w.rel, btn });
@@ -349,6 +373,8 @@
       undoBtn.setAttribute('aria-label', 'Undo');
       undoBtn.innerHTML =
         '<svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M7 6L3.5 9.5 7 13"/><path d="M4 9.5h8a4.5 4.5 0 0 1 0 9h-2"/></svg>';
+      undoBtn.addEventListener('pointerdown', preventBlur);
+      undoBtn.addEventListener('mousedown', preventBlur);
       undoBtn.addEventListener('click', () => this.undo());
       actionGroup.appendChild(undoBtn);
 
@@ -359,6 +385,8 @@
       redoBtn.setAttribute('aria-label', 'Redo');
       redoBtn.innerHTML =
         '<svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M13 6l3.5 3.5L13 13"/><path d="M16 9.5H8a4.5 4.5 0 0 0 0 9h2"/></svg>';
+      redoBtn.addEventListener('pointerdown', preventBlur);
+      redoBtn.addEventListener('mousedown', preventBlur);
       redoBtn.addEventListener('click', () => this.redo());
       actionGroup.appendChild(redoBtn);
 
@@ -369,6 +397,8 @@
       clearBtn.setAttribute('aria-label', 'Clear drawing');
       clearBtn.innerHTML =
         '<svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M4.5 6h11"/><path d="M8 6V4.5h4V6"/><path d="M6.5 6l.7 10h5.6l.7-10"/></svg>';
+      clearBtn.addEventListener('pointerdown', preventBlur);
+      clearBtn.addEventListener('mousedown', preventBlur);
       clearBtn.addEventListener('click', () => this.clear());
       actionGroup.appendChild(clearBtn);
 
@@ -470,9 +500,8 @@
           const str = typeof stroke.text === 'string' ? stroke.text : '';
           if (str.length > 0) {
             const p0 = stroke.points[0];
-            const x = p0[0] * w;
-            const y = p0[1] * h;
-            const fontSize = Math.max(12, 0.042 * h);
+            const pad = 4;
+            const fontSize = Math.max(12, textFontScale(relWidth) * h);
             ctx.shadowBlur = 0;
             ctx.font = `600 ${fontSize}px "Bahnschrift", "DIN Alternate", system-ui, sans-serif`;
             ctx.textBaseline = 'top';
@@ -484,10 +513,32 @@
 
             const lines = str.split('\n');
             const lineH = fontSize * 1.2;
+            const maxAvailW = Math.max(1, w - pad * 2);
+            let maxLineW = 0;
+            if (typeof ctx.measureText === 'function') {
+              for (let i = 0; i < lines.length; i++) {
+                const metrics = ctx.measureText(lines[i]);
+                if (metrics && Number.isFinite(metrics.width) && metrics.width > maxLineW) {
+                  maxLineW = metrics.width;
+                }
+              }
+            }
+            const blockW = Math.min(maxLineW, maxAvailW);
+            const blockH = lines.length * lineH;
+            const maxX = Math.max(pad, w - pad - blockW);
+            const maxY = Math.max(pad, h - pad - blockH);
+            const x = Math.min(maxX, Math.max(pad, p0[0] * w));
+            const y = Math.min(maxY, Math.max(pad, p0[1] * h));
+
             for (let i = 0; i < lines.length; i++) {
               const ly = y + i * lineH;
-              ctx.strokeText(lines[i], x, ly);
-              ctx.fillText(lines[i], x, ly);
+              if (maxLineW > maxAvailW) {
+                ctx.strokeText(lines[i], x, ly, maxAvailW);
+                ctx.fillText(lines[i], x, ly, maxAvailW);
+              } else {
+                ctx.strokeText(lines[i], x, ly);
+                ctx.fillText(lines[i], x, ly);
+              }
             }
           }
         }
@@ -688,8 +739,12 @@
       input.type = 'text';
       input.className = 'an-text-input';
       input.placeholder = 'Label text, press Enter';
-      input.dataset.nx = String(round4(normPt[0]));
-      input.dataset.ny = String(round4(normPt[1]));
+      const rawNx = String(round4(clamp01(normPt[0])));
+      const rawNy = String(round4(clamp01(normPt[1])));
+      input.dataset.rawNx = rawNx;
+      input.dataset.rawNy = rawNy;
+      input.dataset.nx = rawNx;
+      input.dataset.ny = rawNy;
       input.style.color = this._color;
 
       let finished = false;
@@ -746,12 +801,24 @@
     _positionTextInput() {
       const input = this._textInput;
       if (!input || this._cssW <= 0 || this._cssH <= 0) return;
-      const nx = Number(input.dataset.nx);
-      const ny = Number(input.dataset.ny);
-      const fontSize = Math.max(12, Math.round(0.042 * this._cssH));
+      const rawNx = Number(input.dataset.rawNx ?? input.dataset.nx);
+      const rawNy = Number(input.dataset.rawNy ?? input.dataset.ny);
+      const pad = 4;
+      const fontSize = Math.round(Math.max(12, textFontScale(this._width) * this._cssH));
+      const minBoxW = Math.min(110, Math.max(0, this._cssW - pad * 2));
+      const maxLeft = Math.max(pad, this._cssW - minBoxW - pad);
+      const left = Math.min(maxLeft, Math.max(pad, Math.round(rawNx * this._cssW)));
+      const boxH = Math.ceil(fontSize * 1.2) + 6;
+      const maxTop = Math.max(pad, this._cssH - boxH - pad);
+      const top = Math.min(maxTop, Math.max(pad, Math.round(rawNy * this._cssH)));
+
       input.style.fontSize = `${fontSize}px`;
-      input.style.left = `${Math.min(this._cssW - 110, Math.max(4, Math.round(nx * this._cssW)))}px`;
-      input.style.top = `${Math.min(this._cssH - fontSize - 10, Math.max(4, Math.round(ny * this._cssH)))}px`;
+      input.style.left = `${left}px`;
+      input.style.top = `${top}px`;
+      input.style.maxWidth = `${Math.max(minBoxW, this._cssW - left - pad)}px`;
+
+      input.dataset.nx = String(round4(clamp01(left / this._cssW)));
+      input.dataset.ny = String(round4(clamp01(top / this._cssH)));
     }
 
     _finishTextInput(commit) {
@@ -762,6 +829,7 @@
 
     _handleKeyDown(e) {
       if (!this._enabled) return;
+      if (document.querySelector('.modal-backdrop:not(.hidden)')) return;
       if (Cutmark.utils.isEditableElement(document.activeElement)) return;
       if ((e.ctrlKey || e.metaKey) && !e.altKey) {
         const k = e.key.toLowerCase();
@@ -771,6 +839,14 @@
         } else if (k === 'y' || (k === 'z' && e.shiftKey)) {
           e.preventDefault();
           this.redo();
+        }
+        return;
+      }
+      if (!e.ctrlKey && !e.metaKey && !e.altKey && typeof e.key === 'string' && e.key.length === 1) {
+        const toolId = TOOL_SHORTCUTS.get(e.key.toLowerCase());
+        if (toolId) {
+          e.preventDefault();
+          this.setTool(toolId);
         }
       }
     }

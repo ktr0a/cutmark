@@ -1,4 +1,4 @@
-/* Cutmark — frame-exact HTML5 video player, auto-FPS detector, and frame capture helpers */
+/* Cutmark — frame-exact HTML5 video player, auto-FPS detector, pre-roll replay, and snapshot capture */
 (function (global) {
   'use strict';
 
@@ -17,10 +17,6 @@
     return Math.round(measured);
   }
 
-  /**
-   * Capture current frame of a <video> element onto an offscreen canvas,
-   * optionally compositing vector strokes on top.
-   */
   function renderFrameToCanvas(videoEl, strokes, opts) {
     const options = opts || {};
     const vw = videoEl.videoWidth || 0;
@@ -84,6 +80,12 @@
     });
   }
 
+  function blurIfMouseClick(e, btn) {
+    if (e && e.detail > 0 && btn && typeof btn.blur === 'function') {
+      btn.blur();
+    }
+  }
+
   class Player {
     constructor(opts) {
       this.videoEl = opts.videoEl;
@@ -99,6 +101,8 @@
       this.onSettingsChange = opts.onSettingsChange || (() => {});
       this.onFpsDetected = opts.onFpsDetected || (() => {});
       this.onMetadataReady = opts.onMetadataReady || (() => {});
+      this.onSnapshotRequest = opts.onSnapshotRequest || (() => {});
+      this.onBeforeStep = opts.onBeforeStep || (() => {});
 
       this.loaded = false;
       this.fps = 30;
@@ -107,6 +111,7 @@
       this.duration = 0;
       this.currentFrame = 0;
 
+      this._abortPendingLoad = null;
       this._pendingFrame = null;
       this._normalSpeed = 1;
       this._shuttleRate = 0;
@@ -119,10 +124,14 @@
       this._rafFallback = null;
       this._hasRvfc = 'requestVideoFrameCallback' in HTMLVideoElement.prototype;
 
-      // Auto-FPS detection samples
+      // Auto-FPS detection
       this._fpsSamples = [];
       this._lastSampleMediaTime = null;
       this._fpsDetected = false;
+
+      // One-shot range replay stop frame (used when replaying a note)
+      this._stopAtFrame = null;
+      this._playingNoteContext = false;
 
       this.inFrame = null;
       this.outFrame = null;
@@ -156,16 +165,20 @@
 
     mediaTimeToFrame(mediaTime) {
       if (!Number.isFinite(mediaTime) || mediaTime < 0) return 0;
-      return clamp(Math.round(mediaTime * this.fps), 0, this.maxFrame);
+      return clamp(Math.floor(mediaTime * this.fps + 0.05), 0, this.maxFrame);
     }
 
     currentTimeToFrame(t) {
       if (!Number.isFinite(t) || t < 0) return 0;
-      return clamp(Math.floor(t * this.fps + 1e-4), 0, this.maxFrame);
+      return clamp(Math.floor(t * this.fps + 0.05), 0, this.maxFrame);
     }
 
     loadBlobUrl(url, opts) {
       const options = opts || {};
+      if (this._abortPendingLoad) {
+        this._abortPendingLoad();
+        this._abortPendingLoad = null;
+      }
       this.stopShuttle();
       this.pause();
       this.loaded = false;
@@ -174,6 +187,8 @@
       this._fpsSamples = [];
       this._lastSampleMediaTime = null;
       this._fpsDetected = this.fpsManual;
+      this._stopAtFrame = null;
+      this._playingNoteContext = false;
 
       this.inFrame = null;
       this.outFrame = null;
@@ -195,7 +210,25 @@
       const startFrame = Math.max(0, Math.round(options.frame || 0));
 
       return new Promise((resolve, reject) => {
+        let settled = false;
+        const cleanup = () => {
+          this.videoEl.removeEventListener('loadedmetadata', onLoaded);
+          this.videoEl.removeEventListener('error', onError);
+          if (this._abortPendingLoad === abort) this._abortPendingLoad = null;
+        };
+
+        const abort = () => {
+          if (settled) return;
+          settled = true;
+          cleanup();
+          const err = new Error('Video load superseded');
+          err.aborted = true;
+          reject(err);
+        };
+
         const onLoaded = () => {
+          if (settled) return;
+          settled = true;
           cleanup();
           this.loaded = true;
           this.duration = Number.isFinite(this.videoEl.duration) ? this.videoEl.duration : 0;
@@ -216,15 +249,13 @@
         };
 
         const onError = () => {
+          if (settled) return;
+          settled = true;
           cleanup();
           reject(new Error('This browser could not decode the selected video file. Try MP4 (H.264) or WebM.'));
         };
 
-        const cleanup = () => {
-          this.videoEl.removeEventListener('loadedmetadata', onLoaded);
-          this.videoEl.removeEventListener('error', onError);
-        };
-
+        this._abortPendingLoad = abort;
         this.videoEl.addEventListener('loadedmetadata', onLoaded);
         this.videoEl.addEventListener('error', onError);
         this.videoEl.src = url;
@@ -234,9 +265,9 @@
 
     setFps(newFps, { manual = true } = {}) {
       const f = Number(newFps);
-      if (!Number.isFinite(f) || f <= 0) return;
-      const curTime = this.loaded ? this.videoEl.currentTime : 0;
+      if (!Number.isFinite(f) || f <= 0) return null;
       const prevFps = this.fps;
+      const curTime = this.loaded ? this.videoEl.currentTime : 0;
       this.fps = f;
       if (manual) {
         this.fpsManual = true;
@@ -254,6 +285,7 @@
         this._syncRangeUi();
         this._setCurrentFrame(this.currentTimeToFrame(curTime));
       }
+      return { prevFps, newFps: this.fps, maxFrame: this.maxFrame };
     }
 
     _maybeSampleFps(metadata) {
@@ -273,8 +305,8 @@
             const snapped = snapFps(1 / median);
             this._fpsDetected = true;
             if (snapped && Math.abs(snapped - this.fps) > 0.2) {
-              this.setFps(snapped, { manual: false });
-              this.onFpsDetected(snapped);
+              const info = this.setFps(snapped, { manual: false });
+              if (info) this.onFpsDetected(info);
             }
           }
         }
@@ -294,6 +326,8 @@
 
       v.addEventListener('pause', () => {
         this._lastSampleMediaTime = null;
+        this._stopAtFrame = null;
+        this._playingNoteContext = false;
         if (this._shuttleRate >= 0) {
           this._shuttleRate = 0;
           this.videoEl.playbackRate = this._normalSpeed;
@@ -309,7 +343,10 @@
       });
 
       v.addEventListener('ended', () => {
-        if (this.loopRange && this._hasValidRange()) {
+        const wasNoteCtx = this._playingNoteContext;
+        this._stopAtFrame = null;
+        this._playingNoteContext = false;
+        if (!wasNoteCtx && this.loopRange && this._hasValidRange()) {
           this.seekToFrame(this.inFrame, { pause: false });
           v.play().catch(() => {});
           return;
@@ -335,7 +372,7 @@
         if (!this._hasRvfc || performance.now() - this._lastRvfcAt > 120) {
           this._setCurrentFrame(this.currentTimeToFrame(v.currentTime));
         }
-        this._checkLoopBoundary();
+        this._checkPlaybackBounds();
       });
 
       v.addEventListener('click', () => {
@@ -367,7 +404,7 @@
               this._pendingFrame = null;
               this._setCurrentFrame(decoded);
             }
-            this._checkLoopBoundary();
+            this._checkPlaybackBounds();
           }
           this._rvfcHandle = this.videoEl.requestVideoFrameCallback(tick);
         };
@@ -377,16 +414,25 @@
           this._rafFallback = requestAnimationFrame(loop);
           if (!this.loaded || this.videoEl.paused || this._pendingFrame !== null) return;
           this._setCurrentFrame(this.currentTimeToFrame(this.videoEl.currentTime));
-          this._checkLoopBoundary();
+          this._checkPlaybackBounds();
         };
         this._rafFallback = requestAnimationFrame(loop);
       }
     }
 
-    _checkLoopBoundary() {
-      if (!this.loopRange || !this._hasValidRange() || this.videoEl.paused) return;
-      if (this.currentFrame >= this.outFrame || this.videoEl.currentTime >= (this.outFrame + 0.5) / this.fps) {
-        this.seekToFrame(this.inFrame, { pause: false });
+    _checkPlaybackBounds() {
+      if (this.videoEl.paused) return;
+      if (this._stopAtFrame !== null && this.currentFrame >= this._stopAtFrame) {
+        const target = this._stopAtFrame;
+        this._stopAtFrame = null;
+        this._playingNoteContext = false;
+        this.seekToFrame(target, { pause: true });
+        return;
+      }
+      if (!this._playingNoteContext && this.loopRange && this._hasValidRange()) {
+        if (this.currentFrame >= this.outFrame || this.videoEl.currentTime >= (this.outFrame + 0.5) / this.fps) {
+          this.seekToFrame(this.inFrame, { pause: false });
+        }
       }
     }
 
@@ -409,6 +455,8 @@
       if (!this.loaded) return;
       this._stopReverseShuttle();
       this._shuttleRate = 0;
+      this._stopAtFrame = null;
+      this._playingNoteContext = false;
       this.videoEl.playbackRate = this._normalSpeed;
       if (this.loopRange && this._hasValidRange()) {
         if (this.currentFrame < this.inFrame || this.currentFrame >= this.outFrame) {
@@ -418,9 +466,35 @@
       this.videoEl.play().catch(() => {});
     }
 
+    /**
+     * Play a note's context: if it has an endFrame, plays frame..endFrame and stops at endFrame;
+     * otherwise rewinds ~1 second pre-roll and plays forward past the note.
+     */
+    playNoteContext(note) {
+      if (!this.loaded || !note) return;
+      this._stopReverseShuttle();
+      this._shuttleRate = 0;
+      this._playingNoteContext = true;
+      this.videoEl.playbackRate = this._normalSpeed;
+      const isRange = note.endFrame !== null && note.endFrame !== undefined && note.endFrame > note.frame;
+      if (isRange) {
+        this._stopAtFrame = clamp(note.endFrame, 0, this.maxFrame);
+        this.seekToFrame(note.frame, { pause: false });
+        this.showHud(`Playing range ${formatTimecode(note.frame, this.fps)}–${formatTimecode(note.endFrame, this.fps)}`);
+      } else {
+        const preRoll = Math.max(0, note.frame - Math.round(this.fps * 1.0));
+        this._stopAtFrame = null;
+        this.seekToFrame(preRoll, { pause: false });
+        this.showHud(`1s pre-roll to ${formatTimecode(note.frame, this.fps)}`);
+      }
+      this.videoEl.play().catch(() => {});
+    }
+
     pause() {
       this._stopReverseShuttle();
       this._shuttleRate = 0;
+      this._stopAtFrame = null;
+      this._playingNoteContext = false;
       this.videoEl.playbackRate = this._normalSpeed;
       if (!this.videoEl.paused) {
         this.videoEl.pause();
@@ -445,8 +519,14 @@
     shuttleForward() {
       if (!this.loaded) return;
       this._stopReverseShuttle();
+      this._stopAtFrame = null;
       let idx = FORWARD_SHUTTLE.indexOf(this._shuttleRate);
-      idx = idx === -1 ? 0 : Math.min(idx + 1, FORWARD_SHUTTLE.length - 1);
+      if (idx === -1) {
+        // If already playing at >= 1x, immediately bump to 1.5x instead of no-op
+        idx = !this.videoEl.paused && this.videoEl.playbackRate >= 1 ? 1 : 0;
+      } else {
+        idx = Math.min(idx + 1, FORWARD_SHUTTLE.length - 1);
+      }
       const rate = FORWARD_SHUTTLE[idx];
       this._shuttleRate = rate;
       this.videoEl.playbackRate = rate;
@@ -456,6 +536,7 @@
 
     shuttleBackward() {
       if (!this.loaded) return;
+      this._stopAtFrame = null;
       if (!this.videoEl.paused) this.videoEl.pause();
       let idx = REVERSE_SHUTTLE.indexOf(this._shuttleRate);
       idx = idx === -1 ? 0 : Math.min(idx + 1, REVERSE_SHUTTLE.length - 1);
@@ -508,6 +589,7 @@
       if (!keepShuttle) this._stopReverseShuttle();
       if (pause) {
         this._shuttleRate = 0;
+        this._stopAtFrame = null;
         this.videoEl.playbackRate = this._normalSpeed;
         if (!this.videoEl.paused) this.videoEl.pause();
       }
@@ -531,10 +613,20 @@
 
     stepFrames(delta) {
       if (!this.loaded) return;
+      this.onBeforeStep();
       this.stopShuttle();
       if (!this.videoEl.paused) this.videoEl.pause();
       const base = this._pendingFrame !== null ? this._pendingFrame : this.currentFrame;
       this.seekToFrame(base + delta, { pause: true });
+    }
+
+    jumpSeconds(deltaSec) {
+      if (!this.loaded) return;
+      this.onBeforeStep();
+      const base = this._pendingFrame !== null ? this._pendingFrame : this.currentFrame;
+      const framesDelta = Math.round(deltaSec * this.fps);
+      this.seekToFrame(base + framesDelta, { pause: false });
+      this.showHud(`${deltaSec > 0 ? '+' : ''}${deltaSec}s`);
     }
 
     setSpeed(rate, { persist = true } = {}) {
@@ -571,6 +663,25 @@
       }
     }
 
+    setRange(inFrame, outFrame, { silent = false } = {}) {
+      if (!this.loaded) return;
+      const a = inFrame === null || inFrame === undefined ? null : clamp(Math.round(inFrame), 0, this.maxFrame);
+      const b = outFrame === null || outFrame === undefined ? null : clamp(Math.round(outFrame), 0, this.maxFrame);
+      if (a !== null && b !== null && b < a) {
+        this.inFrame = b;
+        this.outFrame = a;
+      } else {
+        this.inFrame = a;
+        this.outFrame = b;
+      }
+      if (!this._hasValidRange()) this.loopRange = false;
+      this._syncRangeUi();
+      if (!silent && this._hasValidRange()) {
+        this.showHud(`Range ${formatTimecode(this.inFrame, this.fps)}–${formatTimecode(this.outFrame, this.fps)}`);
+      }
+      this.onRangeChange(this.getRange());
+    }
+
     setIn(frame = this.currentFrame) {
       if (!this.loaded) return;
       const f = clamp(Math.round(frame), 0, this.maxFrame);
@@ -595,13 +706,13 @@
       this.onRangeChange(this.getRange());
     }
 
-    clearRange() {
+    clearRange({ silent = false } = {}) {
       if (this.inFrame === null && this.outFrame === null) return;
       this.inFrame = null;
       this.outFrame = null;
       this.loopRange = false;
       this._syncRangeUi();
-      this.showHud('Range cleared');
+      if (!silent) this.showHud('Range cleared');
       this.onRangeChange(this.getRange());
     }
 
@@ -656,14 +767,14 @@
       btnIn.classList.toggle('is-active', this.inFrame !== null);
       btnOut.classList.toggle('is-active', this.outFrame !== null);
       btnClearRange.classList.toggle('hidden', !hasAny);
+      btnLoop.classList.toggle('hidden', !hasBoth);
       btnLoop.classList.toggle('is-active', this.loopRange && hasBoth);
       btnLoop.setAttribute('aria-pressed', String(this.loopRange && hasBoth));
 
       if (hasAny) {
         const a = this.inFrame !== null ? formatTimecode(this.inFrame, this.fps) : '…';
         const b = this.outFrame !== null ? formatTimecode(this.outFrame, this.fps) : '…';
-        const span = hasBoth ? ` (${this.outFrame - this.inFrame + 1}f)` : '';
-        rangeReadout.textContent = `${a}–${b}${span}`;
+        rangeReadout.textContent = `${a}–${b}`;
         rangeReadout.classList.remove('hidden');
       } else {
         rangeReadout.classList.add('hidden');
@@ -672,26 +783,36 @@
 
     _bindControlEvents() {
       const c = this.controls;
-      c.btnPlay.addEventListener('click', () => this.togglePlay());
-      c.btnStepM10.addEventListener('click', () => this.stepFrames(-10));
-      c.btnStepM1.addEventListener('click', () => this.stepFrames(-1));
-      c.btnStepP1.addEventListener('click', () => this.stepFrames(1));
-      c.btnStepP10.addEventListener('click', () => this.stepFrames(10));
+      const bindBtn = (btn, fn) => {
+        if (!btn) return;
+        btn.addEventListener('click', (e) => {
+          blurIfMouseClick(e, btn);
+          fn();
+        });
+      };
 
-      c.btnIn.addEventListener('click', () => this.setIn());
-      c.btnOut.addEventListener('click', () => this.setOut());
-      c.btnClearRange.addEventListener('click', () => this.clearRange());
-      c.btnLoop.addEventListener('click', () => this.toggleLoop());
+      bindBtn(c.btnPlay, () => this.togglePlay());
+      bindBtn(c.btnStepM10, () => this.stepFrames(-10));
+      bindBtn(c.btnStepM1, () => this.stepFrames(-1));
+      bindBtn(c.btnStepP1, () => this.stepFrames(1));
+      bindBtn(c.btnStepP10, () => this.stepFrames(10));
+
+      bindBtn(c.btnIn, () => this.setIn());
+      bindBtn(c.btnOut, () => this.setOut());
+      bindBtn(c.btnClearRange, () => this.clearRange());
+      bindBtn(c.btnLoop, () => this.toggleLoop());
+      bindBtn(c.btnMute, () => this.toggleMute());
+      bindBtn(c.btnSnapshot, () => this.onSnapshotRequest());
+      bindBtn(c.btnFullscreen, () => this.toggleFullscreen());
 
       c.speedSelect.addEventListener('change', () => {
         this.setSpeed(parseFloat(c.speedSelect.value));
         c.speedSelect.blur();
       });
 
-      c.btnMute.addEventListener('click', () => this.toggleMute());
       c.volSlider.addEventListener('input', () => this.setVolume(parseFloat(c.volSlider.value)));
+      c.volSlider.addEventListener('pointerup', () => c.volSlider.blur());
       c.volSlider.addEventListener('change', () => c.volSlider.blur());
-      c.btnFullscreen.addEventListener('click', () => this.toggleFullscreen());
 
       const openTcInput = () => {
         if (!this.loaded) return;

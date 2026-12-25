@@ -73,10 +73,10 @@
     }
 
     /**
-     * Build the final ZIP archive as a Uint8Array.
-     * @returns {Uint8Array}
+     * Build the ordered ZIP binary chunks without allocating a combined buffer.
+     * @returns {{ parts: Uint8Array[], totalSize: number }}
      */
-    buildUint8Array() {
+    _buildParts() {
       const localParts = [];
       const centralParts = [];
       let offset = 0;
@@ -148,22 +148,33 @@
       ev.setUint16(20, 0, true); // zip comment length
 
       const totalSize = centralStart + centralSize + eocd.length;
+      const parts = [...localParts, ...centralParts, eocd];
+      return { parts, totalSize };
+    }
+
+    /**
+     * Build the final ZIP archive as a Uint8Array.
+     * @returns {Uint8Array}
+     */
+    buildUint8Array() {
+      const { parts, totalSize } = this._buildParts();
       const out = new Uint8Array(totalSize);
       let pos = 0;
-      for (const p of localParts) {
+      for (const p of parts) {
         out.set(p, pos);
         pos += p.length;
       }
-      for (const p of centralParts) {
-        out.set(p, pos);
-        pos += p.length;
-      }
-      out.set(eocd, pos);
       return out;
     }
 
+    /**
+     * Build the final ZIP archive directly as a Blob without allocating an
+     * intermediate contiguous Uint8Array copy.
+     * @returns {Blob}
+     */
     buildBlob() {
-      return new Blob([this.buildUint8Array()], { type: 'application/zip' });
+      const { parts } = this._buildParts();
+      return new Blob(parts, { type: 'application/zip' });
     }
   }
 

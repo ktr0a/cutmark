@@ -1,12 +1,14 @@
-/* Cutmark — zoomable canvas timeline, offline waveform, markers, and live scrub preview */
+/* Cutmark — zoomable canvas timeline: waveform, Shift+drag ranges, draggable In/Out handles, clustered markers, and live scrub preview */
 (function (global) {
   'use strict';
 
   const Cutmark = (global.Cutmark = global.Cutmark || {});
-  const { clamp, formatTimecode } = Cutmark.utils;
+  const { clamp, formatTimecode, formatDuration, noteDisplayColor } = Cutmark.utils;
 
   const RULER_H = 20;
-  const MARKERS_H = 22;
+  const RANGE_TRACK_H = 7;
+  const MARKERS_H = 24;
+  const CLUSTER_PX = 15;
 
   class Timeline {
     constructor(opts) {
@@ -23,7 +25,6 @@
 
       this.overviewEl = opts.overviewEl;
       this.overviewWindowEl = opts.overviewWindowEl;
-      this.readoutEl = opts.readoutEl;
       this.waveformStatusEl = opts.waveformStatusEl;
       this.btnLoadWaveform = opts.btnLoadWaveform;
       this.zoomReadoutEl = opts.zoomReadoutEl;
@@ -31,12 +32,16 @@
       this.btnZoomIn = opts.btnZoomIn;
       this.btnZoomFit = opts.btnZoomFit;
 
+      this.onScrubStart = opts.onScrubStart || (() => {});
       this.onSeek = opts.onSeek || (() => {});
+      this.onScrubEnd = opts.onScrubEnd || (() => {});
+      this.onRangeDrag = opts.onRangeDrag || (() => {});
       this.onSelectNote = opts.onSelectNote || (() => {});
       this.onZoomChange = opts.onZoomChange || (() => {});
       this.onRequestWaveform = opts.onRequestWaveform || (() => {});
 
       this.loaded = false;
+      this.uiMode = 'easy';
       this.fps = 30;
       this.totalFrames = 1;
       this.duration = 0;
@@ -50,7 +55,7 @@
       this.waveformPeaks = null;
       this.waveformPerSecond = 80;
 
-      // Secondary hidden video for live offline thumbnail preview
+      // Secondary hidden video for live offline hover preview
       this._previewVideo = document.createElement('video');
       this._previewVideo.muted = true;
       this._previewVideo.preload = 'metadata';
@@ -59,6 +64,7 @@
       this._previewSeeking = false;
       this._previewQueuedTime = null;
       this._previewLastReqAt = 0;
+      this._previewDrainTimer = null;
 
       this._previewVideo.addEventListener('loadedmetadata', () => {
         this._previewReady = true;
@@ -80,11 +86,16 @@
       this._height = 0;
       this._dpr = window.devicePixelRatio || 1;
       this._raf = null;
-      this._scrubbing = false;
+
+      // Pointer drag state: 'scrub' | 'range-paint' | 'handle-in' | 'handle-out' | null
+      this._dragMode = null;
+      this._rangeAnchorFrame = null;
       this._panningOverview = false;
       this._panOffsetFrac = 0;
       this._hoverX = null;
-      this._markerHits = [];
+      this._lastClientX = 0;
+      this._pointHits = [];
+      this._rangeHits = [];
 
       this._bindEvents();
       this._bindResize();
@@ -102,6 +113,11 @@
       return Math.max(20, Math.min(400, Math.ceil(this.totalFrames / 25)));
     }
 
+    setUiMode(mode) {
+      this.uiMode = mode === 'advanced' ? 'advanced' : 'easy';
+      this.requestRender();
+    }
+
     setVideo({ blobUrl, fps, duration, totalFrames, savedZoom = 1 }) {
       this.loaded = true;
       this.fps = fps || 30;
@@ -116,13 +132,16 @@
       this._previewReady = false;
       this._previewSeeking = false;
       this._previewQueuedTime = null;
+      if (this._previewDrainTimer) {
+        clearTimeout(this._previewDrainTimer);
+        this._previewDrainTimer = null;
+      }
       if (blobUrl) {
         this._previewVideo.src = blobUrl;
         this._previewVideo.load();
       }
 
       this._syncZoomUi();
-      this._updateReadout();
       this.requestRender();
     }
 
@@ -132,14 +151,14 @@
       this.fps = fps || this.fps;
       this.totalFrames = Math.max(1, totalFrames || this.totalFrames);
       this.viewStart = clamp(frac * this.totalFrames, 0, Math.max(0, this.totalFrames - this.viewSpan));
-      this._updateReadout();
+      this._syncZoomUi();
       this.requestRender();
     }
 
     setWaveformState(state, detail) {
       if (!this.waveformStatusEl) return;
       if (state === 'loading') {
-        this.waveformStatusEl.textContent = detail || 'Building waveform…';
+        this.waveformStatusEl.textContent = detail || 'Decoding waveform…';
         this.waveformStatusEl.classList.remove('hidden');
         this.btnLoadWaveform.classList.add('hidden');
       } else if (state === 'deferred') {
@@ -147,7 +166,7 @@
         this.waveformStatusEl.classList.add('hidden');
         this.btnLoadWaveform.classList.remove('hidden');
       } else if (state === 'unavailable') {
-        this.waveformStatusEl.textContent = detail || 'No audio waveform';
+        this.waveformStatusEl.textContent = detail || 'No audio track';
         this.waveformStatusEl.classList.remove('hidden');
         this.btnLoadWaveform.classList.add('hidden');
       } else {
@@ -172,10 +191,9 @@
 
     setCurrentFrame(frame, { followPlayhead = true } = {}) {
       this.currentFrame = clamp(Math.round(frame), 0, this.maxFrame);
-      if (followPlayhead && this.zoom > 1 && !this._scrubbing && !this._panningOverview) {
+      if (followPlayhead && this.zoom > 1 && !this._dragMode && !this._panningOverview) {
         this._ensurePlayheadVisible();
       }
-      this._updateReadout();
       this.requestRender();
     }
 
@@ -225,14 +243,6 @@
       this.overviewWindowEl.style.width = `${widthPct}%`;
     }
 
-    _updateReadout() {
-      if (!this.loaded) {
-        this.readoutEl.textContent = 'No video loaded';
-        return;
-      }
-      this.readoutEl.textContent = `Frame ${this.currentFrame} of ${this.maxFrame}`;
-    }
-
     frameToX(frame) {
       return ((frame - this.viewStart) / this.viewSpan) * this._width;
     }
@@ -263,15 +273,17 @@
       ctx.fillRect(0, 0, w, h);
 
       const waveTop = RULER_H;
-      const markerTop = Math.max(waveTop + 16, h - MARKERS_H);
-      const waveH = Math.max(12, markerTop - waveTop);
+      const markerAreaH = RANGE_TRACK_H + MARKERS_H;
+      const rangeTrackTop = Math.max(waveTop + 14, h - markerAreaH);
+      const pointTrackTop = rangeTrackTop + RANGE_TRACK_H;
+      const waveH = Math.max(12, rangeTrackTop - waveTop);
 
       this._drawRuler(ctx, w, RULER_H);
       this._drawWaveform(ctx, w, waveTop, waveH);
       this._drawRange(ctx, w, RULER_H, h - RULER_H);
-      this._drawMarkers(ctx, w, waveTop, markerTop, h - markerTop);
+      this._drawMarkers(ctx, w, waveTop, rangeTrackTop, pointTrackTop, h - pointTrackTop);
 
-      if (this._hoverX !== null && !this._scrubbing && this.loaded) {
+      if (this._hoverX !== null && !this._dragMode && this.loaded) {
         ctx.strokeStyle = 'rgba(242, 240, 235, 0.22)';
         ctx.lineWidth = 1;
         ctx.beginPath();
@@ -344,7 +356,7 @@
           const label =
             stepSec < 1
               ? formatTimecode(f, this.fps)
-              : `${Math.floor(t / 60)}:${String(Math.floor(t) % 60).padStart(2, '0')}`;
+              : formatDuration(Math.floor(t));
           ctx.fillText(label, x + 4, 4);
         }
 
@@ -399,7 +411,7 @@
         }
 
         const barH = Math.max(1, peak * halfAmp);
-        ctx.fillStyle = x <= playheadX ? 'rgba(46, 184, 166, 0.7)' : 'rgba(130, 138, 150, 0.45)';
+        ctx.fillStyle = x <= playheadX ? 'rgba(46, 184, 166, 0.7)' : 'rgba(130, 138, 150, 0.42)';
         ctx.fillRect(x, midY - barH, Math.max(1, stepPx - 0.5), barH * 2);
       }
     }
@@ -422,7 +434,7 @@
       const drawBracket = (frame, isIn) => {
         if (frame === null) return;
         const x = this.frameToX(frame);
-        if (x < -4 || x > w + 4) return;
+        if (x < -8 || x > w + 8) return;
         ctx.strokeStyle = '#2eb8a6';
         ctx.lineWidth = 2;
         ctx.beginPath();
@@ -430,113 +442,205 @@
         ctx.lineTo(x, top + h);
         ctx.stroke();
 
+        // Grab handle tab at top of range bracket
         ctx.fillStyle = '#2eb8a6';
-        ctx.fillRect(isIn ? x : x - 6, top, 6, 4);
+        ctx.fillRect(isIn ? x : x - 8, top, 8, 8);
       };
 
       drawBracket(inFrame, true);
       drawBracket(outFrame, false);
     }
 
-    _drawMarkers(ctx, w, waveTop, markerTop, markerH) {
+    _drawMarkers(ctx, w, waveTop, rangeTop, pointTop, pointH) {
+      // Marker lane background
       ctx.fillStyle = '#181b1f';
-      ctx.fillRect(0, markerTop, w, markerH);
+      ctx.fillRect(0, rangeTop, w, RANGE_TRACK_H + pointH);
       ctx.strokeStyle = '#2a2e35';
       ctx.lineWidth = 1;
       ctx.beginPath();
-      ctx.moveTo(0, markerTop + 0.5);
-      ctx.lineTo(w, markerTop + 0.5);
+      ctx.moveTo(0, rangeTop + 0.5);
+      ctx.lineTo(w, rangeTop + 0.5);
       ctx.stroke();
 
-      this._markerHits = [];
-      const midY = markerTop + markerH / 2;
+      this._rangeHits = [];
+      this._pointHits = [];
 
-      const ordered = [...this.allNotes].sort((a, b) => {
+      const rangeNotes = [];
+      const pointNotes = [];
+      for (const n of this.allNotes) {
+        if (n.endFrame !== null && n.endFrame !== undefined && n.endFrame > n.frame) {
+          rangeNotes.push(n);
+        } else {
+          pointNotes.push(n);
+        }
+      }
+
+      // 1. Dedicated 7px sub-track for range bars so they never occlude point dots
+      const sortedRanges = rangeNotes.sort((a, b) => {
         const aRank = a.id === this.activeNoteId ? 2 : this.filteredIds.has(a.id) ? 1 : 0;
         const bRank = b.id === this.activeNoteId ? 2 : this.filteredIds.has(b.id) ? 1 : 0;
         return aRank - bRank;
       });
 
-      for (const n of ordered) {
+      for (const n of sortedRanges) {
         const isVisible = this.filteredIds.has(n.id);
         const isActive = n.id === this.activeNoteId;
-        const prio = Cutmark.PRIORITY_MAP[n.priority] || Cutmark.PRIORITY_MAP.should;
-        const color = prio.color;
-        const alpha = isActive ? 1 : isVisible ? 0.92 : 0.2;
+        const color = noteDisplayColor(n, this.uiMode);
+        const alpha = isActive ? 1 : isVisible ? 0.9 : 0.2;
 
         const x0 = this.frameToX(n.frame);
-        const isRange = n.endFrame !== null && n.endFrame !== undefined && n.endFrame > n.frame;
+        const x1 = this.frameToX(n.endFrame);
+        if (x1 < -6 || x0 > w + 6) continue;
+        const rx = Math.max(-4, x0);
+        const rw = Math.max(8, Math.min(w + 4, x1) - rx);
 
-        if (isRange) {
-          const x1 = this.frameToX(n.endFrame);
-          if (x1 < -6 || x0 > w + 6) continue;
-          const rx = Math.max(-4, x0);
-          const rw = Math.max(7, Math.min(w + 4, x1) - rx);
-
-          ctx.save();
-          if (isActive) {
-            ctx.fillStyle = color;
-            ctx.globalAlpha = 0.14;
-            ctx.fillRect(rx, waveTop, rw, markerTop - waveTop);
-          }
-          ctx.globalAlpha = alpha;
+        ctx.save();
+        if (isActive) {
           ctx.fillStyle = color;
-          ctx.beginPath();
-          ctx.roundRect(rx, midY - 4, rw, 8, 2);
-          ctx.fill();
-          if (isActive) {
-            ctx.strokeStyle = '#f2f0eb';
-            ctx.lineWidth = 1.5;
-            ctx.stroke();
-          }
-          ctx.restore();
-
-          this._markerHits.push({ note: n, x0: rx - 2, x1: rx + rw + 2, y0: markerTop, y1: markerTop + markerH });
-        } else {
-          if (x0 < -8 || x0 > w + 8) continue;
-
-          ctx.save();
-          ctx.strokeStyle = color;
-          ctx.globalAlpha = isActive ? 0.6 : isVisible ? 0.24 : 0.06;
-          ctx.lineWidth = isActive ? 1.5 : 1;
-          ctx.beginPath();
-          ctx.moveTo(x0, waveTop);
-          ctx.lineTo(x0, markerTop);
+          ctx.globalAlpha = 0.13;
+          ctx.fillRect(rx, waveTop, rw, rangeTop - waveTop);
+        }
+        ctx.globalAlpha = alpha;
+        ctx.fillStyle = color;
+        ctx.beginPath();
+        ctx.roundRect(rx, rangeTop + 2, rw, 4, 2);
+        ctx.fill();
+        if (isActive) {
+          ctx.strokeStyle = '#f2f0eb';
+          ctx.lineWidth = 1.2;
           ctx.stroke();
+        }
+        ctx.restore();
 
-          ctx.globalAlpha = alpha;
+        this._rangeHits.push({
+          notes: [n],
+          x0: rx - 2,
+          x1: rx + rw + 2,
+          y0: rangeTop,
+          y1: rangeTop + RANGE_TRACK_H + 1,
+        });
+      }
+
+      // 2. Cluster nearby point markers within CLUSTER_PX so dense notes remain readable & clickable
+      const visiblePoints = pointNotes
+        .map((n) => ({ note: n, x: this.frameToX(n.frame), visible: this.filteredIds.has(n.id) }))
+        .filter((item) => item.x >= -10 && item.x <= w + 10)
+        .sort((a, b) => a.x - b.x);
+
+      const clusters = [];
+      for (const item of visiblePoints) {
+        const last = clusters[clusters.length - 1];
+        if (last && item.x - last.anchorX <= CLUSTER_PX && item.visible === last.visible) {
+          last.items.push(item);
+          last.cx = last.items.reduce((s, it) => s + it.x, 0) / last.items.length;
+        } else {
+          clusters.push({
+            anchorX: item.x,
+            cx: item.x,
+            visible: item.visible,
+            items: [item],
+          });
+        }
+      }
+
+      // Render non-active first, active cluster on top
+      clusters.sort((a, b) => {
+        const aAct = a.items.some((i) => i.note.id === this.activeNoteId) ? 2 : a.visible ? 1 : 0;
+        const bAct = b.items.some((i) => i.note.id === this.activeNoteId) ? 2 : b.visible ? 1 : 0;
+        return aAct - bAct;
+      });
+
+      const midY = pointTop + pointH / 2;
+
+      for (const cl of clusters) {
+        const notes = cl.items.map((i) => i.note);
+        const activeNote = notes.find((n) => n.id === this.activeNoteId) || null;
+        const rep = activeNote || notes[0];
+        const color = noteDisplayColor(rep, this.uiMode);
+        const isActive = Boolean(activeNote);
+        const alpha = isActive ? 1 : cl.visible ? 0.94 : 0.2;
+        const x = cl.cx;
+
+        ctx.save();
+        // Vertical cue line into waveform
+        ctx.strokeStyle = color;
+        ctx.globalAlpha = isActive ? 0.55 : cl.visible ? 0.2 : 0.05;
+        ctx.lineWidth = isActive ? 1.5 : 1;
+        ctx.beginPath();
+        ctx.moveTo(x, waveTop);
+        ctx.lineTo(x, rangeTop);
+        ctx.stroke();
+
+        ctx.globalAlpha = alpha;
+        if (notes.length === 1) {
+          const r = isActive ? 5.2 : 4.2;
           ctx.fillStyle = color;
           ctx.beginPath();
-          ctx.arc(x0, midY, isActive ? 5.2 : 4.2, 0, Math.PI * 2);
+          ctx.arc(x, midY, r, 0, Math.PI * 2);
           ctx.fill();
 
-          if (Array.isArray(n.strokes) && n.strokes.length > 0) {
+          if (Array.isArray(rep.strokes) && rep.strokes.length > 0) {
             ctx.fillStyle = '#15171a';
             ctx.beginPath();
-            ctx.arc(x0, midY, 1.8, 0, Math.PI * 2);
+            ctx.arc(x, midY, 1.8, 0, Math.PI * 2);
             ctx.fill();
           }
-
           if (isActive) {
             ctx.strokeStyle = '#f2f0eb';
             ctx.lineWidth = 1.5;
             ctx.beginPath();
-            ctx.arc(x0, midY, 5.6, 0, Math.PI * 2);
+            ctx.arc(x, midY, r + 0.5, 0, Math.PI * 2);
             ctx.stroke();
           }
-          ctx.restore();
-
-          this._markerHits.push({ note: n, x0: x0 - 7, x1: x0 + 7, y0: markerTop, y1: markerTop + markerH });
+          this._pointHits.push({ notes, x0: x - 7, x1: x + 7, y0: pointTop - 1, y1: pointTop + pointH });
+        } else {
+          // Multi-note cluster pill with count
+          const label = String(notes.length);
+          const pw = Math.max(16, 8 + label.length * 6);
+          const ph = 13;
+          ctx.fillStyle = color;
+          ctx.beginPath();
+          ctx.roundRect(x - pw / 2, midY - ph / 2, pw, ph, 6.5);
+          ctx.fill();
+          if (isActive) {
+            ctx.strokeStyle = '#f2f0eb';
+            ctx.lineWidth = 1.5;
+            ctx.stroke();
+          }
+          ctx.fillStyle = '#101113';
+          ctx.font = '700 9.5px "Cascadia Mono", Consolas, monospace';
+          ctx.textAlign = 'center';
+          ctx.textBaseline = 'middle';
+          ctx.fillText(label, x, midY + 0.5);
+          this._pointHits.push({
+            notes,
+            x0: x - pw / 2 - 2,
+            x1: x + pw / 2 + 2,
+            y0: pointTop - 1,
+            y1: pointTop + pointH,
+          });
         }
+        ctx.restore();
       }
     }
 
+    _hitTestRangeHandle(x, y) {
+      if (y < RULER_H || y > RULER_H + 22) return null;
+      const { inFrame, outFrame } = this.range;
+      if (inFrame !== null && Math.abs(x - this.frameToX(inFrame)) <= 10) return 'handle-in';
+      if (outFrame !== null && Math.abs(x - this.frameToX(outFrame)) <= 10) return 'handle-out';
+      return null;
+    }
+
     _hitTestMarker(x, y) {
-      for (let i = this._markerHits.length - 1; i >= 0; i--) {
-        const m = this._markerHits[i];
-        if (x >= m.x0 && x <= m.x1 && y >= m.y0 && y <= m.y1) {
-          return m.note;
-        }
+      // Point markers always win over range bars
+      for (let i = this._pointHits.length - 1; i >= 0; i--) {
+        const m = this._pointHits[i];
+        if (x >= m.x0 && x <= m.x1 && y >= m.y0 && y <= m.y1) return m.notes;
+      }
+      for (let i = this._rangeHits.length - 1; i >= 0; i--) {
+        const m = this._rangeHits[i];
+        if (x >= m.x0 && x <= m.x1 && y >= m.y0 && y <= m.y1) return m.notes;
       }
       return null;
     }
@@ -549,8 +653,19 @@
         return;
       }
       const now = performance.now();
-      if (now - this._previewLastReqAt < 55) {
+      const elapsed = now - this._previewLastReqAt;
+      if (elapsed < 55) {
         this._previewQueuedTime = clamped;
+        if (!this._previewDrainTimer) {
+          this._previewDrainTimer = setTimeout(() => {
+            this._previewDrainTimer = null;
+            if (!this._previewSeeking && this._previewQueuedTime !== null) {
+              const next = this._previewQueuedTime;
+              this._previewQueuedTime = null;
+              this._seekPreview(next);
+            }
+          }, 60 - elapsed);
+        }
         return;
       }
       this._previewLastReqAt = now;
@@ -579,12 +694,26 @@
       }
       this.hoverCtx.drawImage(this._previewVideo, 0, 0, cw, ch);
       this.hoverCanvasEl.classList.remove('hidden');
+      this._positionHoverPopover(this._lastClientX);
+    }
+
+    _positionHoverPopover(clientX) {
+      if (this.hoverEl.classList.contains('hidden')) return;
+      const vpRect = this.viewportEl.getBoundingClientRect();
+      const popW = this.hoverEl.offsetWidth || 196;
+      const left = clamp(clientX - popW / 2, 8, window.innerWidth - popW - 8);
+      // Anchor via bottom so popover height changes never drop over the timeline
+      const bottom = Math.max(8, window.innerHeight - vpRect.top + 10);
+      this.hoverEl.style.left = `${Math.round(left)}px`;
+      this.hoverEl.style.top = 'auto';
+      this.hoverEl.style.bottom = `${Math.round(bottom)}px`;
     }
 
     _updateHover(clientX, relX, relY) {
       if (!this.loaded) return;
+      this._lastClientX = clientX;
       const frame = this.xToFrame(relX);
-      const hitNote = this._hitTestMarker(relX, relY);
+      const hitNotes = this._hitTestMarker(relX, relY);
 
       this.hoverTcEl.textContent = formatTimecode(frame, this.fps);
       this.hoverFrameEl.textContent = `#${frame}`;
@@ -595,22 +724,27 @@
         this.hoverCanvasEl.classList.add('hidden');
       }
 
-      if (hitNote) {
-        const p = Cutmark.PRIORITY_MAP[hitNote.priority] || Cutmark.PRIORITY_MAP.should;
-        this.hoverNoteEl.textContent = `${p.label}: ${hitNote.text || '(drawing)'}`;
+      if (hitNotes && hitNotes.length) {
+        if (hitNotes.length === 1) {
+          const n = hitNotes[0];
+          const label =
+            this.uiMode === 'easy'
+              ? n.priority === 'praise'
+                ? 'Praise'
+                : 'Change'
+              : (Cutmark.PRIORITY_MAP[n.priority] || Cutmark.PRIORITY_MAP.should).label;
+          this.hoverNoteEl.textContent = `${label}: ${n.text || '(drawing)'}`;
+        } else {
+          const first = hitNotes[0];
+          this.hoverNoteEl.textContent = `${hitNotes.length} notes here — ${first.text || '(drawing)'}`;
+        }
         this.hoverNoteEl.classList.remove('hidden');
       } else {
         this.hoverNoteEl.classList.add('hidden');
       }
 
       this.hoverEl.classList.remove('hidden');
-      const vpRect = this.viewportEl.getBoundingClientRect();
-      const popW = this.hoverEl.offsetWidth || 196;
-      const popH = this.hoverEl.offsetHeight || 136;
-      const left = clamp(clientX - popW / 2, 8, window.innerWidth - popW - 8);
-      const top = Math.max(8, vpRect.top - popH - 10);
-      this.hoverEl.style.left = `${Math.round(left)}px`;
-      this.hoverEl.style.top = `${Math.round(top)}px`;
+      this._positionHoverPopover(clientX);
     }
 
     _hideHover() {
@@ -625,17 +759,46 @@
       vp.addEventListener('pointerdown', (e) => {
         if (e.button !== 0 || !this.loaded) return;
         const rect = vp.getBoundingClientRect();
-        const relX = e.clientX - rect.left;
-        const relY = e.clientY - rect.top;
+        const relX = clamp(e.clientX - rect.left, 0, rect.width);
+        const relY = clamp(e.clientY - rect.top, 0, rect.height);
 
-        const hit = this._hitTestMarker(relX, relY);
-        if (hit) {
-          this.onSelectNote(hit);
+        // 1. Check In/Out drag handles
+        const handle = this._hitTestRangeHandle(relX, relY);
+        if (handle) {
+          this._dragMode = handle;
+          vp.setPointerCapture(e.pointerId);
+          this.onScrubStart();
           return;
         }
 
-        this._scrubbing = true;
+        // 2. Shift+Drag paints a fresh In/Out range directly on the timeline
+        if (e.shiftKey) {
+          const anchor = this.xToFrame(relX);
+          this._dragMode = 'range-paint';
+          this._rangeAnchorFrame = anchor;
+          vp.setPointerCapture(e.pointerId);
+          this.onScrubStart();
+          this.onRangeDrag(anchor, anchor, true);
+          this.onSeek(anchor);
+          return;
+        }
+
+        // 3. Direct click on a note marker or cluster
+        const hitNotes = this._hitTestMarker(relX, relY);
+        if (hitNotes && hitNotes.length) {
+          let chosen = hitNotes[0];
+          if (hitNotes.length > 1) {
+            const idx = hitNotes.findIndex((n) => n.id === this.activeNoteId);
+            chosen = hitNotes[(idx + 1) % hitNotes.length];
+          }
+          this.onSelectNote(chosen);
+          return;
+        }
+
+        // 4. Normal playhead scrubbing
+        this._dragMode = 'scrub';
         vp.setPointerCapture(e.pointerId);
+        this.onScrubStart();
         this.onSeek(this.xToFrame(relX));
         this._updateHover(e.clientX, relX, relY);
       });
@@ -646,27 +809,65 @@
         const relX = clamp(e.clientX - rect.left, 0, rect.width);
         const relY = clamp(e.clientY - rect.top, 0, rect.height);
         this._hoverX = relX;
-        if (this._scrubbing) {
+
+        if (this._dragMode === 'scrub') {
           this.onSeek(this.xToFrame(relX));
+        } else if (this._dragMode === 'range-paint') {
+          const f = this.xToFrame(relX);
+          this.onRangeDrag(Math.min(this._rangeAnchorFrame, f), Math.max(this._rangeAnchorFrame, f), true);
+          this.onSeek(f);
+        } else if (this._dragMode === 'handle-in') {
+          const f = this.xToFrame(relX);
+          const outF = this.range.outFrame;
+          this.onRangeDrag(f, outF, true);
+          this.onSeek(f);
+        } else if (this._dragMode === 'handle-out') {
+          const f = this.xToFrame(relX);
+          const inF = this.range.inFrame;
+          this.onRangeDrag(inF, f, true);
+          this.onSeek(f);
+        } else {
+          // Cursor affordance for In/Out handles
+          const handle = this._hitTestRangeHandle(relX, relY);
+          vp.style.cursor = handle ? 'ew-resize' : 'pointer';
         }
+
         this._updateHover(e.clientX, relX, relY);
         this.requestRender();
       });
 
-      const endScrub = (e) => {
-        if (!this._scrubbing) return;
-        this._scrubbing = false;
+      const endDrag = (e) => {
+        if (!this._dragMode) return;
+        const prevMode = this._dragMode;
+        this._dragMode = null;
+        this._rangeAnchorFrame = null;
         try {
           vp.releasePointerCapture(e.pointerId);
         } catch {
           // ignore
         }
+        if (prevMode === 'range-paint' || prevMode === 'handle-in' || prevMode === 'handle-out') {
+          this.onRangeDrag(this.range.inFrame, this.range.outFrame, false);
+        }
+        this.onScrubEnd();
+
+        // Hide hover popover on touch/pen release or if pointer ended outside viewport
+        const rect = vp.getBoundingClientRect();
+        if (
+          e.pointerType !== 'mouse' ||
+          e.clientX < rect.left ||
+          e.clientX > rect.right ||
+          e.clientY < rect.top ||
+          e.clientY > rect.bottom
+        ) {
+          this._hideHover();
+        }
       };
 
-      vp.addEventListener('pointerup', endScrub);
-      vp.addEventListener('pointercancel', endScrub);
+      vp.addEventListener('pointerup', endDrag);
+      vp.addEventListener('pointercancel', endDrag);
       vp.addEventListener('pointerleave', () => {
-        if (!this._scrubbing) this._hideHover();
+        if (!this._dragMode) this._hideHover();
       });
 
       vp.addEventListener(
@@ -691,15 +892,20 @@
         { passive: false },
       );
 
-      this.btnZoomIn.addEventListener('click', () => {
+      this.btnZoomIn.addEventListener('click', (e) => {
+        if (e.detail > 0) this.btnZoomIn.blur();
         const anchor = clamp((this.currentFrame - this.viewStart) / this.viewSpan, 0, 1);
         this.setZoom(this.zoom * 1.5, anchor);
       });
-      this.btnZoomOut.addEventListener('click', () => {
+      this.btnZoomOut.addEventListener('click', (e) => {
+        if (e.detail > 0) this.btnZoomOut.blur();
         const anchor = clamp((this.currentFrame - this.viewStart) / this.viewSpan, 0, 1);
         this.setZoom(this.zoom / 1.5, anchor);
       });
-      this.btnZoomFit.addEventListener('click', () => this.setZoom(1, 0));
+      this.btnZoomFit.addEventListener('click', (e) => {
+        if (e.detail > 0) this.btnZoomFit.blur();
+        this.setZoom(1, 0);
+      });
 
       if (this.btnLoadWaveform) {
         this.btnLoadWaveform.addEventListener('click', () => this.onRequestWaveform());
@@ -774,10 +980,15 @@
   }
 
   /**
-   * Decode audio track from a local video File using Web Audio API
-   * and downsample to ~80 peaks/second for crisp offline waveform rendering.
+   * Decode audio track from a local video File using Web Audio API.
+   * Caps maximum buffer decoding to 450 MB to avoid browser OOM crashes on raw 4K files.
    */
+  const MAX_DECODE_BYTES = 450 * 1024 * 1024;
+
   async function extractWaveformFromFile(file, durationSec) {
+    if (file && file.size > MAX_DECODE_BYTES) {
+      throw new Error('File too large for in-browser waveform decoding');
+    }
     const AudioCtx = global.AudioContext || global.webkitAudioContext;
     if (!AudioCtx) throw new Error('Web Audio unavailable');
     const buf = await file.arrayBuffer();
@@ -807,7 +1018,6 @@
         }
       }
 
-      // Normalize softly so quiet dialogue remains readable
       let globalMax = 0;
       for (let i = 0; i < peaks.length; i++) {
         if (peaks[i] > globalMax) globalMax = peaks[i];

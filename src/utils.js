@@ -1,10 +1,10 @@
-/* Cutmark — shared utilities, constants, timecode math, and local session persistence */
+/* Cutmark — shared utilities, constants, timecode math, and resilient local persistence */
 (function (global) {
   'use strict';
 
   const Cutmark = (global.Cutmark = global.Cutmark || {});
 
-  Cutmark.VERSION = '1.0.0';
+  Cutmark.VERSION = '2.0.0';
 
   Cutmark.PRIORITIES = [
     { id: 'must', label: 'Must', color: '#e05252', shortcut: '1' },
@@ -14,6 +14,12 @@
   ];
 
   Cutmark.PRIORITY_MAP = Object.fromEntries(Cutmark.PRIORITIES.map((p) => [p.id, p]));
+
+  // Easy-mode projection: 2 clear note kinds (Change vs Praise) with zero data loss
+  Cutmark.EASY_KINDS = [
+    { id: 'change', label: 'Change', color: '#e3a038', shortcut: '1' },
+    { id: 'praise', label: 'Praise', color: '#4ec27a', shortcut: '2' },
+  ];
 
   Cutmark.CATEGORIES = [
     { id: 'pacing', label: 'Pacing' },
@@ -31,7 +37,20 @@
     { id: 'skipped', label: 'Skipped' },
   ];
 
-  Cutmark.FPS_PRESETS = [23.976, 24, 25, 29.97, 30, 50, 60];
+  Cutmark.FPS_PRESETS = [23.976, 24, 25, 29.97, 30, 50, 59.94, 60];
+
+  function noteEasyKind(note) {
+    return note && note.priority === 'praise' ? 'praise' : 'change';
+  }
+
+  function noteDisplayColor(note, uiMode) {
+    if (!note) return '#e3a038';
+    if (uiMode === 'easy') {
+      return note.priority === 'praise' ? '#4ec27a' : '#e3a038';
+    }
+    const prio = Cutmark.PRIORITY_MAP[note.priority] || Cutmark.PRIORITY_MAP.should;
+    return prio.color;
+  }
 
   function clamp(val, min, max) {
     return Math.max(min, Math.min(max, val));
@@ -82,11 +101,6 @@
       return `${hrs}:${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
     }
     return `${mins}:${String(secs).padStart(2, '0')}`;
-  }
-
-  function formatSecondsPrecise(seconds) {
-    if (!Number.isFinite(seconds)) return '0.00s';
-    return `${seconds.toFixed(2)}s`;
   }
 
   function formatFileSize(bytes) {
@@ -177,10 +191,34 @@
     }
   }
 
+  const TEXT_INPUT_TYPES = new Set(['text', 'search', 'number', 'email', 'url', 'password', 'tel']);
+
+  /**
+   * True only when keyboard focus is inside a text-entry control or dropdown.
+   * Excludes range sliders, checkboxes, and radio inputs so playback hotkeys stay responsive.
+   */
   function isEditableElement(el) {
     if (!el) return false;
+    if (el.isContentEditable) return true;
     const tag = el.tagName;
-    return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || el.isContentEditable;
+    if (tag === 'TEXTAREA' || tag === 'SELECT') return true;
+    if (tag === 'INPUT') {
+      const type = String(el.type || 'text').toLowerCase();
+      return TEXT_INPUT_TYPES.has(type);
+    }
+    return false;
+  }
+
+  function isInteractiveControl(el) {
+    if (!el) return false;
+    const tag = el.tagName;
+    if (tag === 'BUTTON' || tag === 'A') return true;
+    if (tag === 'INPUT') {
+      const type = String(el.type || '').toLowerCase();
+      return type === 'checkbox' || type === 'radio' || type === 'button' || type === 'submit';
+    }
+    const role = el.getAttribute && el.getAttribute('role');
+    return role === 'button' || role === 'menuitem' || role === 'tab' || role === 'radio';
   }
 
   function videoFingerprint(file) {
@@ -188,10 +226,12 @@
     return `${file.name}__${file.size}__${file.lastModified || 0}`;
   }
 
-  // LocalStorage persistence for review sessions
+  // LocalStorage persistence with clean pruning & quota recovery
   const SESSION_PREFIX = 'cutmark_v1:session:';
+  const PLAYHEAD_PREFIX = 'cutmark_v1:playhead:';
   const INDEX_KEY = 'cutmark_v1:index';
   const PREFS_KEY = 'cutmark_v1:prefs';
+  const MAX_SAVED_SESSIONS = 16;
 
   function readJson(key, fallback) {
     try {
@@ -199,6 +239,14 @@
       return raw ? JSON.parse(raw) : fallback;
     } catch {
       return fallback;
+    }
+  }
+
+  function safeRemove(key) {
+    try {
+      localStorage.removeItem(key);
+    } catch {
+      // ignore
     }
   }
 
@@ -218,12 +266,40 @@
 
   function loadSession(fingerprint) {
     if (!fingerprint) return null;
-    return readJson(`${SESSION_PREFIX}${fingerprint}`, null);
+    const data = readJson(`${SESSION_PREFIX}${fingerprint}`, null);
+    if (!data) return null;
+    const ph = readJson(`${PLAYHEAD_PREFIX}${fingerprint}`, null);
+    if (ph && typeof ph.frame === 'number') {
+      data.prefs = { ...(data.prefs || {}), frame: ph.frame };
+    }
+    return data;
+  }
+
+  /**
+   * Look up the most recently updated saved session matching an exact videoName
+   * (useful when a video is re-exported with the same filename).
+   */
+  function findSessionByFileName(videoName, excludeFingerprint) {
+    if (!videoName) return null;
+    const lower = videoName.toLowerCase();
+    const idx = listSavedSessions();
+    const match = idx.find(
+      (item) =>
+        item.fingerprint !== excludeFingerprint &&
+        typeof item.videoName === 'string' &&
+        item.videoName.toLowerCase() === lower &&
+        item.noteCount > 0,
+    );
+    return match ? loadSession(match.fingerprint) : null;
+  }
+
+  function savePlayhead(fingerprint, frame) {
+    if (!fingerprint || !Number.isFinite(frame)) return;
+    writeJson(`${PLAYHEAD_PREFIX}${fingerprint}`, { frame: Math.max(0, Math.round(frame)) });
   }
 
   function saveSession(fingerprint, sessionData) {
     if (!fingerprint || !sessionData) return false;
-    // Strip heavy thumbnail data URLs before persisting to localStorage to stay well under quota
     const leanNotes = (sessionData.notes || []).map((n) => {
       const copy = { ...n };
       delete copy._thumbUrl;
@@ -245,7 +321,25 @@
       updatedAt: new Date().toISOString(),
     };
 
-    const ok = writeJson(`${SESSION_PREFIX}${fingerprint}`, toStore);
+    const sessionKey = `${SESSION_PREFIX}${fingerprint}`;
+    let ok = writeJson(sessionKey, toStore);
+
+    // On QuotaExceededError, evict oldest non-current sessions and retry
+    if (!ok) {
+      const existing = listSavedSessions();
+      let evictedAny = false;
+      while (!ok && existing.length > 0) {
+        const oldest = existing.pop();
+        if (oldest && oldest.fingerprint && oldest.fingerprint !== fingerprint) {
+          safeRemove(`${SESSION_PREFIX}${oldest.fingerprint}`);
+          safeRemove(`${PLAYHEAD_PREFIX}${oldest.fingerprint}`);
+          evictedAny = true;
+          ok = writeJson(sessionKey, toStore);
+        }
+      }
+      if (evictedAny) writeJson(INDEX_KEY, existing);
+    }
+
     if (ok) {
       const idx = listSavedSessions().filter((item) => item.fingerprint !== fingerprint);
       idx.unshift({
@@ -257,39 +351,158 @@
         openCount: leanNotes.filter((n) => n.status === 'open').length,
         updatedAt: toStore.updatedAt,
       });
-      writeJson(INDEX_KEY, idx.slice(0, 16));
+      // Cleanly remove evicted session data so localStorage never leaks quota
+      const kept = idx.slice(0, MAX_SAVED_SESSIONS);
+      const evicted = idx.slice(MAX_SAVED_SESSIONS);
+      for (const item of evicted) {
+        if (item && item.fingerprint) {
+          safeRemove(`${SESSION_PREFIX}${item.fingerprint}`);
+          safeRemove(`${PLAYHEAD_PREFIX}${item.fingerprint}`);
+        }
+      }
+      writeJson(INDEX_KEY, kept);
     }
     return ok;
   }
 
   function deleteSavedSession(fingerprint) {
     if (!fingerprint) return;
-    try {
-      localStorage.removeItem(`${SESSION_PREFIX}${fingerprint}`);
-    } catch {
-      // ignore
-    }
+    safeRemove(`${SESSION_PREFIX}${fingerprint}`);
+    safeRemove(`${PLAYHEAD_PREFIX}${fingerprint}`);
     const idx = listSavedSessions().filter((item) => item.fingerprint !== fingerprint);
     writeJson(INDEX_KEY, idx);
   }
 
   function loadGlobalPrefs() {
-    return readJson(PREFS_KEY, {});
+    const raw = readJson(PREFS_KEY, {});
+    return {
+      ...raw,
+      uiMode: raw.uiMode === 'advanced' ? 'advanced' : 'easy',
+      resumeAfterAdd: Boolean(raw.resumeAfterAdd),
+      sidebarWidth: Number.isFinite(Number(raw.sidebarWidth)) ? clamp(Number(raw.sidebarWidth), 300, 520) : null,
+    };
   }
 
   function saveGlobalPrefs(patch) {
-    const cur = loadGlobalPrefs();
+    const cur = readJson(PREFS_KEY, {});
     writeJson(PREFS_KEY, { ...cur, ...patch });
+  }
+
+  /**
+   * Validate and sanitize imported note objects from a session JSON file.
+   */
+  function normalizeImportedNotes(rawNotes, maxFrame) {
+    if (!Array.isArray(rawNotes)) return null;
+    const validPrio = new Set(Cutmark.PRIORITIES.map((p) => p.id));
+    const validCat = new Set(Cutmark.CATEGORIES.map((c) => c.id));
+    const validStatus = new Set(Cutmark.STATUSES.map((s) => s.id));
+    const validTools = new Set(['pen', 'arrow', 'rect', 'ellipse', 'text']);
+    const seenIds = new Set();
+    const limit = Number.isFinite(maxFrame) ? maxFrame : Infinity;
+
+    return rawNotes
+      .filter((n) => n && typeof n === 'object')
+      .map((n) => {
+        let id = typeof n.id === 'string' && n.id.trim() ? n.id.trim() : uid();
+        if (seenIds.has(id)) id = uid();
+        seenIds.add(id);
+
+        const rawFrame = Number(n.frame);
+        const frame = Number.isFinite(rawFrame) ? clamp(Math.round(rawFrame), 0, limit) : 0;
+
+        const rawEnd = n.endFrame !== undefined ? n.endFrame : n.end_frame;
+        let endFrame = null;
+        if (rawEnd !== null && rawEnd !== undefined && rawEnd !== '') {
+          const parsedEnd = Number(rawEnd);
+          if (Number.isFinite(parsedEnd)) {
+            const clampedEnd = clamp(Math.round(parsedEnd), 0, limit);
+            if (clampedEnd > frame) endFrame = clampedEnd;
+          }
+        }
+
+        const rawPrio = n.priority ?? n.severity;
+        const priority = validPrio.has(rawPrio) ? rawPrio : 'should';
+        const category = validCat.has(n.category) ? n.category : 'other';
+        const status = validStatus.has(n.status) ? n.status : 'open';
+
+        const strokes = Array.isArray(n.strokes)
+          ? n.strokes
+              .filter((s) => s && typeof s === 'object' && validTools.has(s.tool) && Array.isArray(s.points))
+              .map((s) => {
+                const pts = s.points
+                  .filter((p) => Array.isArray(p) && p.length >= 2 && Number.isFinite(Number(p[0])) && Number.isFinite(Number(p[1])))
+                  .map((p) => [clamp(Number(p[0]), 0, 1), clamp(Number(p[1]), 0, 1)]);
+                const out = {
+                  tool: s.tool,
+                  color: typeof s.color === 'string' && s.color.trim() ? s.color.trim() : '#ff453a',
+                  width: Number.isFinite(Number(s.width)) && Number(s.width) > 0 ? Number(s.width) : 0.006,
+                  points: pts,
+                };
+                if (s.tool === 'text') out.text = typeof s.text === 'string' ? s.text : '';
+                return out;
+              })
+              .filter((s) => s.points.length > 0)
+          : [];
+
+        const replies = Array.isArray(n.replies)
+          ? n.replies
+              .filter((r) => r && typeof r === 'object' && typeof r.text === 'string' && r.text.trim())
+              .map((r) => ({
+                author: typeof r.author === 'string' && r.author.trim() ? r.author.trim() : 'Reviewer',
+                text: r.text.trim(),
+                createdAt: r.createdAt || r.created || new Date().toISOString(),
+              }))
+          : [];
+
+        return {
+          id,
+          frame,
+          endFrame,
+          text: typeof n.text === 'string' ? n.text : '',
+          priority,
+          category,
+          status,
+          strokes,
+          replies,
+          createdAt: n.createdAt || n.created || new Date().toISOString(),
+        };
+      });
+  }
+
+  async function copyTextToClipboard(text) {
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      try {
+        await navigator.clipboard.writeText(text);
+        return true;
+      } catch {
+        // fallback below
+      }
+    }
+    const ta = document.createElement('textarea');
+    ta.value = text;
+    ta.style.position = 'fixed';
+    ta.style.opacity = '0';
+    document.body.appendChild(ta);
+    ta.select();
+    let ok = false;
+    try {
+      ok = document.execCommand('copy');
+    } catch {
+      ok = false;
+    }
+    ta.remove();
+    return ok;
   }
 
   Cutmark.utils = {
     clamp,
     uid,
     escapeHtml,
+    noteEasyKind,
+    noteDisplayColor,
     formatTimecode,
     formatTimecodeFilename,
     formatDuration,
-    formatSecondsPrecise,
     formatFileSize,
     formatFps,
     parseTimecode,
@@ -297,12 +510,17 @@
     formatShortDate,
     formatShortTime,
     isEditableElement,
+    isInteractiveControl,
     videoFingerprint,
     listSavedSessions,
     loadSession,
+    findSessionByFileName,
+    savePlayhead,
     saveSession,
     deleteSavedSession,
     loadGlobalPrefs,
     saveGlobalPrefs,
+    normalizeImportedNotes,
+    copyTextToClipboard,
   };
 })(window);
