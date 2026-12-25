@@ -323,7 +323,11 @@
       if (bytes.length < 22) return null;
 
       const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-      const targetLower = targetFilename.replace(/\\/g, '/').replace(/^\/+/, '').toLowerCase();
+      const targetLower = targetFilename
+        .replace(/\\/g, '/')
+        .replace(/^\/+/, '')
+        .replace(/^(?:\.\/)+/, '')
+        .toLowerCase();
       if (!targetLower) return null;
 
       // Scan backwards for End of Central Directory (0x06054b50), up to 65,557 bytes from end
@@ -404,7 +408,10 @@
         // Reject encrypted entries
         if ((flags & 0x0001) !== 0) continue;
 
-        const normalizedName = rawName.replace(/\\/g, '/').replace(/^\/+/, '');
+        const normalizedName = rawName
+          .replace(/\\/g, '/')
+          .replace(/^\/+/, '')
+          .replace(/^(?:\.\/)+/, '');
         const lowerName = normalizedName.toLowerCase();
 
         if (lowerName.startsWith('__macosx/') || lowerName.includes('/__macosx/')) {

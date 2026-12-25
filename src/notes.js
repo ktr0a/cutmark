@@ -63,6 +63,7 @@
       this.onClearRange = opts.onClearRange || (() => {});
       this.onLoadEditRange = opts.onLoadEditRange || (() => {});
       this.onRestoreEditRange = opts.onRestoreEditRange || (() => {});
+      this.onRippleUndo = opts.onRippleUndo || (() => {});
       this.onNotify = opts.onNotify || (() => {});
 
       this.uiMode = opts.initialMode === 'advanced' ? 'advanced' : 'easy';
@@ -144,6 +145,10 @@
       );
     }
 
+    hasPendingUndo() {
+      return Boolean(this._deletedNote || this._rippleUndoSnapshot);
+    }
+
     setReviewerName(name) {
       this.reviewerName = typeof name === 'string' ? name.trim().slice(0, 32) : '';
     }
@@ -152,7 +157,50 @@
       this.startTcFrames = Math.max(0, Math.round(Number(startTcFrames) || 0));
       this.dropFrame = Boolean(dropFrame);
       this._renderStampChip();
+      this._renderPreservingDrafts();
+    }
+
+    _renderPreservingDrafts() {
+      const editForm = this.editingNoteId ? this.el.list.querySelector('.nc-edit-form') : null;
+      const savedEdit = editForm
+        ? {
+            text: editForm.querySelector('.nc-edit-text')?.value ?? null,
+            priority: editForm.querySelector('[name="priority"]')?.value ?? null,
+            category: editForm.querySelector('[name="category"]')?.value ?? null,
+            status: editForm.querySelector('[name="status"]')?.value ?? null,
+          }
+        : null;
+      const replyInp = this.replyingNoteId ? this.el.list.querySelector('.nc-reply-input') : null;
+      const savedReplyDraft = replyInp ? replyInp.value : null;
+
       this.renderList();
+
+      if (savedEdit && this.editingNoteId) {
+        const nextForm = this.el.list.querySelector('.nc-edit-form');
+        if (nextForm) {
+          const nextTa = nextForm.querySelector('.nc-edit-text');
+          if (nextTa && savedEdit.text !== null) {
+            nextTa.value = savedEdit.text;
+            autoGrowTextarea(nextTa, 58, 160);
+          }
+          if (savedEdit.priority !== null) {
+            const sel = nextForm.querySelector('[name="priority"]');
+            if (sel) sel.value = savedEdit.priority;
+          }
+          if (savedEdit.category !== null) {
+            const sel = nextForm.querySelector('[name="category"]');
+            if (sel) sel.value = savedEdit.category;
+          }
+          if (savedEdit.status !== null) {
+            const sel = nextForm.querySelector('[name="status"]');
+            if (sel) sel.value = savedEdit.status;
+          }
+        }
+      }
+      if (savedReplyDraft !== null && this.replyingNoteId) {
+        const nextInp = this.el.list.querySelector('.nc-reply-input');
+        if (nextInp) nextInp.value = savedReplyDraft;
+      }
     }
 
     _fmtTc(frame) {
@@ -210,30 +258,13 @@
       const next = mode === 'advanced' ? 'advanced' : 'easy';
       if (this.uiMode === next) return;
 
-      const editTa = this.editingNoteId ? this.el.list.querySelector('.nc-edit-text') : null;
-      const savedEditDraft = editTa ? editTa.value : null;
-      const replyInp = this.replyingNoteId ? this.el.list.querySelector('.nc-reply-input') : null;
-      const savedReplyDraft = replyInp ? replyInp.value : null;
-
       this.uiMode = next;
       this.advMetaOpen = false;
       this._invalidateFilterCache();
       this._syncModeUi();
       this._syncFilterUi();
       this._guardEditVisibility();
-      this.renderList();
-
-      if (savedEditDraft !== null) {
-        const nextTa = this.el.list.querySelector('.nc-edit-text');
-        if (nextTa) {
-          nextTa.value = savedEditDraft;
-          autoGrowTextarea(nextTa, 58, 160);
-        }
-      }
-      if (savedReplyDraft !== null) {
-        const nextInp = this.el.list.querySelector('.nc-reply-input');
-        if (nextInp) nextInp.value = savedReplyDraft;
-      }
+      this._renderPreservingDrafts();
 
       this.onFiltersChanged(this.getSerializableFilters(), this.getFilteredNotes());
     }
@@ -400,7 +431,7 @@
 
       this._invalidateFilterCache();
       this._renderStampChip();
-      this.renderList();
+      this._renderPreservingDrafts();
     }
 
     /**
@@ -460,17 +491,17 @@
       if (shifted > 0) {
         this.notes = this._sortNotes(this.notes);
         this._invalidateFilterCache();
-        this.renderList();
-        this._showRippleUndo(snapshot, delta);
+        this._renderPreservingDrafts();
+        this._showRippleUndo(snapshot, delta, fromFrame);
         this.onDataChanged({ persist: true, needsRehydrate: true });
       }
       return shifted;
     }
 
-    _showRippleUndo(snapshot, delta) {
+    _showRippleUndo(snapshot, delta, fromFrame) {
       if (this._deletedNote) revokeThumbUrl(this._deletedNote);
       this._deletedNote = null;
-      this._rippleUndoSnapshot = snapshot;
+      this._rippleUndoSnapshot = { entries: snapshot, delta, fromFrame };
       const sign = delta > 0 ? '+' : '';
       this.el.undoText.textContent = `Shifted ${snapshot.length} ${snapshot.length === 1 ? 'note' : 'notes'} (${sign}${delta}f)`;
       this.el.undoBanner.classList.remove('hidden');
@@ -480,9 +511,9 @@
 
     _undoRippleShift() {
       const snap = this._rippleUndoSnapshot;
-      if (!snap || !snap.length) return;
+      if (!snap || !Array.isArray(snap.entries) || !snap.entries.length) return;
       this._hideUndo();
-      const map = new Map(snap.map((s) => [s.id, s]));
+      const map = new Map(snap.entries.map((s) => [s.id, s]));
       for (const n of this.notes) {
         const orig = map.get(n.id);
         if (orig) {
@@ -498,7 +529,8 @@
       }
       this.notes = this._sortNotes(this.notes);
       this._invalidateFilterCache();
-      this.renderList();
+      this._renderPreservingDrafts();
+      this.onRippleUndo(snap.delta, snap.fromFrame);
       this.onDataChanged({ persist: true, needsRehydrate: true });
       this.onNotify('Ripple-shift undone');
     }
@@ -1092,6 +1124,7 @@
       this.notes = this.notes.filter((n) => n.id !== note.id);
       this._invalidateFilterCache();
       if (this.activeNoteId === note.id) this.activeNoteId = null;
+      if (this.replyingNoteId === note.id) this.replyingNoteId = null;
       if (this.editingNoteId === note.id) {
         this.stopDrawingMode();
         this.editingNoteId = null;
@@ -1623,9 +1656,10 @@
             return;
           }
 
-          const nextPriority = this.uiMode === 'advanced' ? e.target.querySelector('[name="priority"]').value : null;
-          const nextCategory = this.uiMode === 'advanced' ? e.target.querySelector('[name="category"]').value : null;
-          const nextStatus = this.uiMode === 'advanced' ? e.target.querySelector('[name="status"]').value : null;
+          const wasEasy = this.uiMode === 'easy';
+          const nextPriority = !wasEasy ? e.target.querySelector('[name="priority"]')?.value : null;
+          const nextCategory = !wasEasy ? e.target.querySelector('[name="category"]')?.value : null;
+          const nextStatus = !wasEasy ? e.target.querySelector('[name="status"]')?.value : null;
           const nextFrame = this.editFrame;
           const nextEndFrame = this.editEndFrame;
           const nextStrokes = this.editStrokes.map((s) => ({
@@ -1653,7 +1687,7 @@
             note.frame = nextFrame;
             note.endFrame = nextEndFrame;
 
-            if (this.uiMode === 'easy') {
+            if (wasEasy) {
               if (this.editEasyKindTouched) {
                 if (this.editEasyKind === 'praise') {
                   note.priority = 'praise';
@@ -1662,9 +1696,9 @@
                 }
               }
             } else {
-              note.priority = nextPriority;
-              note.category = nextCategory;
-              note.status = nextStatus;
+              if (nextPriority) note.priority = nextPriority;
+              if (nextCategory) note.category = nextCategory;
+              if (nextStatus) note.status = nextStatus;
             }
 
             note.strokes = nextStrokes;

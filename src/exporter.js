@@ -1,4 +1,4 @@
-/* Cutmark — offline ZIP review package exporter, NLE markers (EDL/XML/CSV), Copy Markdown, and interactive review.html */
+/* Cutmark — offline ZIP review package exporter, NLE markers (EDL/XML/FCPXML/CSV), Copy Markdown, standalone HTML, and interactive review.html */
 (function (global) {
   'use strict';
 
@@ -165,6 +165,7 @@
   function summarizeDrawing(strokes, sanitizer) {
     if (!Array.isArray(strokes) || strokes.length === 0) return '';
     const clean = typeof sanitizer === 'function' ? sanitizer : (v) => String(v ?? '');
+    const blurCount = strokes.filter((s) => s.tool === 'blur').length;
     const labels = strokes
       .filter((s) => s.tool === 'text' && s.text)
       .map((s) => `"${clean(s.text)}"`);
@@ -174,6 +175,7 @@
     const region = typeof describeStrokeRegion === 'function' ? describeStrokeRegion(strokes) : '';
     const base = `${strokes.length} ${strokes.length === 1 ? 'mark' : 'marks'}${region ? `, ${region}` : ''}`;
     const details = [];
+    if (blurCount) details.push(`${blurCount} ${blurCount === 1 ? 'redact box' : 'redact boxes'}`);
     if (pinNums.length) details.push(`pins: ${pinNums.join(', ')}`);
     if (labels.length) details.push(`labels: ${labels.join(', ')}`);
     return details.length ? `${base} (${details.join('; ')})` : base;
@@ -331,8 +333,19 @@
     return Math.round(val * 1000) / 1000;
   }
 
+  const SEVERITY_RANK = { must: 4, should: 3, nice: 2, praise: 1 };
+
+  function noteSeverityRank(note, simple) {
+    if (simple) {
+      return noteEasyKind(note) === 'praise' ? 1 : 3;
+    }
+    return (note && SEVERITY_RANK[note.priority]) || SEVERITY_RANK.should;
+  }
+
   /**
    * Standard CMX 3600 EDL with DaVinci Resolve / Premiere compatible markers.
+   * Same-frame notes are merged into a single CMX 3600 event so DaVinci Resolve
+   * never silently drops a second marker sharing the same record timecode.
    */
   function buildEdlMarkers(meta, notes, roundTitle, uiMode, opts = {}) {
     const safeMeta = meta || {};
@@ -351,52 +364,81 @@
     lines.push(`FCM: ${isDropFrame ? 'DROP FRAME' : 'NON-DROP FRAME'}`);
     lines.push('');
 
-    sorted.forEach((n, idx) => {
-      const eventNum = String((idx % 999) + 1).padStart(3, '0');
-      const num = String(idx + 1).padStart(padWidth, '0');
-      const isRange = n.endFrame !== null && n.endFrame !== undefined && n.endFrame > n.frame;
+    // Group sorted notes sharing the exact same startFrame
+    const groups = [];
+    for (let idx = 0; idx < sorted.length; idx++) {
+      const n = sorted[idx];
       const startFrame = Math.max(0, Math.round(n.frame || 0));
-      const durationFrames = isRange ? Math.max(1, Math.round(n.endFrame) - startFrame + 1) : 1;
+      const last = groups.length ? groups[groups.length - 1] : null;
+      if (last && last.startFrame === startFrame) {
+        last.items.push({ note: n, idx });
+      } else {
+        groups.push({ startFrame, items: [{ note: n, idx }] });
+      }
+    }
+
+    groups.forEach((group, groupIdx) => {
+      const eventNum = String((groupIdx % 999) + 1).padStart(3, '0');
+      const startFrame = group.startFrame;
       // Always emit 1-frame CMX 3600 events so overlapping range notes never violate chronological record TC
       const outFrame = startFrame + 1;
-
       const inTc = formatSmpteTimecode(startFrame, fps, { dropFrame: isDropFrame, offsetFrames });
       const outTc = formatSmpteTimecode(outFrame, fps, { dropFrame: isDropFrame, offsetFrames });
-      const color = noteMarkerColor(n, simple);
-      const primaryLabel = simple
-        ? noteEasyKind(n) === 'praise'
-          ? 'Praise'
-          : 'Change'
-        : (Cutmark.PRIORITY_MAP[n.priority] || Cutmark.PRIORITY_MAP.should).label;
 
-      const markerName = sanitizeEdlText(`#${num} ${primaryLabel}`);
-      const bodyParts = [];
-      if (n.category && n.category !== 'other') {
-        const catLabel = n.category[0].toUpperCase() + n.category.slice(1);
-        bodyParts.push(`[${sanitizeEdlText(catLabel)}]`);
-      }
-      bodyParts.push(sanitizeEdlText(n.text || '(drawing only)'));
-      const drawSummary = summarizeDrawing(n.strokes, sanitizeEdlText);
-      if (drawSummary) {
-        bodyParts.push(`[${sanitizeEdlText(drawSummary)}]`);
-      }
-      if (Array.isArray(n.replies) && n.replies.length) {
-        const flattenedReplies = n.replies
-          .map((r) => {
-            const author = sanitizeEdlText(r.author || 'Reply') || 'Reply';
-            const rText = sanitizeEdlText(r.text || '');
-            return rText ? `${author}: ${rText}` : '';
-          })
-          .filter(Boolean)
-          .join('; ');
-        if (flattenedReplies) {
-          bodyParts.push(`(Replies: ${flattenedReplies})`);
+      let topNote = group.items[0].note;
+      let topRank = noteSeverityRank(topNote, simple);
+      let maxDuration = 1;
+      const descriptions = [];
+
+      for (const { note: n, idx } of group.items) {
+        const num = String(idx + 1).padStart(padWidth, '0');
+        const isRange = n.endFrame !== null && n.endFrame !== undefined && n.endFrame > n.frame;
+        const durationFrames = isRange ? Math.max(1, Math.round(n.endFrame) - startFrame + 1) : 1;
+        if (durationFrames > maxDuration) maxDuration = durationFrames;
+
+        const rank = noteSeverityRank(n, simple);
+        if (rank > topRank) {
+          topRank = rank;
+          topNote = n;
         }
+
+        const primaryLabel = simple
+          ? noteEasyKind(n) === 'praise'
+            ? 'Praise'
+            : 'Change'
+          : (Cutmark.PRIORITY_MAP[n.priority] || Cutmark.PRIORITY_MAP.should).label;
+
+        const bodyParts = [`#${num} ${primaryLabel}`];
+        if (n.category && n.category !== 'other') {
+          const catLabel = n.category[0].toUpperCase() + n.category.slice(1);
+          bodyParts.push(`[${sanitizeEdlText(catLabel)}]`);
+        }
+        bodyParts.push(sanitizeEdlText(n.text || '(drawing only)'));
+        const drawSummary = summarizeDrawing(n.strokes, sanitizeEdlText);
+        if (drawSummary) {
+          bodyParts.push(`[${sanitizeEdlText(drawSummary)}]`);
+        }
+        if (Array.isArray(n.replies) && n.replies.length) {
+          const flattenedReplies = n.replies
+            .map((r) => {
+              const author = sanitizeEdlText(r.author || 'Reply') || 'Reply';
+              const rText = sanitizeEdlText(r.text || '');
+              return rText ? `${author}: ${rText}` : '';
+            })
+            .filter(Boolean)
+            .join('; ');
+          if (flattenedReplies) {
+            bodyParts.push(`(Replies: ${flattenedReplies})`);
+          }
+        }
+        descriptions.push(sanitizeEdlText(bodyParts.join(' ')));
       }
-      const commentBody = sanitizeEdlText(bodyParts.join(' '));
+
+      const color = noteMarkerColor(topNote, simple);
+      const joinedDesc = sanitizeEdlText(descriptions.join(' / '));
 
       lines.push(`${eventNum}  001      V     C        ${inTc} ${outTc} ${inTc} ${outTc}`);
-      lines.push(` ${commentBody} |C:${color.resolve} |M:${markerName} |D:${durationFrames}`);
+      lines.push(` ${joinedDesc} |C:${color.resolve} |M:${joinedDesc} |D:${maxDuration}`);
       lines.push(`* FROM CLIP NAME: ${clipName}`);
       lines.push('');
     });
@@ -405,7 +447,7 @@
   }
 
   /**
-   * Premiere Pro / FCP7 XMEML v4 sequence marker generator.
+   * Premiere Pro / FCP7 XMEML v4 sequence marker generator with grounded reference clip.
    */
   function buildXmlMarkers(meta, notes, roundTitle, uiMode, opts = {}) {
     const safeMeta = meta || {};
@@ -466,7 +508,45 @@
       `            <height>${height}</height>`,
       '          </samplecharacteristics>',
       '        </format>',
-      '        <track></track>',
+      '        <track>',
+      '          <clipitem id="clipitem-1">',
+      `            <name>${escapeXml(videoName)}</name>`,
+      `            <duration>${seqDuration}</duration>`,
+      '            <rate>',
+      `              <timebase>${timebase}</timebase>`,
+      `              <ntsc>${ntsc ? 'TRUE' : 'FALSE'}</ntsc>`,
+      '            </rate>',
+      '            <start>0</start>',
+      `            <end>${seqDuration}</end>`,
+      '            <in>0</in>',
+      `            <out>${seqDuration}</out>`,
+      '            <file id="file-1">',
+      `              <name>${escapeXml(videoName)}</name>`,
+      `              <duration>${seqDuration}</duration>`,
+      '              <rate>',
+      `                <timebase>${timebase}</timebase>`,
+      `                <ntsc>${ntsc ? 'TRUE' : 'FALSE'}</ntsc>`,
+      '              </rate>',
+      '              <timecode>',
+      '                <rate>',
+      `                  <timebase>${timebase}</timebase>`,
+      `                  <ntsc>${ntsc ? 'TRUE' : 'FALSE'}</ntsc>`,
+      '                </rate>',
+      `                <string>${escapeXml(startTcStr)}</string>`,
+      `                <frame>${offsetFrames}</frame>`,
+      `                <displayformat>${isDropFrame ? 'DF' : 'NDF'}</displayformat>`,
+      '              </timecode>',
+      '              <media>',
+      '                <video>',
+      '                  <samplecharacteristics>',
+      `                    <width>${width}</width>`,
+      `                    <height>${height}</height>`,
+      '                  </samplecharacteristics>',
+      '                </video>',
+      '              </media>',
+      '            </file>',
+      '          </clipitem>',
+      '        </track>',
       '      </video>',
       '    </media>',
     ];
@@ -514,6 +594,139 @@
 
     lines.push('  </sequence>');
     lines.push('</xmeml>');
+    return lines.join('\n');
+  }
+
+  function getFcpxmlFrameRate(fps) {
+    const f = Number(fps) > 0 ? Number(fps) : 30;
+    const presets = [
+      { target: 24000 / 1001, num: 1001, den: 24000 },
+      { target: 24, num: 100, den: 2400 },
+      { target: 25, num: 100, den: 2500 },
+      { target: 30000 / 1001, num: 1001, den: 30000 },
+      { target: 30, num: 100, den: 3000 },
+      { target: 50, num: 100, den: 5000 },
+      { target: 60000 / 1001, num: 1001, den: 60000 },
+      { target: 60, num: 100, den: 6000 },
+    ];
+    for (const p of presets) {
+      if (Math.abs(f - p.target) < 0.015) {
+        return { num: p.num, den: p.den, frameDuration: `${p.num}/${p.den}s` };
+      }
+    }
+    const rounded = Math.max(1, Math.round(f));
+    return { num: 1, den: rounded, frameDuration: `1/${rounded}s` };
+  }
+
+  function fcpxmlFramesToTime(frames, rate) {
+    const f = Math.max(0, Math.round(Number(frames) || 0));
+    if (f === 0) return '0s';
+    return `${f * rate.num}/${rate.den}s`;
+  }
+
+  /**
+   * Final Cut Pro X FCPXML v1.10 marker exporter with exact rational time fractions.
+   * Accepts either (meta, notes, roundTitle, opts) or (meta, notes, roundTitle, uiMode, opts).
+   */
+  function buildFcpxmlMarkers(meta, notes, roundTitle, uiModeOrOpts, maybeOpts) {
+    const safeMeta = meta || {};
+    let uiMode;
+    let opts = {};
+    if (typeof uiModeOrOpts === 'string') {
+      uiMode = uiModeOrOpts;
+      opts = maybeOpts && typeof maybeOpts === 'object' ? maybeOpts : {};
+    } else if (uiModeOrOpts && typeof uiModeOrOpts === 'object') {
+      opts = uiModeOrOpts;
+      uiMode = typeof opts.uiMode === 'string' ? opts.uiMode : undefined;
+    }
+
+    const fps = Number(safeMeta.fps) > 0 ? Number(safeMeta.fps) : 30;
+    const rate = getFcpxmlFrameRate(fps);
+    const { isDropFrame, offsetFrames } = resolveTimecodeOptions(fps, opts);
+    const sorted = sortNotesForExport(notes || []);
+    const simple = usesSimpleBreakdown(sorted, uiMode);
+    const padWidth = Math.max(2, String(sorted.length).length);
+
+    const videoName = sanitizeLine(safeMeta.videoName || 'Untitled video') || 'Untitled video';
+    const cleanRound = sanitizeLine(roundTitle || '');
+    const projectName = cleanRound ? `${videoName} - ${cleanRound}` : videoName;
+
+    let maxOut = 0;
+    for (const n of sorted) {
+      const startF = Math.max(0, Math.round(n.frame || 0));
+      const isRange = n.endFrame !== null && n.endFrame !== undefined && n.endFrame > n.frame;
+      const endOut = isRange ? Math.round(n.endFrame) + 1 : startF;
+      if (endOut > maxOut) maxOut = endOut;
+    }
+    const metaDurFrames =
+      Number.isFinite(Number(safeMeta.duration)) && Number(safeMeta.duration) > 0
+        ? Math.ceil(Number(safeMeta.duration) * fps)
+        : 0;
+    const seqDurationFrames = Math.max(1, metaDurFrames, maxOut + 1);
+    const seqDurationStr = fcpxmlFramesToTime(seqDurationFrames, rate);
+    const tcStartStr = fcpxmlFramesToTime(offsetFrames, rate);
+    const width = Number.isFinite(Number(safeMeta.width)) && Number(safeMeta.width) > 0 ? Math.round(safeMeta.width) : 1920;
+    const height = Number.isFinite(Number(safeMeta.height)) && Number(safeMeta.height) > 0 ? Math.round(safeMeta.height) : 1080;
+
+    const lines = [
+      '<?xml version="1.0" encoding="UTF-8"?>',
+      '<!DOCTYPE fcpxml>',
+      '<fcpxml version="1.10">',
+      '  <resources>',
+      `    <format id="r1" frameDuration="${rate.frameDuration}" width="${width}" height="${height}"/>`,
+      '  </resources>',
+      '  <library>',
+      '    <event name="Cutmark Review">',
+      `      <project name="${escapeXml(projectName)}">`,
+      `        <sequence format="r1" duration="${seqDurationStr}" tcStart="${tcStartStr}" tcFormat="${isDropFrame ? 'DF' : 'NDF'}">`,
+      '          <spine>',
+      `            <gap name="${escapeXml(videoName)}" offset="0s" duration="${seqDurationStr}" start="${tcStartStr}">`,
+    ];
+
+    sorted.forEach((n, idx) => {
+      const num = String(idx + 1).padStart(padWidth, '0');
+      const startFrame = Math.max(0, Math.round(n.frame || 0));
+      const isRange = n.endFrame !== null && n.endFrame !== undefined && n.endFrame > n.frame;
+      const durationFrames = isRange ? Math.max(1, Math.round(n.endFrame) - startFrame + 1) : 1;
+
+      const markerStartStr = fcpxmlFramesToTime(offsetFrames + startFrame, rate);
+      const markerDurStr = fcpxmlFramesToTime(durationFrames, rate);
+
+      const primaryLabel = simple
+        ? noteEasyKind(n) === 'praise'
+          ? 'Praise'
+          : 'Change'
+        : (Cutmark.PRIORITY_MAP[n.priority] || Cutmark.PRIORITY_MAP.should).label;
+      const markerValue = `#${num} ${primaryLabel}`;
+
+      const noteParts = [];
+      if (n.category && n.category !== 'other') {
+        noteParts.push(`[${n.category[0].toUpperCase() + n.category.slice(1)}]`);
+      }
+      noteParts.push(n.text ? sanitizeLine(n.text) : '(drawing only)');
+      const drawSummary = summarizeDrawing(n.strokes, sanitizeLine);
+      if (drawSummary) noteParts.push(`Drawing: ${drawSummary}`);
+      if (Array.isArray(n.replies) && n.replies.length) {
+        const repStr = n.replies
+          .map((r) => `${sanitizeLine(r.author || 'Reply') || 'Reply'}: ${sanitizeLine(r.text || '')}`)
+          .filter(Boolean)
+          .join(' | ');
+        if (repStr) noteParts.push(`Replies: ${repStr}`);
+      }
+      const completedAttr = n.status === 'resolved' ? ' completed="1"' : '';
+
+      lines.push(
+        `              <marker start="${markerStartStr}" duration="${markerDurStr}" value="${escapeXml(markerValue)}" note="${escapeXml(noteParts.join(' '))}"${completedAttr}/>`,
+      );
+    });
+
+    lines.push('            </gap>');
+    lines.push('          </spine>');
+    lines.push('        </sequence>');
+    lines.push('      </project>');
+    lines.push('    </event>');
+    lines.push('  </library>');
+    lines.push('</fcpxml>');
     return lines.join('\n');
   }
 
@@ -623,13 +836,15 @@
     notes.forEach((n, idx) => {
       const num = String(idx + 1).padStart(padWidth, '0');
       const startTc = formatSessionTimecode(n.frame, fps, { startTcFrames, dropFrame: isDropFrame });
+      const startSec = (n.frame / fps).toFixed(2);
       const isRange = n.endFrame !== null && n.endFrame !== undefined && n.endFrame > n.frame;
-      let timing = `${startTc} (frame #${n.frame})`;
+      let timing = `${startTc} (frame #${n.frame}, t=${startSec}s)`;
       if (isRange) {
         const endTc = formatSessionTimecode(n.endFrame, fps, { startTcFrames, dropFrame: isDropFrame });
+        const endSec = (n.endFrame / fps).toFixed(2);
         const spanFrames = n.endFrame - n.frame + 1;
         const spanSec = (spanFrames / fps).toFixed(2);
-        timing = `${startTc}–${endTc} (frames #${n.frame}–#${n.endFrame}, ${spanSec}s)`;
+        timing = `${startTc}–${endTc} (frames #${n.frame}–#${n.endFrame}, t=${startSec}s–${endSec}s, ${spanSec}s)`;
       }
 
       const tags = formatNoteBadgeText(n, simple).map((t) => `**${t}**`).join(' | ');
@@ -638,8 +853,10 @@
       lines.push(tags);
       const drawSummary = summarizeDrawing(n.strokes, sanitizeMdInline);
       if (drawSummary) {
+        const bounds = typeof computeStrokesBounds === 'function' ? computeStrokesBounds(n.strokes) : null;
+        const bboxSuffix = bounds ? ` · bbox=[${bounds.join(',')}]` : '';
         lines.push('');
-        lines.push(`**Drawing:** ${drawSummary}`);
+        lines.push(`**Drawing:** ${drawSummary}${bboxSuffix}`);
       }
       lines.push('');
       lines.push(n.text ? n.text : '_(drawing only)_');
@@ -799,12 +1016,52 @@
     }
   }
 
+  function bytesToBase64(bytes) {
+    if (!bytes || !bytes.length) return '';
+    let binary = '';
+    const chunkSize = 0x8000;
+    for (let i = 0; i < bytes.length; i += chunkSize) {
+      const sub = bytes.subarray(i, Math.min(i + chunkSize, bytes.length));
+      binary += String.fromCharCode.apply(null, sub);
+    }
+    if (typeof btoa === 'function') {
+      return btoa(binary);
+    }
+    if (typeof Buffer !== 'undefined') {
+      return Buffer.from(bytes).toString('base64');
+    }
+    return '';
+  }
+
+  function jpegBytesToDataUri(bytes) {
+    if (!bytes || !bytes.length) return null;
+    const b64 = bytesToBase64(bytes);
+    return b64 ? `data:image/jpeg;base64,${b64}` : null;
+  }
+
+  function stripDataUrisFromManifest(frameManifest) {
+    if (!frameManifest || typeof frameManifest.entries !== 'function') return frameManifest;
+    const clean = new Map();
+    for (const [id, files] of frameManifest.entries()) {
+      if (!files || typeof files !== 'object') continue;
+      const entry = {
+        clean: typeof files.clean === 'string' && !files.clean.startsWith('data:') ? files.clean : null,
+        annotated: typeof files.annotated === 'string' && !files.annotated.startsWith('data:') ? files.annotated : null,
+        end: typeof files.end === 'string' && !files.end.startsWith('data:') ? files.end : null,
+      };
+      if (entry.clean || entry.annotated || entry.end) {
+        clean.set(id, entry);
+      }
+    }
+    return clean.size > 0 ? clean : null;
+  }
+
   /**
-   * Self-contained Cutmark v5 Studio interactive review sheet bundled inside the ZIP:
-   * - Native Cutmark #0d0e11 surface parity, neutral tabs, full-opacity color-accurate frames
-   * - Inline Editor replies, 'skipped' status preservation, localStorage pruning (>25 keys)
-   * - Keyboard triage (J/K navigate, Space toggle addressed, Escape close/blur)
-   * - Unified SMPTE timecode display & copy, click-to-zoom frame lightbox, updated session.json round-trip
+   * Self-contained Cutmark v6 Studio interactive review sheet (ZIP & standalone single-file HTML):
+   * - Native Cutmark #0d0e11 surface parity, inline 16x16 Cutmark SVG mark, full-contrast checked headers
+   * - Inline header controls (3-state Open/Addressed/Skipped + Reply), editable author name, Edit/Delete local replies
+   * - Keyboard triage with cursor continuity (J/K navigate, Space toggle addressed, Escape close/blur)
+   * - Above-the-fold 400px single-frame cap with full-resolution lightbox, SMPTE copy, updated session.json round-trip
    */
   function buildVisualHtmlReport(meta, notes, general, roundTitle, frameManifest, uiMode, exportedAtIso, opts = {}) {
     const safeMeta = meta || {};
@@ -824,7 +1081,7 @@
       notes,
       general,
       cleanRoundTitle,
-      frameManifest,
+      stripDataUrisFromManifest(frameManifest),
       exportedAt,
       opts,
     );
@@ -849,6 +1106,7 @@
       .map((n, idx) => {
         const num = String(idx + 1).padStart(padWidth, '0');
         const noteKey = n.id || `note_${idx}`;
+        const initialStatus = n.status === 'resolved' || n.status === 'skipped' ? n.status : 'open';
         const startTc = formatSessionTimecode(n.frame, fps, { startTcFrames, dropFrame: isDropFrame });
         const isRange = n.endFrame !== null && n.endFrame !== undefined && n.endFrame > n.frame;
         const endTc = isRange
@@ -867,7 +1125,17 @@
           : (Cutmark.PRIORITY_MAP[n.priority] || Cutmark.PRIORITY_MAP.should).color;
 
         const toneClass = primaryTagTone(n);
-        const tagsHtml = formatNoteBadgeText(n, simple)
+        const tagParts = [];
+        if (simple) {
+          tagParts.push(noteEasyKind(n) === 'praise' ? 'Praise' : 'Change');
+        } else {
+          const prio = (Cutmark.PRIORITY_MAP[n.priority] || Cutmark.PRIORITY_MAP.should).label;
+          tagParts.push(prio);
+        }
+        if (n.category && n.category !== 'other') {
+          tagParts.push(n.category[0].toUpperCase() + n.category.slice(1));
+        }
+        const tagsHtml = tagParts
           .map((t, i) => `<span class="tag ${i === 0 ? `tag-primary ${toneClass}` : ''}">${escapeHtml(t)}</span>`)
           .join('');
 
@@ -903,37 +1171,49 @@
                 .join('')
             : '';
         const repliesHtml = `<div class="replies" data-replies-for="${escapeHtml(noteKey)}">${existingRepliesHtml}</div>`;
-        const replyActionHtml = `<div class="note-actions">
-            <button class="btn-reply-toggle" type="button" data-note-id="${escapeHtml(noteKey)}" aria-expanded="false">Reply</button>
-            <form class="reply-form" data-note-id="${escapeHtml(noteKey)}" hidden>
-              <input class="reply-input" type="text" placeholder="Add editor reply…" aria-label="Editor reply for note #${num}" maxlength="1000">
-              <button class="btn-reply-add" type="submit">Add</button>
-            </form>
-          </div>`;
+        const replyFormHtml = `<form class="reply-form" data-note-id="${escapeHtml(noteKey)}" hidden>
+            <input class="reply-input" type="text" placeholder="Add editor reply…" aria-label="Editor reply for note #${num}" maxlength="1000">
+            <button class="btn-reply-add" type="submit">Add</button>
+          </form>`;
 
-        return `<article class="note" data-note-id="${escapeHtml(noteKey)}" data-initial-status="${escapeHtml(n.status || 'open')}">
+        return `<article class="note" data-note-id="${escapeHtml(noteKey)}" data-initial-status="${escapeHtml(initialStatus)}">
           <header class="note-head">
             <label class="note-check" title="Mark as addressed"><input class="note-check-input studio-check" type="checkbox" data-note-id="${escapeHtml(noteKey)}" aria-label="Mark note #${num} as addressed"></label>
             <span class="note-dot" style="background:${badgeColor}" aria-hidden="true"></span>
             <span class="num">#${num}</span>
             <button class="tc" type="button" data-tc="${escapeHtml(tcDisplay)}" data-smpte-tc="${escapeHtml(smpteTc)}" title="Click to copy NLE timecode (${escapeHtml(smpteTc)})">${escapeHtml(tcDisplay)}</button>
             <span class="frame-meta">${escapeHtml(frameMeta)}</span>
-            <div class="tags">${tagsHtml}</div>
+            <div class="note-head-right">
+              <div class="tags">${tagsHtml}</div>
+              <select class="status-select" data-note-id="${escapeHtml(noteKey)}" aria-label="Status for note #${num}">
+                <option value="open"${initialStatus === 'open' ? ' selected' : ''}>Open</option>
+                <option value="resolved"${initialStatus === 'resolved' ? ' selected' : ''}>Addressed</option>
+                <option value="skipped"${initialStatus === 'skipped' ? ' selected' : ''}>Skipped</option>
+              </select>
+              <button class="btn-reply-toggle" type="button" data-note-id="${escapeHtml(noteKey)}" aria-expanded="false">Reply</button>
+            </div>
           </header>
           <p class="note-text">${escapeHtml(n.text || '(drawing only)')}</p>
           ${drawMetaHtml}
           ${repliesHtml}
-          ${replyActionHtml}
+          ${replyFormHtml}
           ${mediaHtml}
         </article>`;
       })
       .join('\n');
 
+    const brandMarkSvg =
+      '<svg class="brand-mark" viewBox="0 0 18 18" width="16" height="16" fill="none" aria-hidden="true">' +
+      '<rect x="1.5" y="2.5" width="15" height="13" rx="1.5" stroke="currentColor" stroke-width="1.5"/>' +
+      '<line x1="6.5" y1="2.5" x2="6.5" y2="15.5" stroke="#2eb8a6" stroke-width="1.6"/>' +
+      '<polygon points="4.5,2.5 8.5,2.5 6.5,5.5" fill="#2eb8a6"/>' +
+      '</svg>';
+
     const headerTitleHtml = cleanRoundTitle
       ? `<h1>${escapeHtml(cleanRoundTitle)}</h1>
-        <div class="subtitle">Cutmark review — <code>${escapeHtml(videoName)}</code></div>`
+        <div class="subtitle">${brandMarkSvg}<span>Cutmark review — <code>${escapeHtml(videoName)}</code></span></div>`
       : `<h1>${escapeHtml(videoName)}</h1>
-        <div class="subtitle">Cutmark review sheet</div>`;
+        <div class="subtitle">${brandMarkSvg}<span>Cutmark review sheet</span></div>`;
 
     const specItems = [];
     if (safeMeta.width && safeMeta.height) {
@@ -961,7 +1241,8 @@
   header.top { padding-bottom: 18px; border-bottom: 1px solid rgba(255, 255, 255, 0.08); margin-bottom: 20px; }
   .eyebrow { font-size: 11px; font-weight: 600; letter-spacing: 0.08em; text-transform: uppercase; color: #2eb8a6; margin-bottom: 4px; }
   h1 { margin: 0 0 6px; font-family: "Bahnschrift", "DIN Alternate", system-ui, sans-serif; font-size: 24px; font-weight: 600; letter-spacing: -0.01em; color: #f2f0eb; }
-  .subtitle { font-size: 13px; color: #9ea5b1; margin-bottom: 10px; }
+  .subtitle { display: flex; align-items: center; gap: 7px; font-size: 13px; color: #9ea5b1; margin-bottom: 10px; }
+  .brand-mark { flex-shrink: 0; color: #d7dbe2; }
   .subtitle code { font-family: "Cascadia Mono", Consolas, monospace; color: #e2e5ea; }
   .meta { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 14px; font-size: 12px; color: #9ea5b1; }
   .spec-strip { display: inline-flex; align-items: center; font-family: "Cascadia Mono", Consolas, monospace; font-size: 11.5px; color: #cfd3da; background: rgba(255, 255, 255, 0.04); border: 1px solid rgba(255, 255, 255, 0.08); border-radius: 4px; overflow: hidden; }
@@ -973,7 +1254,11 @@
   .filter-btn { appearance: none; border: 1px solid transparent; background: transparent; color: #9ea5b1; font-size: 12px; font-weight: 500; padding: 4px 10px; border-radius: 3px; cursor: pointer; transition: background 0.12s ease, color 0.12s ease, border-color 0.12s ease; }
   .filter-btn:hover { color: #f2f0eb; background: rgba(255, 255, 255, 0.05); }
   .filter-btn.is-active { color: #eeece6; background: #22262e; border-color: rgba(255, 255, 255, 0.18); }
-  .toolbar-right { display: inline-flex; align-items: center; gap: 10px; }
+  .toolbar-right { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 10px; }
+  .author-field { display: inline-flex; align-items: center; gap: 6px; font-size: 11.5px; color: #9ea5b1; }
+  .author-label { white-space: nowrap; }
+  .author-input { width: 110px; background: #14161a; border: 1px solid rgba(255, 255, 255, 0.14); border-radius: 3px; color: #f2f0eb; font-size: 12px; padding: 3px 7px; outline: none; }
+  .author-input:focus { border-color: rgba(46, 184, 166, 0.6); }
   .triage-hint { font-family: "Cascadia Mono", Consolas, monospace; font-size: 11px; color: #7e8694; }
   .btn-download-json { appearance: none; border: 1px solid rgba(255, 255, 255, 0.14); background: #22262e; color: #f2f0eb; font-size: 12px; font-weight: 500; padding: 5px 11px; border-radius: 4px; cursor: pointer; transition: border-color 0.12s ease, background 0.12s ease; }
   .btn-download-json:hover { border-color: #2eb8a6; background: #282d36; }
@@ -983,9 +1268,10 @@
   .note { background: #1a1d22; border: 1px solid rgba(255, 255, 255, 0.08); border-radius: 4px; padding: 14px 16px; margin-bottom: 14px; break-inside: avoid; transition: border-color 0.12s ease, box-shadow 0.12s ease; }
   .note.is-hidden { display: none; }
   .note.is-focused { border-color: rgba(46, 184, 166, 0.55); box-shadow: 0 0 0 1px rgba(46, 184, 166, 0.22); }
-  .note.is-checked .note-head, .note.is-checked .note-text { opacity: 0.56; transition: opacity 0.15s ease; }
-  .note.is-checked .note-text { text-decoration: line-through; color: #9ea5b1; }
+  .note.is-checked .note-text { text-decoration: line-through; color: #858d9c; }
+  .note.is-skipped .note-text { color: #858d9c; }
   .note-head { display: flex; align-items: center; flex-wrap: wrap; gap: 9px; margin-bottom: 8px; }
+  .note-head-right { margin-left: auto; display: inline-flex; align-items: center; flex-wrap: wrap; gap: 6px; }
   .note-check { display: inline-flex; align-items: center; cursor: pointer; }
   .studio-check { appearance: none; -webkit-appearance: none; flex-shrink: 0; width: 15px; height: 15px; margin: 0; background: #14161a; border: 1.5px solid rgba(255, 255, 255, 0.24); border-radius: 3px; cursor: pointer; position: relative; display: inline-grid; place-content: center; transition: border-color 0.1s ease, background-color 0.1s ease; }
   .studio-check:hover { border-color: rgba(255, 255, 255, 0.45); }
@@ -997,33 +1283,42 @@
   .tc:hover { border-color: rgba(46, 184, 166, 0.55); background: rgba(46, 184, 166, 0.1); }
   .tc.is-copied { border-color: #2eb8a6; background: rgba(46, 184, 166, 0.18); color: #7ae5d7; }
   .frame-meta { font-family: "Cascadia Mono", Consolas, monospace; font-size: 11.5px; color: #8c93a0; }
-  .tags { margin-left: auto; display: inline-flex; gap: 6px; }
+  .tags { display: inline-flex; gap: 6px; }
   .tag { font-size: 11.5px; padding: 1px 7px; border-radius: 3px; background: rgba(255, 255, 255, 0.06); border: 1px solid rgba(255, 255, 255, 0.08); color: #c4c9d1; }
   .tag-primary { font-weight: 600; }
   .tag-must { color: #f48787; background: rgba(224, 82, 82, 0.14); border-color: rgba(224, 82, 82, 0.3); }
   .tag-should { color: #f0bc65; background: rgba(227, 160, 56, 0.14); border-color: rgba(227, 160, 56, 0.3); }
   .tag-nice { color: #7cc0f5; background: rgba(86, 168, 232, 0.14); border-color: rgba(86, 168, 232, 0.3); }
   .tag-praise { color: #73d698; background: rgba(78, 194, 122, 0.14); border-color: rgba(78, 194, 122, 0.3); }
+  .status-select { background: #14161a; border: 1px solid rgba(255, 255, 255, 0.12); border-radius: 3px; color: #cfd3da; font-size: 11.5px; padding: 1px 6px; height: 22px; cursor: pointer; outline: none; }
+  .status-select:hover, .status-select:focus { border-color: rgba(46, 184, 166, 0.55); }
   .note-text { margin: 0; white-space: pre-wrap; }
   .draw-meta { margin-top: 6px; font-size: 12px; color: #9ea5b1; }
   .replies { margin-top: 10px; padding-left: 12px; border-left: 2px solid rgba(255, 255, 255, 0.14); font-size: 13px; color: #cfd3da; }
   .replies:empty { display: none; }
-  .reply { margin-top: 4px; white-space: pre-wrap; }
+  .reply { margin-top: 4px; white-space: pre-wrap; display: flex; align-items: baseline; justify-content: space-between; gap: 8px; }
+  .reply-body { flex: 1; min-width: 0; }
   .reply.is-editor-reply strong { color: #7ae5d7; }
-  .note-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 10px; }
-  .btn-reply-toggle { appearance: none; border: 1px solid rgba(255, 255, 255, 0.1); background: transparent; color: #9ea5b1; font-size: 11.5px; padding: 2px 8px; border-radius: 3px; cursor: pointer; transition: border-color 0.12s ease, color 0.12s ease, background 0.12s ease; }
-  .btn-reply-toggle:hover { color: #eeece6; border-color: rgba(255, 255, 255, 0.22); background: rgba(255, 255, 255, 0.04); }
-  .reply-form { display: inline-flex; align-items: center; gap: 6px; flex: 1; min-width: 220px; max-width: 480px; }
+  .reply-controls { display: inline-flex; align-items: center; gap: 4px; flex-shrink: 0; }
+  .btn-reply-edit, .btn-reply-del { appearance: none; border: 1px solid transparent; background: transparent; color: #8c93a0; font-size: 11px; padding: 0 4px; border-radius: 3px; cursor: pointer; line-height: 1.4; }
+  .btn-reply-edit:hover { color: #f2f0eb; border-color: rgba(255, 255, 255, 0.16); background: rgba(255, 255, 255, 0.04); }
+  .btn-reply-del:hover { color: #f48787; border-color: rgba(224, 82, 82, 0.3); background: rgba(224, 82, 82, 0.08); }
+  .reply-edit-form { display: flex; align-items: center; gap: 6px; width: 100%; }
+  .btn-reply-toggle { appearance: none; border: 1px solid rgba(255, 255, 255, 0.12); background: transparent; color: #9ea5b1; font-size: 11.5px; padding: 1px 7px; height: 22px; border-radius: 3px; cursor: pointer; transition: border-color 0.12s ease, color 0.12s ease, background 0.12s ease; }
+  .btn-reply-toggle:hover { color: #eeece6; border-color: rgba(255, 255, 255, 0.24); background: rgba(255, 255, 255, 0.04); }
+  .reply-form { display: flex; align-items: center; gap: 6px; margin-top: 8px; max-width: 520px; }
   .reply-form[hidden] { display: none; }
   .reply-input { flex: 1; min-width: 0; background: #14161a; border: 1px solid rgba(255, 255, 255, 0.14); border-radius: 3px; color: #f2f0eb; font-size: 12.5px; padding: 4px 8px; outline: none; }
   .reply-input:focus { border-color: rgba(46, 184, 166, 0.6); }
-  .btn-reply-add { appearance: none; border: 1px solid rgba(255, 255, 255, 0.16); background: #22262e; color: #eeece6; font-size: 12px; font-weight: 500; padding: 4px 10px; border-radius: 3px; cursor: pointer; }
+  .btn-reply-add, .btn-reply-cancel { appearance: none; border: 1px solid rgba(255, 255, 255, 0.16); background: #22262e; color: #eeece6; font-size: 12px; font-weight: 500; padding: 4px 10px; border-radius: 3px; cursor: pointer; }
   .btn-reply-add:hover { border-color: #2eb8a6; background: #282d36; }
+  .btn-reply-cancel { background: transparent; color: #9ea5b1; }
+  .btn-reply-cancel:hover { color: #eeece6; border-color: rgba(255, 255, 255, 0.26); }
   .note-media { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 12px; margin-top: 12px; }
   .note-media.is-single { grid-template-columns: 1fr; max-width: none; }
   .frame-fig { margin: 0; background: #0b0c0f; border: 1px solid rgba(255, 255, 255, 0.08); border-radius: 4px; overflow: hidden; }
   .frame-fig img { display: block; width: 100%; height: auto; cursor: zoom-in; }
-  .note-media.is-single .frame-fig img { max-height: 500px; width: auto; max-width: 100%; margin: 0 auto; object-fit: contain; }
+  .note-media.is-single .frame-fig img { max-height: 400px; width: auto; max-width: 100%; margin: 0 auto; object-fit: contain; }
   .frame-fig figcaption { display: flex; align-items: center; justify-content: space-between; padding: 6px 10px; font-size: 11.5px; color: #9ea5b1; background: #14161a; border-top: 1px solid rgba(255, 255, 255, 0.08); }
   .img-toggle { border: 1px solid rgba(255, 255, 255, 0.14); background: #22262e; color: #f2f0eb; border-radius: 3px; padding: 2px 8px; font-size: 11px; cursor: pointer; }
   .img-toggle:hover { border-color: #2eb8a6; }
@@ -1039,11 +1334,10 @@
     :root { color-scheme: light; }
     body { background: #fff; color: #111; padding: 12px; }
     header.top { border-bottom-color: #ccc; }
-    .review-toolbar, .review-lightbox, .img-toggle, .note-actions { display: none !important; }
+    .review-toolbar, .review-lightbox, .img-toggle, .btn-reply-toggle, .reply-form, .reply-controls, .reply-edit-form, .status-select { display: none !important; }
     .note, .general, .frame-fig, .frame-fig figcaption { background: #fff; border-color: #ccc; color: #111; }
     .note.is-hidden { display: block; }
-    .note.is-checked .note-head, .note.is-checked .note-text { opacity: 1; }
-    .note.is-checked .note-text { color: #444; }
+    .note.is-checked .note-text, .note.is-skipped .note-text { color: #444; }
     .tc { background: transparent; border: none; padding: 0; color: #111; }
     .spec-strip, .subtitle code, .general h2, .replies, .reply, .draw-meta, .tag, .tag-primary { color: #111; }
     .tag, .spec-strip, .check-progress { background: #eee; border-color: #ccc; color: #111; }
@@ -1071,6 +1365,10 @@
       <button class="filter-btn" type="button" data-filter="addressed" aria-pressed="false">Addressed</button>
     </div>
     <div class="toolbar-right">
+      <label class="author-field" title="Name attached to your replies">
+        <span class="author-label">Your name</span>
+        <input id="editor-author-input" class="author-input" type="text" value="Editor" placeholder="Editor" maxlength="40" aria-label="Your name for replies">
+      </label>
       <span class="triage-hint" title="Keyboard triage: J/K navigate, Space toggle addressed, Esc close">J/K · Space</span>
       <button id="btn-download-session" class="btn-download-json" type="button">Download updated session.json</button>
     </div>
@@ -1092,6 +1390,7 @@
 <script>
 (function () {
   var STORAGE_PREFIX = 'cutmark_review_checks_';
+  var AUTHOR_KEY = 'cutmark_review_author';
   var MAX_STORED_REVIEWS = 25;
   var STORAGE_KEY = ${safeJsonForScript(storageKey)};
   var UPDATED_FILENAME = ${safeJsonForScript(updatedSessionFilename)};
@@ -1103,11 +1402,40 @@
   var lightboxCaption = document.getElementById('review-lightbox-caption');
   var lightboxClose = document.getElementById('review-lightbox-close');
   var downloadBtn = document.getElementById('btn-download-session');
+  var authorInput = document.getElementById('editor-author-input');
   var hasOwn = Object.prototype.hasOwnProperty;
-  var checkedMap = Object.create(null);
+  var statusMap = Object.create(null);
   var repliesMap = Object.create(null);
   var activeFilter = 'all';
   var focusedNoteId = null;
+
+  function normalizeStatus(st) {
+    return st === 'resolved' || st === 'skipped' ? st : 'open';
+  }
+
+  function getEditorAuthor() {
+    var val = authorInput && typeof authorInput.value === 'string' ? authorInput.value.trim() : '';
+    return val || 'Editor';
+  }
+
+  function loadAuthorPref() {
+    if (!authorInput) return;
+    try {
+      var saved = localStorage.getItem(AUTHOR_KEY);
+      if (saved && saved.trim()) {
+        authorInput.value = saved.trim().slice(0, 40);
+      }
+    } catch (e) {}
+  }
+
+  function saveAuthorPref() {
+    if (!authorInput) return;
+    try {
+      var val = authorInput.value.trim().slice(0, 40);
+      if (val) localStorage.setItem(AUTHOR_KEY, val);
+      else localStorage.removeItem(AUTHOR_KEY);
+    } catch (e) {}
+  }
 
   function pruneOldStorageKeys() {
     try {
@@ -1135,57 +1463,65 @@
   }
 
   function loadState() {
-    var loadedFromStorage = false;
+    statusMap = Object.create(null);
+    repliesMap = Object.create(null);
+    var cards = document.querySelectorAll('.note');
+    for (var c = 0; c < cards.length; c++) {
+      var cid = cards[c].getAttribute('data-note-id');
+      if (cid) {
+        statusMap[cid] = normalizeStatus(cards[c].getAttribute('data-initial-status'));
+      }
+    }
+
     try {
       var raw = localStorage.getItem(STORAGE_KEY);
       if (raw) {
         var parsed = JSON.parse(raw);
         if (parsed && typeof parsed === 'object') {
-          checkedMap = Object.create(null);
-          repliesMap = Object.create(null);
-          if (parsed.checks && typeof parsed.checks === 'object') {
-            for (var ck in parsed.checks) {
-              if (hasOwn.call(parsed.checks, ck) && parsed.checks[ck]) {
-                checkedMap[ck] = true;
+          if (parsed.statuses && typeof parsed.statuses === 'object') {
+            for (var sk in parsed.statuses) {
+              if (hasOwn.call(parsed.statuses, sk)) {
+                statusMap[sk] = normalizeStatus(parsed.statuses[sk]);
               }
             }
-            if (parsed.replies && typeof parsed.replies === 'object') {
-              for (var rk in parsed.replies) {
-                if (hasOwn.call(parsed.replies, rk) && Array.isArray(parsed.replies[rk])) {
-                  repliesMap[rk] = parsed.replies[rk].filter(function (item) {
-                    return item && typeof item.text === 'string' && item.text.trim();
-                  });
-                }
+          } else if (parsed.checks && typeof parsed.checks === 'object') {
+            for (var ck in parsed.checks) {
+              if (hasOwn.call(parsed.checks, ck)) {
+                statusMap[ck] = parsed.checks[ck] ? 'resolved' : (statusMap[ck] === 'skipped' ? 'skipped' : 'open');
               }
             }
           } else {
             for (var k in parsed) {
               if (hasOwn.call(parsed, k) && parsed[k] === true) {
-                checkedMap[k] = true;
+                statusMap[k] = 'resolved';
               }
             }
           }
-          loadedFromStorage = true;
+          if (parsed.replies && typeof parsed.replies === 'object') {
+            for (var rk in parsed.replies) {
+              if (hasOwn.call(parsed.replies, rk) && Array.isArray(parsed.replies[rk])) {
+                repliesMap[rk] = parsed.replies[rk].filter(function (item) {
+                  return item && typeof item.text === 'string' && item.text.trim();
+                });
+              }
+            }
+          }
         }
       }
     } catch (e) {}
-
-    if (!loadedFromStorage) {
-      var cards = document.querySelectorAll('.note');
-      for (var i = 0; i < cards.length; i++) {
-        if (cards[i].getAttribute('data-initial-status') === 'resolved') {
-          var id = cards[i].getAttribute('data-note-id');
-          if (id) checkedMap[id] = true;
-        }
-      }
-    }
   }
 
   function saveState() {
     try {
+      var checks = Object.create(null);
+      for (var id in statusMap) {
+        if (hasOwn.call(statusMap, id) && statusMap[id] === 'resolved') {
+          checks[id] = true;
+        }
+      }
       localStorage.setItem(
         STORAGE_KEY,
-        JSON.stringify({ checks: checkedMap, replies: repliesMap, updatedAt: Date.now() })
+        JSON.stringify({ statuses: statusMap, checks: checks, replies: repliesMap, updatedAt: Date.now() })
       );
       pruneOldStorageKeys();
     } catch (e) {}
@@ -1212,10 +1548,40 @@
       if (!item || !item.text) continue;
       var div = document.createElement('div');
       div.className = 'reply is-editor-reply';
+      div.setAttribute('data-note-id', noteId);
+      div.setAttribute('data-reply-index', String(k));
+
+      var body = document.createElement('span');
+      body.className = 'reply-body';
       var strong = document.createElement('strong');
       strong.textContent = (item.author || 'Editor') + ':';
-      div.appendChild(strong);
-      div.appendChild(document.createTextNode(' ' + String(item.text)));
+      body.appendChild(strong);
+      body.appendChild(document.createTextNode(' ' + String(item.text)));
+      div.appendChild(body);
+
+      var controls = document.createElement('span');
+      controls.className = 'reply-controls';
+
+      var editBtn = document.createElement('button');
+      editBtn.type = 'button';
+      editBtn.className = 'btn-reply-edit';
+      editBtn.setAttribute('data-note-id', noteId);
+      editBtn.setAttribute('data-reply-index', String(k));
+      editBtn.textContent = 'Edit';
+      editBtn.title = 'Edit reply';
+
+      var delBtn = document.createElement('button');
+      delBtn.type = 'button';
+      delBtn.className = 'btn-reply-del';
+      delBtn.setAttribute('data-note-id', noteId);
+      delBtn.setAttribute('data-reply-index', String(k));
+      delBtn.textContent = '\u00d7';
+      delBtn.setAttribute('aria-label', 'Delete reply');
+      delBtn.title = 'Delete reply';
+
+      controls.appendChild(editBtn);
+      controls.appendChild(delBtn);
+      div.appendChild(controls);
       container.appendChild(div);
     }
   }
@@ -1260,31 +1626,77 @@
   }
 
   function syncChecksUi() {
-    var boxes = document.querySelectorAll('.note-check-input');
-    var count = 0;
+    var cards = document.querySelectorAll('.note');
+    var resolvedCount = 0;
+    var skippedCount = 0;
     var visibleCount = 0;
-    for (var i = 0; i < boxes.length; i++) {
-      var box = boxes[i];
-      var id = box.getAttribute('data-note-id');
-      var isDone = Boolean(id && hasOwn.call(checkedMap, id) && checkedMap[id]);
-      box.checked = isDone;
-      var card = box.closest('.note');
-      if (card) {
-        card.classList.toggle('is-checked', isDone);
-        var hide =
-          (activeFilter === 'remaining' && isDone) ||
-          (activeFilter === 'addressed' && !isDone);
-        card.classList.toggle('is-hidden', hide);
-        if (hide && focusedNoteId === id) {
-          card.classList.remove('is-focused');
-          focusedNoteId = null;
-        }
-        if (!hide) visibleCount++;
+    var prevFocusedIdx = -1;
+    var focusedBecameHidden = false;
+
+    for (var idx = 0; idx < cards.length; idx++) {
+      if (focusedNoteId && cards[idx].getAttribute('data-note-id') === focusedNoteId) {
+        prevFocusedIdx = idx;
+        break;
       }
-      if (isDone) count++;
     }
+
+    for (var i = 0; i < cards.length; i++) {
+      var card = cards[i];
+      var id = card.getAttribute('data-note-id');
+      var st = id && hasOwn.call(statusMap, id) ? normalizeStatus(statusMap[id]) : normalizeStatus(card.getAttribute('data-initial-status'));
+      var isDone = st === 'resolved';
+      var isSkipped = st === 'skipped';
+
+      var box = card.querySelector('.note-check-input');
+      if (box) box.checked = isDone;
+      var sel = card.querySelector('.status-select');
+      if (sel && sel.value !== st) sel.value = st;
+
+      card.classList.toggle('is-checked', isDone);
+      card.classList.toggle('is-skipped', isSkipped);
+
+      var hide =
+        (activeFilter === 'remaining' && st !== 'open') ||
+        (activeFilter === 'addressed' && st !== 'resolved');
+      card.classList.toggle('is-hidden', hide);
+
+      if (hide && focusedNoteId === id) {
+        card.classList.remove('is-focused');
+        focusedBecameHidden = true;
+      }
+      if (!hide) visibleCount++;
+      if (isDone) resolvedCount++;
+      if (isSkipped) skippedCount++;
+    }
+
+    if (focusedBecameHidden) {
+      var fallbackCard = null;
+      if (prevFocusedIdx >= 0) {
+        for (var nextI = prevFocusedIdx + 1; nextI < cards.length; nextI++) {
+          if (!cards[nextI].classList.contains('is-hidden')) {
+            fallbackCard = cards[nextI];
+            break;
+          }
+        }
+        if (!fallbackCard) {
+          for (var prevI = prevFocusedIdx - 1; prevI >= 0; prevI--) {
+            if (!cards[prevI].classList.contains('is-hidden')) {
+              fallbackCard = cards[prevI];
+              break;
+            }
+          }
+        }
+      }
+      if (fallbackCard) {
+        setFocusedCard(fallbackCard, true);
+      } else {
+        focusedNoteId = null;
+      }
+    }
+
     if (progressEl) {
-      progressEl.textContent = count + ' / ' + totalNotes + ' addressed';
+      var suffix = skippedCount > 0 ? ' (' + skippedCount + ' skipped)' : '';
+      progressEl.textContent = resolvedCount + ' / ' + totalNotes + ' addressed' + suffix;
     }
     if (emptyFilterEl) {
       emptyFilterEl.classList.toggle('is-visible', totalNotes > 0 && visibleCount === 0);
@@ -1324,8 +1736,11 @@
         for (var i = 0; i < session.notes.length; i++) {
           var n = session.notes[i];
           var id = n && n.id ? String(n.id) : 'note_' + i;
-          var isChecked = Boolean(hasOwn.call(checkedMap, id) && checkedMap[id]);
-          n.status = isChecked ? 'resolved' : (n.status === 'skipped' ? 'skipped' : 'open');
+          if (hasOwn.call(statusMap, id)) {
+            n.status = normalizeStatus(statusMap[id]);
+          } else {
+            n.status = normalizeStatus(n.status);
+          }
           var editorReplies = hasOwn.call(repliesMap, id) && Array.isArray(repliesMap[id]) ? repliesMap[id] : [];
           if (editorReplies.length) {
             if (!Array.isArray(n.replies)) n.replies = [];
@@ -1383,10 +1798,15 @@
     return ok;
   }
 
+  loadAuthorPref();
   loadState();
   renderAllEditorReplies();
   syncChecksUi();
 
+  if (authorInput) {
+    authorInput.addEventListener('input', saveAuthorPref);
+    authorInput.addEventListener('change', saveAuthorPref);
+  }
   if (downloadBtn) {
     downloadBtn.addEventListener('click', downloadUpdatedSession);
   }
@@ -1404,6 +1824,12 @@
     if (e.key === 'Escape') {
       if (lightboxEl && lightboxEl.classList.contains('is-open')) {
         closeLightbox();
+        return;
+      }
+      if (active && active.closest && active.closest('.reply-edit-form')) {
+        var editForm = active.closest('.reply-edit-form');
+        var editNoteId = editForm.getAttribute('data-note-id');
+        if (editNoteId) renderEditorRepliesForNote(editNoteId);
         return;
       }
       if (active && active.classList && active.classList.contains('reply-input')) {
@@ -1456,14 +1882,10 @@
       for (var c = 0; c < cards.length; c++) {
         if (cards[c].getAttribute('data-note-id') === focusedNoteId) {
           e.preventDefault();
-          var box = cards[c].querySelector('.note-check-input');
-          if (box) {
-            box.checked = !box.checked;
-            if (box.checked) checkedMap[focusedNoteId] = true;
-            else delete checkedMap[focusedNoteId];
-            saveState();
-            syncChecksUi();
-          }
+          var curSt = hasOwn.call(statusMap, focusedNoteId) ? normalizeStatus(statusMap[focusedNoteId]) : 'open';
+          statusMap[focusedNoteId] = curSt === 'resolved' ? 'open' : 'resolved';
+          saveState();
+          syncChecksUi();
           break;
         }
       }
@@ -1471,12 +1893,23 @@
   });
 
   document.addEventListener('change', function (e) {
+    var sel = e.target.closest('.status-select');
+    if (sel) {
+      var sid = sel.getAttribute('data-note-id');
+      if (!sid) return;
+      statusMap[sid] = normalizeStatus(sel.value);
+      var sCard = sel.closest('.note');
+      if (sCard) setFocusedCard(sCard, false);
+      saveState();
+      syncChecksUi();
+      return;
+    }
+
     var box = e.target.closest('.note-check-input');
     if (!box) return;
     var id = box.getAttribute('data-note-id');
     if (!id) return;
-    if (box.checked) checkedMap[id] = true;
-    else delete checkedMap[id];
+    statusMap[id] = box.checked ? 'resolved' : 'open';
     var card = box.closest('.note');
     if (card) setFocusedCard(card, false);
     saveState();
@@ -1484,6 +1917,24 @@
   });
 
   document.addEventListener('submit', function (e) {
+    var editForm = e.target.closest('.reply-edit-form');
+    if (editForm) {
+      e.preventDefault();
+      var eId = editForm.getAttribute('data-note-id');
+      var eIdx = parseInt(editForm.getAttribute('data-reply-index'), 10);
+      var eInput = editForm.querySelector('.reply-input');
+      if (!eId || !eInput || !hasOwn.call(repliesMap, eId) || !Array.isArray(repliesMap[eId]) || !repliesMap[eId][eIdx]) {
+        return;
+      }
+      var nextText = eInput.value.trim();
+      if (nextText) {
+        repliesMap[eId][eIdx].text = nextText;
+        saveState();
+      }
+      renderEditorRepliesForNote(eId);
+      return;
+    }
+
     var form = e.target.closest('.reply-form');
     if (!form) return;
     e.preventDefault();
@@ -1496,7 +1947,7 @@
       repliesMap[id] = [];
     }
     repliesMap[id].push({
-      author: 'Editor',
+      author: getEditorAuthor(),
       text: text,
       createdAt: new Date().toISOString()
     });
@@ -1513,6 +1964,65 @@
     var filterBtn = e.target.closest('.filter-btn');
     if (filterBtn) {
       setFilter(filterBtn.getAttribute('data-filter') || 'all');
+      return;
+    }
+
+    var editCancelBtn = e.target.closest('.btn-reply-cancel');
+    if (editCancelBtn) {
+      var cancelForm = editCancelBtn.closest('.reply-edit-form');
+      var cancelId = cancelForm && cancelForm.getAttribute('data-note-id');
+      if (cancelId) renderEditorRepliesForNote(cancelId);
+      return;
+    }
+
+    var editReplyBtn = e.target.closest('.btn-reply-edit');
+    if (editReplyBtn) {
+      var rNoteId = editReplyBtn.getAttribute('data-note-id');
+      var rIdx = parseInt(editReplyBtn.getAttribute('data-reply-index'), 10);
+      var row = editReplyBtn.closest('.reply.is-editor-reply');
+      if (!row || !rNoteId || !hasOwn.call(repliesMap, rNoteId) || !Array.isArray(repliesMap[rNoteId]) || !repliesMap[rNoteId][rIdx]) {
+        return;
+      }
+      var curItem = repliesMap[rNoteId][rIdx];
+      row.innerHTML = '';
+      var ef = document.createElement('form');
+      ef.className = 'reply-edit-form';
+      ef.setAttribute('data-note-id', rNoteId);
+      ef.setAttribute('data-reply-index', String(rIdx));
+      var inp = document.createElement('input');
+      inp.type = 'text';
+      inp.className = 'reply-input';
+      inp.maxLength = 1000;
+      inp.value = String(curItem.text || '');
+      inp.setAttribute('aria-label', 'Edit reply');
+      var saveBtn = document.createElement('button');
+      saveBtn.type = 'submit';
+      saveBtn.className = 'btn-reply-add';
+      saveBtn.textContent = 'Save';
+      var cancelBtn = document.createElement('button');
+      cancelBtn.type = 'button';
+      cancelBtn.className = 'btn-reply-cancel';
+      cancelBtn.textContent = 'Cancel';
+      ef.appendChild(inp);
+      ef.appendChild(saveBtn);
+      ef.appendChild(cancelBtn);
+      row.appendChild(ef);
+      inp.focus();
+      inp.setSelectionRange(inp.value.length, inp.value.length);
+      return;
+    }
+
+    var delReplyBtn = e.target.closest('.btn-reply-del');
+    if (delReplyBtn) {
+      var dNoteId = delReplyBtn.getAttribute('data-note-id');
+      var dIdx = parseInt(delReplyBtn.getAttribute('data-reply-index'), 10);
+      if (!dNoteId || !hasOwn.call(repliesMap, dNoteId) || !Array.isArray(repliesMap[dNoteId])) return;
+      if (dIdx >= 0 && dIdx < repliesMap[dNoteId].length) {
+        repliesMap[dNoteId].splice(dIdx, 1);
+        if (repliesMap[dNoteId].length === 0) delete repliesMap[dNoteId];
+        saveState();
+        renderEditorRepliesForNote(dNoteId);
+      }
       return;
     }
 
@@ -1571,7 +2081,7 @@
     }
 
     var clickedCard = e.target.closest('.note');
-    if (clickedCard && !e.target.closest('button, input, label, form')) {
+    if (clickedCard && !e.target.closest('button, input, label, form, select')) {
       setFocusedCard(clickedCard, false);
     }
   });
@@ -1596,9 +2106,9 @@
   }
 
   const EXPORT_PRESETS = {
-    full: { shotMode: 'all', md: true, txt: true, html: true, json: true, edl: false, csv: false, xml: false },
-    visual: { shotMode: 'drawn', md: true, txt: false, html: true, json: false, edl: false, csv: false, xml: false },
-    brief: { shotMode: 'drawn', md: true, txt: false, html: false, json: true, edl: false, csv: false, xml: false },
+    full: { shotMode: 'all', md: true, txt: true, html: true, json: true, edl: false, csv: false, xml: false, fcpxml: false },
+    visual: { shotMode: 'drawn', md: true, txt: false, html: true, json: false, edl: false, csv: false, xml: false, fcpxml: false },
+    brief: { shotMode: 'drawn', md: true, txt: false, html: false, json: true, edl: false, csv: false, xml: false, fcpxml: false },
   };
 
   const STANDARD_START_TCS = new Set(['00:00:00:00', '01:00:00:00', '00:59:50:00', '10:00:00:00']);
@@ -1686,6 +2196,11 @@
       const dfInfo = getDropFrameInfo(fps);
       const chk = this.el.chkDropFrame;
       const wrap = this.el.dropFrameWrap;
+      const reason =
+        this.el.dropFrameReason ||
+        (typeof document !== 'undefined' && typeof document.getElementById === 'function'
+          ? document.getElementById('export-dropframe-reason')
+          : null);
       if (dfInfo.supported) {
         if (chk) {
           chk.disabled = false;
@@ -1701,6 +2216,10 @@
           wrap.classList.remove('is-disabled');
           wrap.title = 'Use SMPTE 12M drop-frame timecode (;)';
         }
+        if (reason) {
+          reason.textContent = '';
+          reason.classList.add('hidden');
+        }
       } else {
         if (chk) {
           chk.checked = false;
@@ -1710,6 +2229,10 @@
         if (wrap) {
           wrap.classList.add('is-disabled');
           wrap.title = 'Drop-frame timecode is only available at 29.97 or 59.94 fps';
+        }
+        if (reason) {
+          reason.textContent = `(${formatFps(fps)} fps — NDF only)`;
+          reason.classList.remove('hidden');
         }
       }
     }
@@ -1805,7 +2328,12 @@
           : savedPrefs && typeof savedPrefs.dropFrame === 'boolean'
             ? savedPrefs.dropFrame
             : undefined;
+      const shouldNotifyAutoDf =
+        (ctx.dropFrame === null || ctx.dropFrame === undefined) && getDropFrameInfo(fps).supported;
       this._syncDropFrameUi(fps, preferredDropFrame);
+      if (shouldNotifyAutoDf) {
+        this._notifyTimecodePrefsChange();
+      }
 
       this.el.roundTitle.value = ctx.roundTitle || '';
       this.el.progressWrap.classList.add('hidden');
@@ -1840,6 +2368,7 @@
         edl: Boolean(this.el.chkEdl && this.el.chkEdl.checked),
         csv: Boolean(this.el.chkCsv && this.el.chkCsv.checked),
         xml: Boolean(this.el.chkXml && this.el.chkXml.checked),
+        fcpxml: Boolean(this.el.chkFcpxml && this.el.chkFcpxml.checked),
         fullRes: Boolean(this.el.chkFullRes && this.el.chkFullRes.checked),
         startTc: tc.startTc,
       };
@@ -1863,6 +2392,7 @@
       if (this.el.chkEdl && typeof prefs.edl === 'boolean') this.el.chkEdl.checked = prefs.edl;
       if (this.el.chkCsv && typeof prefs.csv === 'boolean') this.el.chkCsv.checked = prefs.csv;
       if (this.el.chkXml && typeof prefs.xml === 'boolean') this.el.chkXml.checked = prefs.xml;
+      if (this.el.chkFcpxml && typeof prefs.fcpxml === 'boolean') this.el.chkFcpxml.checked = prefs.fcpxml;
       if (this.el.chkFullRes && typeof prefs.fullRes === 'boolean') this.el.chkFullRes.checked = prefs.fullRes;
       if (typeof prefs.startTc === 'string') {
         this._syncStartTcUi(prefs.startTc);
@@ -1895,7 +2425,8 @@
           cur.json === cfg.json &&
           cur.edl === cfg.edl &&
           cur.csv === cfg.csv &&
-          cur.xml === cfg.xml;
+          cur.xml === cfg.xml &&
+          cur.fcpxml === cfg.fcpxml;
         if (matches) {
           matchedPreset = id;
           break;
@@ -1926,6 +2457,7 @@
       if (this.el.chkEdl) this.el.chkEdl.checked = cfg.edl;
       if (this.el.chkCsv) this.el.chkCsv.checked = cfg.csv;
       if (this.el.chkXml) this.el.chkXml.checked = cfg.xml;
+      if (this.el.chkFcpxml) this.el.chkFcpxml.checked = Boolean(cfg.fcpxml);
       this._syncPresetRadios();
       this._saveExportPrefs();
       this._updateBreakdown();
@@ -1975,6 +2507,7 @@
       if (this.el.chkEdl && this.el.chkEdl.checked) reports++;
       if (this.el.chkCsv && this.el.chkCsv.checked) reports++;
       if (this.el.chkXml && this.el.chkXml.checked) reports++;
+      if (this.el.chkFcpxml && this.el.chkFcpxml.checked) reports++;
       return { frames, reports, total: frames + reports };
     }
 
@@ -1993,6 +2526,7 @@
     _setDirectButtonsDisabled(disabled) {
       if (this.el.btnDirectEdl) this.el.btnDirectEdl.disabled = disabled;
       if (this.el.btnDirectXml) this.el.btnDirectXml.disabled = disabled;
+      if (this.el.btnDirectFcpxml) this.el.btnDirectFcpxml.disabled = disabled;
       if (this.el.btnDirectCsv) this.el.btnDirectCsv.disabled = disabled;
     }
 
@@ -2050,6 +2584,10 @@
       }
 
       this.el.btnConfirm.disabled = !hasAnythingToExport;
+      if (this.el.btnDownloadStandaloneHtml) {
+        this.el.btnDownloadStandaloneHtml.disabled =
+          this._exporting || (chosen.length === 0 && !(ctx.general || '').trim());
+      }
       if (this.el.btnCopyMd) {
         this.el.btnCopyMd.disabled = chosen.length === 0 && !(ctx.general || '').trim();
       }
@@ -2059,11 +2597,19 @@
     async _copyMarkdown() {
       const ctx = this.onGetExportContext();
       if (!ctx || !ctx.meta) return;
-      const roundTitle = this.el.roundTitle.value.trim();
-      if (ctx.onRoundTitleChange) ctx.onRoundTitleChange(roundTitle);
-      const chosen = this._getChosenNotes(ctx);
       const fps = ctx.meta.fps || 30;
       const tcOpts = this._getEffectiveTimecodeSettings(fps);
+      if (!tcOpts.customValid) {
+        if (this.el.error) {
+          this.el.error.textContent = 'Enter a valid custom start timecode (HH:MM:SS:FF).';
+          this.el.error.classList.remove('hidden');
+        }
+        return;
+      }
+      if (this.el.error) this.el.error.classList.add('hidden');
+      const roundTitle = this.el.roundTitle ? this.el.roundTitle.value.trim() : '';
+      if (ctx.onRoundTitleChange) ctx.onRoundTitleChange(roundTitle);
+      const chosen = this._getChosenNotes(ctx);
       const md = buildMarkdownReport(ctx.meta, chosen, ctx.general, roundTitle, null, ctx.uiMode, tcOpts);
       const ok = await copyTextToClipboard(md);
       if (this.el.copyStatus) {
@@ -2077,11 +2623,21 @@
       if (!ctx || !ctx.meta) return;
       const chosen = this._getChosenNotes(ctx);
       if (!chosen.length) return;
-      const roundTitle = this.el.roundTitle ? this.el.roundTitle.value.trim() : '';
-      if (ctx.onRoundTitleChange) ctx.onRoundTitleChange(roundTitle);
 
       const fps = ctx.meta.fps || 30;
       const tcOpts = this._getEffectiveTimecodeSettings(fps);
+      if (!tcOpts.customValid) {
+        if (this.el.error) {
+          this.el.error.textContent = 'Enter a valid custom start timecode (HH:MM:SS:FF).';
+          this.el.error.classList.remove('hidden');
+        }
+        return;
+      }
+      if (this.el.error) this.el.error.classList.add('hidden');
+
+      const roundTitle = this.el.roundTitle ? this.el.roundTitle.value.trim() : '';
+      if (ctx.onRoundTitleChange) ctx.onRoundTitleChange(roundTitle);
+
       let content = '';
       let filename = '';
       let mime = 'text/plain;charset=utf-8';
@@ -2091,6 +2647,10 @@
       } else if (kind === 'xml') {
         content = buildXmlMarkers(ctx.meta, chosen, roundTitle, ctx.uiMode, tcOpts);
         filename = 'markers.xml';
+        mime = 'application/xml;charset=utf-8';
+      } else if (kind === 'fcpxml') {
+        content = buildFcpxmlMarkers(ctx.meta, chosen, roundTitle, ctx.uiMode, tcOpts);
+        filename = 'markers.fcpxml';
         mime = 'application/xml;charset=utf-8';
       } else if (kind === 'csv') {
         content = buildCsvMarkers(ctx.meta, chosen, roundTitle, ctx.uiMode, tcOpts);
@@ -2103,6 +2663,230 @@
       triggerDownload(new Blob([content], { type: mime }), filename);
       if (this.el.copyStatus) {
         this.el.copyStatus.textContent = `Downloaded ${filename}`;
+      }
+    }
+
+    async _runStandaloneHtmlExport() {
+      if (this._exporting) return;
+      const ctx = this.onGetExportContext();
+      if (!ctx || !ctx.meta) return;
+
+      const chosen = this._getChosenNotes(ctx);
+      if (chosen.length === 0 && !(ctx.general || '').trim()) return;
+
+      const fps = ctx.meta.fps || 30;
+      const tcOpts = this._getEffectiveTimecodeSettings(fps);
+      if (!tcOpts.customValid) {
+        if (this.el.error) {
+          this.el.error.textContent = 'Enter a valid custom start timecode (HH:MM:SS:FF).';
+          this.el.error.classList.remove('hidden');
+        }
+        return;
+      }
+
+      this._exporting = true;
+      this._cancelRequested = false;
+      this._abortController = typeof AbortController === 'function' ? new AbortController() : null;
+      const signal = this._abortController ? this._abortController.signal : null;
+
+      if (this.el.error) this.el.error.classList.add('hidden');
+      if (this.el.btnConfirm) this.el.btnConfirm.disabled = true;
+      if (this.el.btnDownloadStandaloneHtml) this.el.btnDownloadStandaloneHtml.disabled = true;
+      if (this.el.btnCancel) this.el.btnCancel.disabled = false;
+      if (this.el.btnClose) this.el.btnClose.disabled = true;
+      if (this.el.btnCopyMd) this.el.btnCopyMd.disabled = true;
+      this._setDirectButtonsDisabled(true);
+      if (this.el.progressWrap) this.el.progressWrap.classList.remove('hidden');
+
+      const roundTitle = this.el.roundTitle ? this.el.roundTitle.value.trim() : '';
+      if (ctx.onRoundTitleChange) ctx.onRoundTitleChange(roundTitle);
+
+      const frameManifest = new Map();
+      const exportedAt = new Date().toISOString();
+      let skippedFrames = 0;
+
+      const setProgress = (pct, label) => {
+        if (this.el.progressFill) this.el.progressFill.style.width = `${clamp(Math.round(pct), 0, 100)}%`;
+        if (this.el.progressLabel) this.el.progressLabel.textContent = label;
+      };
+
+      const isAborted = () => this._cancelRequested || Boolean(signal && signal.aborted);
+
+      try {
+        const captureJobs = chosen.map((n, idx) => {
+          const hasStrokes = Array.isArray(n.strokes) && n.strokes.length > 0;
+          const isRange = n.endFrame !== null && n.endFrame !== undefined && n.endFrame > n.frame;
+          return { note: n, idx, wantClean: true, wantAnnotated: hasStrokes, wantEnd: isRange };
+        });
+
+        if (captureJobs.length > 0 && ctx.blobUrl) {
+          setProgress(5, `Embedding ${captureJobs.length} frame${captureJobs.length === 1 ? '' : 's'}…`);
+          const exportCanvas = document.createElement('canvas');
+          try {
+            await withFrameGrabber(
+              ctx.blobUrl,
+              fps,
+              ctx.meta.duration,
+              async (grabber) => {
+                if (!grabber) return;
+                for (let i = 0; i < captureJobs.length; i++) {
+                  if (isAborted()) return;
+                  const job = captureJobs[i];
+                  const n = job.note;
+                  const pct = 8 + ((i + 0.5) / captureJobs.length) * 82;
+                  setProgress(pct, `Embedding frame ${i + 1} of ${captureJobs.length} (${formatTimecode(n.frame, fps)})…`);
+
+                  const files = { clean: null, annotated: null, end: null };
+                  const seekOk = await grabber.seekToFrame(n.frame);
+                  if (isAborted()) return;
+
+                  if (seekOk) {
+                    let drewVideo = false;
+                    if (job.wantClean) {
+                      const bytes = await Cutmark.captureFrameJpegBytes(grabber.vid, null, {
+                        canvas: exportCanvas,
+                        maxEdge: 1280,
+                        quality: 0.8,
+                      });
+                      if (isAborted()) return;
+                      const uri = jpegBytesToDataUri(bytes);
+                      if (uri) {
+                        files.clean = uri;
+                        drewVideo = true;
+                      } else {
+                        skippedFrames++;
+                      }
+                    }
+
+                    if (job.wantAnnotated) {
+                      const bytes = await Cutmark.captureFrameJpegBytes(grabber.vid, n.strokes, {
+                        canvas: exportCanvas,
+                        maxEdge: 1280,
+                        quality: 0.8,
+                        skipVideoDraw: drewVideo,
+                      });
+                      if (isAborted()) return;
+                      const uri = jpegBytesToDataUri(bytes);
+                      if (uri) {
+                        files.annotated = uri;
+                      } else {
+                        skippedFrames++;
+                      }
+                    }
+                  } else {
+                    skippedFrames += (job.wantClean ? 1 : 0) + (job.wantAnnotated ? 1 : 0);
+                  }
+
+                  if (job.wantEnd) {
+                    if (isAborted()) return;
+                    const endSeekOk = await grabber.seekToFrame(n.endFrame);
+                    if (isAborted()) return;
+                    if (endSeekOk) {
+                      const bytes = await Cutmark.captureFrameJpegBytes(grabber.vid, null, {
+                        canvas: exportCanvas,
+                        maxEdge: 1280,
+                        quality: 0.8,
+                      });
+                      if (isAborted()) return;
+                      const uri = jpegBytesToDataUri(bytes);
+                      if (uri) {
+                        files.end = uri;
+                      } else {
+                        skippedFrames++;
+                      }
+                    } else {
+                      skippedFrames++;
+                    }
+                  }
+
+                  if (files.clean || files.annotated || files.end) {
+                    frameManifest.set(n.id, files);
+                  }
+                }
+              },
+              signal,
+            );
+          } finally {
+            exportCanvas.width = 0;
+            exportCanvas.height = 0;
+          }
+        }
+
+        if (isAborted()) {
+          this._resetAfterCancel();
+          return;
+        }
+
+        setProgress(95, 'Building standalone HTML review…');
+        const html = buildVisualHtmlReport(
+          ctx.meta,
+          chosen,
+          ctx.general,
+          roundTitle,
+          frameManifest,
+          ctx.uiMode,
+          exportedAt,
+          tcOpts,
+        );
+
+        if (isAborted()) {
+          this._resetAfterCancel();
+          return;
+        }
+
+        const dateTag = formatLocalDateTag();
+        const htmlName = `${slugify(ctx.meta.videoName)}_review_${dateTag}.html`;
+        if (this.el.btnCancel) this.el.btnCancel.disabled = true;
+        triggerDownload(new Blob([html], { type: 'text/html;charset=utf-8' }), htmlName);
+
+        if (skippedFrames > 0) {
+          setProgress(
+            100,
+            `Downloaded ${htmlName} (${skippedFrames} frame${skippedFrames === 1 ? '' : 's'} skipped)`,
+          );
+          if (this.el.error) {
+            this.el.error.textContent = `Warning: ${skippedFrames} frame capture${skippedFrames === 1 ? '' : 's'} timed out or failed to decode and ${skippedFrames === 1 ? 'was' : 'were'} skipped.`;
+            this.el.error.classList.remove('hidden');
+          }
+        } else {
+          setProgress(100, `Downloaded ${htmlName}`);
+        }
+
+        const completeCb =
+          (ctx && typeof ctx.onExportComplete === 'function' && ctx.onExportComplete) ||
+          (typeof this.onExportComplete === 'function' && this.onExportComplete) ||
+          null;
+        if (completeCb) {
+          completeCb({ filename: htmlName, skippedFrames, noteCount: chosen.length });
+        }
+
+        setTimeout(() => {
+          this._exporting = false;
+          this._cancelRequested = false;
+          this._abortController = null;
+          if (this.el.btnCancel) this.el.btnCancel.disabled = false;
+          if (this.el.btnClose) this.el.btnClose.disabled = false;
+          if (this.el.btnCopyMd) this.el.btnCopyMd.disabled = false;
+          this._updateBreakdown();
+          this.close();
+        }, skippedFrames > 0 ? 2200 : 650);
+      } catch (err) {
+        if ((err && (err.name === 'AbortError' || err.aborted)) || isAborted()) {
+          this._resetAfterCancel();
+          return;
+        }
+        this._exporting = false;
+        this._cancelRequested = false;
+        this._abortController = null;
+        if (this.el.btnConfirm) this.el.btnConfirm.disabled = false;
+        if (this.el.btnCancel) this.el.btnCancel.disabled = false;
+        if (this.el.btnClose) this.el.btnClose.disabled = false;
+        if (this.el.btnCopyMd) this.el.btnCopyMd.disabled = false;
+        this._updateBreakdown();
+        if (this.el.error) {
+          this.el.error.textContent = (err && err.message) || 'Standalone HTML export failed.';
+          this.el.error.classList.remove('hidden');
+        }
       }
     }
 
@@ -2147,6 +2931,7 @@
 
       this.el.error.classList.add('hidden');
       this.el.btnConfirm.disabled = true;
+      if (this.el.btnDownloadStandaloneHtml) this.el.btnDownloadStandaloneHtml.disabled = true;
       this.el.btnCancel.disabled = false;
       this.el.btnClose.disabled = true;
       if (this.el.btnCopyMd) this.el.btnCopyMd.disabled = true;
@@ -2161,6 +2946,7 @@
       const includeEdl = Boolean(this.el.chkEdl && this.el.chkEdl.checked);
       const includeCsv = Boolean(this.el.chkCsv && this.el.chkCsv.checked);
       const includeXml = Boolean(this.el.chkXml && this.el.chkXml.checked);
+      const includeFcpxml = Boolean(this.el.chkFcpxml && this.el.chkFcpxml.checked);
       const fullRes = Boolean(this.el.chkFullRes && this.el.chkFullRes.checked);
       const maxEdge = fullRes ? 0 : 1920;
       const roundTitle = this.el.roundTitle.value.trim();
@@ -2338,6 +3124,10 @@
           zip.addFile('markers.xml', buildXmlMarkers(ctx.meta, chosen, roundTitle, ctx.uiMode, tcOpts));
         }
 
+        if (includeFcpxml) {
+          zip.addFile('markers.fcpxml', buildFcpxmlMarkers(ctx.meta, chosen, roundTitle, ctx.uiMode, tcOpts));
+        }
+
         if (includeJson) {
           const sessionExport = buildSessionExportPayload(
             ctx.meta,
@@ -2393,6 +3183,9 @@
           this.el.btnCancel.disabled = false;
           this.el.btnClose.disabled = false;
           if (this.el.btnCopyMd) this.el.btnCopyMd.disabled = false;
+          if (this.el.btnDownloadStandaloneHtml) {
+            this.el.btnDownloadStandaloneHtml.disabled = chosen.length === 0 && !(ctx.general || '').trim();
+          }
           this._setDirectButtonsDisabled(chosen.length === 0);
           this.close();
         }, skippedFrames > 0 ? 2200 : 650);
@@ -2408,6 +3201,9 @@
         this.el.btnCancel.disabled = false;
         this.el.btnClose.disabled = false;
         if (this.el.btnCopyMd) this.el.btnCopyMd.disabled = false;
+        if (this.el.btnDownloadStandaloneHtml) {
+          this.el.btnDownloadStandaloneHtml.disabled = chosen.length === 0 && !(ctx.general || '').trim();
+        }
         this._setDirectButtonsDisabled(chosen.length === 0);
         this.el.error.textContent = (err && err.message) || 'Export failed.';
         this.el.error.classList.remove('hidden');
@@ -2460,6 +3256,7 @@
       if (this.el.chkEdl) this.el.chkEdl.addEventListener('change', refreshCustomOption);
       if (this.el.chkCsv) this.el.chkCsv.addEventListener('change', refreshCustomOption);
       if (this.el.chkXml) this.el.chkXml.addEventListener('change', refreshCustomOption);
+      if (this.el.chkFcpxml) this.el.chkFcpxml.addEventListener('change', refreshCustomOption);
       if (this.el.chkFullRes) this.el.chkFullRes.addEventListener('change', refreshCustomOption);
       if (this.el.startTcSelect) this.el.startTcSelect.addEventListener('change', refreshTimecodeOption);
       if (this.el.startTcCustomInput) {
@@ -2474,8 +3271,14 @@
       if (this.el.btnDirectXml) {
         this.el.btnDirectXml.addEventListener('click', () => this._downloadDirectMarker('xml'));
       }
+      if (this.el.btnDirectFcpxml) {
+        this.el.btnDirectFcpxml.addEventListener('click', () => this._downloadDirectMarker('fcpxml'));
+      }
       if (this.el.btnDirectCsv) {
         this.el.btnDirectCsv.addEventListener('click', () => this._downloadDirectMarker('csv'));
+      }
+      if (this.el.btnDownloadStandaloneHtml) {
+        this.el.btnDownloadStandaloneHtml.addEventListener('click', () => this._runStandaloneHtmlExport());
       }
 
       if (this.el.btnCopyMd) {
@@ -2512,6 +3315,7 @@
   Cutmark.buildSessionExportPayload = buildSessionExportPayload;
   Cutmark.buildEdlMarkers = buildEdlMarkers;
   Cutmark.buildXmlMarkers = buildXmlMarkers;
+  Cutmark.buildFcpxmlMarkers = buildFcpxmlMarkers;
   Cutmark.buildCsvMarkers = buildCsvMarkers;
   Cutmark.formatSmpteTimecode = formatSmpteTimecode;
   Cutmark.parseStartTcToFrames = parseStartTcToFrames;

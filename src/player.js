@@ -10,6 +10,7 @@
   const SPEED_STEPS = [0.25, 0.5, 0.75, 1, 1.25, 1.5, 1.75, 2, 2.5];
   const STANDARD_RATES = [23.976, 24, 25, 29.97, 30, 50, 59.94, 60];
   const SMPTE_4PART_RE = /^(\d{1,2}):(\d{1,2}):(\d{1,2})([:;])(\d{1,2})$/;
+  const SMPTE_3PART_RE = /^(\d{1,2}):(\d{1,2}):(\d{1,2})$/;
 
   function getDropFrameInfo(fps) {
     const fpsNum = Number(fps) > 0 ? Number(fps) : 30;
@@ -130,7 +131,7 @@
     }
 
     if (Array.isArray(strokes) && strokes.length > 0 && Cutmark.Annotator) {
-      Cutmark.Annotator.render(ctx, strokes, w, h);
+      Cutmark.Annotator.render(ctx, strokes, w, h, { source: canvas });
     }
     return canvas;
   }
@@ -295,6 +296,8 @@
       this.onVideoResize = opts.onVideoResize || (() => {});
       this.onSnapshotRequest = opts.onSnapshotRequest || (() => {});
       this.onBeforeStep = opts.onBeforeStep || (() => {});
+      this.onAnnotRectChange = opts.onAnnotRectChange || null;
+      this._videoDisplayRect = { left: 0, top: 0, width: 0, height: 0, stageWidth: 0, stageHeight: 0 };
 
       this.loaded = false;
       this.fps = 30;
@@ -398,6 +401,18 @@
             ? utils.parseStartTcToFrames(str, this.fps, useDf)
             : parseFallbackStartTcToFrames(str, this.fps, useDf);
         const rel = this.startTcFrames > 0 ? absFrames - this.startTcFrames : absFrames;
+        return clamp(Math.round(rel), 0, this.maxFrame);
+      }
+
+      if (this.startTcFrames > 0 && SMPTE_3PART_RE.test(str)) {
+        const sep = this.dropFrame ? ';' : ':';
+        const smpteStr = `${str}${sep}00`;
+        const utils = Cutmark.utils;
+        const absFrames =
+          utils && typeof utils.parseStartTcToFrames === 'function'
+            ? utils.parseStartTcToFrames(smpteStr, this.fps, this.dropFrame)
+            : parseFallbackStartTcToFrames(smpteStr, this.fps, this.dropFrame);
+        const rel = absFrames - this.startTcFrames;
         return clamp(Math.round(rel), 0, this.maxFrame);
       }
 
@@ -1316,6 +1331,9 @@
       if (typeof ResizeObserver !== 'undefined') {
         const ro = new ResizeObserver(() => this.updateAnnotRect());
         ro.observe(this.stageEl);
+        if (this.videoEl && this.videoEl !== this.stageEl) {
+          ro.observe(this.videoEl);
+        }
       }
       window.addEventListener('resize', () => this.updateAnnotRect());
       document.addEventListener('fullscreenchange', () => {
@@ -1325,65 +1343,60 @@
       });
     }
 
+    getVideoDisplayRect() {
+      return { ...this._videoDisplayRect };
+    }
+
     updateAnnotRect() {
       const stage = this.stageEl;
-      if (!stage) return;
-      let stageW = stage.clientWidth;
-      let stageH = stage.clientHeight;
-      if (!stageW || !stageH) {
-        const rect = stage.getBoundingClientRect();
-        stageW = rect.width;
-        stageH = rect.height;
-      }
-      if (!stageW || !stageH) return;
+      const video = this.videoEl;
+      const host = this.annotHostEl;
+      if (!stage || !video || !host) return;
 
-      let padLeft = 0;
-      let padRight = 0;
-      let padTop = 0;
-      let padBottom = 0;
-      const getStyle =
-        typeof getComputedStyle === 'function'
-          ? getComputedStyle
-          : typeof global.getComputedStyle === 'function'
-            ? global.getComputedStyle
-            : null;
-      if (getStyle) {
-        const cs = getStyle(stage);
-        if (cs) {
-          padLeft = parseFloat(cs.paddingLeft) || 0;
-          padRight = parseFloat(cs.paddingRight) || 0;
-          padTop = parseFloat(cs.paddingTop) || 0;
-          padBottom = parseFloat(cs.paddingBottom) || 0;
-        }
-      }
+      const sRect = stage.getBoundingClientRect();
+      const vRect = video.getBoundingClientRect();
+      if (!sRect || !vRect || !sRect.width || !sRect.height || !vRect.width || !vRect.height) return;
 
-      const innerW = Math.max(0, stageW - padLeft - padRight);
-      const innerH = Math.max(0, stageH - padTop - padBottom);
-      if (!innerW || !innerH) return;
-
-      const vw = this.videoEl.videoWidth || 16;
-      const vh = this.videoEl.videoHeight || 9;
-      const stageRatio = innerW / innerH;
+      const vw = video.videoWidth || 16;
+      const vh = video.videoHeight || 9;
+      const boxRatio = vRect.width / vRect.height;
       const videoRatio = vw / vh;
 
-      let w, h, left, top;
-      if (videoRatio > stageRatio) {
-        w = innerW;
-        h = w / videoRatio;
-        left = padLeft;
-        top = padTop + (innerH - h) / 2;
+      let fitW;
+      let fitH;
+      if (videoRatio > boxRatio) {
+        fitW = vRect.width;
+        fitH = fitW / videoRatio;
       } else {
-        h = innerH;
-        w = h * videoRatio;
-        top = padTop;
-        left = padLeft + (innerW - w) / 2;
+        fitH = vRect.height;
+        fitW = fitH * videoRatio;
       }
 
-      const host = this.annotHostEl;
-      host.style.left = `${Math.round(left)}px`;
-      host.style.top = `${Math.round(top)}px`;
-      host.style.width = `${Math.round(w)}px`;
-      host.style.height = `${Math.round(h)}px`;
+      const offsetLeft = vRect.left - sRect.left + (vRect.width - fitW) / 2;
+      const offsetTop = vRect.top - sRect.top + (vRect.height - fitH) / 2;
+
+      const left = Math.round(offsetLeft);
+      const top = Math.round(offsetTop);
+      const width = Math.round(fitW);
+      const height = Math.round(fitH);
+
+      host.style.left = `${left}px`;
+      host.style.top = `${top}px`;
+      host.style.width = `${width}px`;
+      host.style.height = `${height}px`;
+
+      this._videoDisplayRect = {
+        left,
+        top,
+        width,
+        height,
+        stageWidth: Math.round(sRect.width),
+        stageHeight: Math.round(sRect.height),
+      };
+
+      if (typeof this.onAnnotRectChange === 'function') {
+        this.onAnnotRectChange(this.getVideoDisplayRect());
+      }
     }
   }
 

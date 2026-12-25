@@ -74,6 +74,8 @@
       this.loaded = false;
       this.uiMode = 'easy';
       this.fps = 30;
+      this.startTcFrames = 0;
+      this.dropFrame = false;
       this.totalFrames = 1;
       this.duration = 0;
       this.currentFrame = 0;
@@ -111,6 +113,9 @@
       this._previewSeeking = false;
       this._previewQueuedTime = null;
       this._previewLastReqAt = 0;
+      this._previewSeekStartedAt = 0;
+      this._previewLastSeekEndAt = 0;
+      this._previewLastSeekMs = 0;
       this._previewDrainTimer = null;
 
       this._previewVideo.addEventListener('loadedmetadata', () => {
@@ -118,6 +123,20 @@
       });
       this._previewVideo.addEventListener('seeked', () => {
         this._previewSeeking = false;
+        const finishedAt = performance.now();
+        this._previewLastSeekEndAt = finishedAt;
+        if (this._previewSeekStartedAt > 0) {
+          const elapsed = finishedAt - this._previewSeekStartedAt;
+          if (Number.isFinite(elapsed) && elapsed >= 0) {
+            this._previewLastSeekMs = elapsed;
+          }
+          this._previewSeekStartedAt = 0;
+        }
+        if (this.isMainPlaying()) {
+          this._previewQueuedTime = null;
+          if (this.hoverCanvasEl) this.hoverCanvasEl.classList.add('hidden');
+          return;
+        }
         this._paintHoverPreview();
         if (this._previewQueuedTime !== null) {
           const next = this._previewQueuedTime;
@@ -185,12 +204,28 @@
       this.requestRender();
     }
 
+    setTimecodeDisplay({ startTcFrames = 0, dropFrame = false } = {}) {
+      this.startTcFrames = Math.max(0, Math.round(Number(startTcFrames) || 0));
+      this.dropFrame = Boolean(dropFrame);
+      this.requestRender();
+    }
+
+    _fmtTc(frame) {
+      if (Cutmark.utils && typeof Cutmark.utils.formatSessionTimecode === 'function') {
+        return Cutmark.utils.formatSessionTimecode(frame, this.fps, {
+          startTcFrames: this.startTcFrames,
+          dropFrame: this.dropFrame,
+        });
+      }
+      return formatTimecode(frame, this.fps);
+    }
+
     setVideo({ blobUrl, fps, duration, totalFrames, savedZoom = 1, initialFrame = 0 }) {
       this.loaded = true;
       this.fps = fps || 30;
       this.duration = Number.isFinite(duration) && duration > 0 ? duration : 0;
       this.totalFrames = Math.max(1, totalFrames || Math.round(this.duration * this.fps) || 1);
-      this.currentFrame = clamp(Math.round(initialFrame || 0), 0, this.totalFrames);
+      this.currentFrame = clamp(Math.round(initialFrame || 0), 0, this.maxFrame);
       this.range = { inFrame: null, outFrame: null };
       this.waveformPeaks = null;
       this._wavePeaksVersion += 1;
@@ -205,6 +240,9 @@
       this._previewReady = false;
       this._previewSeeking = false;
       this._previewQueuedTime = null;
+      this._previewSeekStartedAt = 0;
+      this._previewLastSeekEndAt = 0;
+      this._previewLastSeekMs = 0;
       if (this._previewDrainTimer) {
         clearTimeout(this._previewDrainTimer);
         this._previewDrainTimer = null;
@@ -749,10 +787,12 @@
         const usableW = Math.max(1, w - TRACK_PAD_X * 2);
         const viewSec = this.viewSpan / this.fps;
         const pxPerSec = usableW / Math.max(0.001, viewSec);
+        const useSessionTc = this.startTcFrames > 0 || this.dropFrame;
+        const minStepPx = useSessionTc ? 96 : 82;
         const stepsSec = [0.05, 0.1, 0.25, 0.5, 1, 2, 5, 10, 15, 30, 60, 120, 300, 600];
         let stepSec = stepsSec[stepsSec.length - 1];
         for (const s of stepsSec) {
-          if (s * pxPerSec >= 82) {
+          if (s * pxPerSec >= minStepPx) {
             stepSec = s;
             break;
           }
@@ -763,6 +803,7 @@
         const firstTick = Math.ceil(startSec / stepSec) * stepSec;
         const rightSafeX = this._getRulerControlsClearance(w);
         const playheadX = this.frameToX(this.currentFrame);
+        const labelClearance = useSessionTc ? (stepSec < 1 ? 72 : 56) : 36;
 
         ctx.font = '10px "Cascadia Mono", "SF Mono", Consolas, monospace';
         ctx.textBaseline = 'top';
@@ -779,13 +820,25 @@
           ctx.lineTo(Math.round(x) + 0.5, h);
           ctx.stroke();
 
-          const overlapsPlayhead = x + 4 < playheadX + 8 && x + 36 > playheadX - 8;
-          if (x + 36 <= w - rightSafeX && !overlapsPlayhead) {
+          const overlapsPlayhead = x + 4 < playheadX + 8 && x + labelClearance > playheadX - 8;
+          if (x + labelClearance <= w - rightSafeX && !overlapsPlayhead) {
             ctx.fillStyle = COLOR_RULER_LABEL;
-            const label =
-              stepSec < 1
-                ? formatTimecode(f, this.fps)
-                : formatDuration(Math.floor(t));
+            let label;
+            if (useSessionTc) {
+              const smpte =
+                Cutmark.utils && typeof Cutmark.utils.formatSmpteTimecode === 'function'
+                  ? Cutmark.utils.formatSmpteTimecode(f, this.fps, {
+                      startTcFrames: this.startTcFrames,
+                      dropFrame: this.dropFrame,
+                    })
+                  : this._fmtTc(f);
+              label = stepSec >= 1 ? smpte.replace(/[:;]\d{2}$/, '') : smpte;
+            } else {
+              label =
+                stepSec < 1
+                  ? formatTimecode(f, this.fps)
+                  : formatDuration(Math.floor(t));
+            }
             ctx.fillText(label, x + 4, 4);
           }
         }
@@ -1076,8 +1129,9 @@
           }
 
           if (hasDraw) {
-            const dx = x + 4.0;
-            const dy = midY - 4.0;
+            const dOff = isActive ? 5.7 : 4.0;
+            const dx = x + dOff;
+            const dy = midY - dOff;
             const ds = 2.2;
             ctx.save();
             ctx.globalAlpha = isSingleDone
@@ -1216,7 +1270,7 @@
 
         const tc = document.createElement('span');
         tc.className = 'tl-cluster-tc';
-        tc.textContent = formatTimecode(n.frame, this.fps);
+        tc.textContent = this._fmtTc(n.frame);
 
         const txt = document.createElement('span');
         txt.className = 'tl-cluster-text';
@@ -1253,16 +1307,19 @@
       pop.classList.remove('hidden');
 
       const vpRect = this.viewportEl.getBoundingClientRect();
+      const anchorEl = this.hoverAnchorEl || this.viewportEl;
+      const anchorRect = anchorEl.getBoundingClientRect();
       const hitCx = Number.isFinite(hit.cx) ? hit.cx : vpRect.width / 2;
       const anchorClientX = vpRect.left + hitCx;
-      const anchorTop = vpRect.top + 6;
+      const anchorTop = anchorRect.top;
       const popW = pop.offsetWidth || 328;
       const popH = pop.offsetHeight || 180;
       const winW = typeof window !== 'undefined' ? window.innerWidth : 1024;
       const winH = typeof window !== 'undefined' ? window.innerHeight : 768;
 
       const popLeft = clamp(anchorClientX - popW / 2, 8, Math.max(8, winW - popW - 8));
-      const bottom = Math.max(8, Math.min(winH - anchorTop, winH - popH - 8));
+      // Anchor 8px above hoverAnchorEl (e.g. #transport-bar) so #tl-cluster-pop never occludes transport controls
+      const bottom = Math.max(8, Math.min(winH - anchorTop + 8, winH - popH - 8));
       const caretX = Math.round(clamp(hitCx + vpRect.left - popLeft, 16, Math.max(16, popW - 16)));
 
       pop.style.left = `${Math.round(popLeft)}px`;
@@ -1292,21 +1349,35 @@
     }
 
     _seekPreview(timeSec) {
-      if (!this._previewReady || !this.loaded) return;
+      if (!this._previewReady || !this.loaded || this.isMainPlaying()) {
+        this._previewQueuedTime = null;
+        if (this._previewDrainTimer) {
+          clearTimeout(this._previewDrainTimer);
+          this._previewDrainTimer = null;
+        }
+        if (this.isMainPlaying() && this.hoverCanvasEl) {
+          this.hoverCanvasEl.classList.add('hidden');
+        }
+        return;
+      }
       const clamped = clamp(timeSec, 0, Math.max(0, this.duration - 0.01));
       if (this._previewSeeking) {
         this._previewQueuedTime = clamped;
         return;
       }
-      const minIntervalMs = this.isMainPlaying() ? 70 : 16;
+      const isSlowSeek = this._previewLastSeekMs > 120;
+      const minIntervalMs = isSlowSeek ? 95 : 16;
       const now = performance.now();
-      const elapsed = now - this._previewLastReqAt;
+      const refTime = isSlowSeek
+        ? Math.max(this._previewLastReqAt, this._previewLastSeekEndAt)
+        : this._previewLastReqAt;
+      const elapsed = now - refTime;
       if (elapsed < minIntervalMs) {
         this._previewQueuedTime = clamped;
         if (!this._previewDrainTimer) {
           this._previewDrainTimer = setTimeout(() => {
             this._previewDrainTimer = null;
-            if (!this._previewSeeking && this._previewQueuedTime !== null) {
+            if (!this.isMainPlaying() && !this._previewSeeking && this._previewQueuedTime !== null) {
               const next = this._previewQueuedTime;
               this._previewQueuedTime = null;
               this._seekPreview(next);
@@ -1320,11 +1391,13 @@
         this._paintHoverPreview();
         return;
       }
+      this._previewSeekStartedAt = performance.now();
       this._previewSeeking = true;
       try {
         this._previewVideo.currentTime = clamped;
       } catch {
         this._previewSeeking = false;
+        this._previewSeekStartedAt = 0;
       }
     }
 
@@ -1366,10 +1439,17 @@
       const frame = this.xToFrame(relX);
       const hitNotes = this._hitTestMarker(relX, relY);
 
-      if (this.hoverTcEl) this.hoverTcEl.textContent = formatTimecode(frame, this.fps);
+      if (this.hoverTcEl) this.hoverTcEl.textContent = this._fmtTc(frame);
       if (this.hoverFrameEl) this.hoverFrameEl.textContent = `#${frame}`;
 
-      if (this._previewReady) {
+      if (this.isMainPlaying()) {
+        this._previewQueuedTime = null;
+        if (this._previewDrainTimer) {
+          clearTimeout(this._previewDrainTimer);
+          this._previewDrainTimer = null;
+        }
+        if (this.hoverCanvasEl) this.hoverCanvasEl.classList.add('hidden');
+      } else if (this._previewReady) {
         this._seekPreview((frame + 0.5) / this.fps);
       } else if (this.hoverCanvasEl) {
         this.hoverCanvasEl.classList.add('hidden');

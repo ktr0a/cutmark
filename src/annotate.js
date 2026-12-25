@@ -41,6 +41,13 @@
       svg: '<svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.7"><ellipse cx="10" cy="10" rx="6.8" ry="5.2"/></svg>',
     },
     {
+      id: 'blur',
+      label: 'Blur / redact',
+      shortcut: 'B',
+      key: 'b',
+      svg: '<svg viewBox="0 0 20 20" fill="currentColor"><rect x="3.5" y="3.5" width="3.6" height="3.6" rx="0.6" opacity="0.95"/><rect x="8.2" y="3.5" width="3.6" height="3.6" rx="0.6" opacity="0.4"/><rect x="12.9" y="3.5" width="3.6" height="3.6" rx="0.6" opacity="0.85"/><rect x="3.5" y="8.2" width="3.6" height="3.6" rx="0.6" opacity="0.45"/><rect x="8.2" y="8.2" width="3.6" height="3.6" rx="0.6" opacity="0.95"/><rect x="12.9" y="8.2" width="3.6" height="3.6" rx="0.6" opacity="0.35"/><rect x="3.5" y="12.9" width="3.6" height="3.6" rx="0.6" opacity="0.8"/><rect x="8.2" y="12.9" width="3.6" height="3.6" rx="0.6" opacity="0.4"/><rect x="12.9" y="12.9" width="3.6" height="3.6" rx="0.6" opacity="0.95"/></svg>',
+    },
+    {
       id: 'text',
       label: 'Text callout',
       shortcut: 'T',
@@ -193,33 +200,103 @@
     ctx.closePath();
   }
 
+  function wrapTextLines(str, measure, maxAvailW) {
+    const paragraphs = str.split('\n');
+    const lines = [];
+
+    const pushCharWrapped = (word) => {
+      let chunk = '';
+      for (let ci = 0; ci < word.length; ci++) {
+        const ch = word[ci];
+        const next = chunk + ch;
+        if (chunk.length > 0 && measure(next) > maxAvailW) {
+          lines.push(chunk);
+          chunk = ch;
+        } else {
+          chunk = next;
+        }
+      }
+      return chunk;
+    };
+
+    for (let pi = 0; pi < paragraphs.length; pi++) {
+      const para = paragraphs[pi];
+      if (!para) {
+        lines.push('');
+        continue;
+      }
+      if (measure(para) <= maxAvailW) {
+        lines.push(para);
+        continue;
+      }
+      const words = para.split(' ');
+      let current = '';
+      for (let wi = 0; wi < words.length; wi++) {
+        const word = words[wi];
+        const candidate = current.length > 0 ? `${current} ${word}` : word;
+        if (measure(candidate) <= maxAvailW) {
+          current = candidate;
+        } else if (current.length > 0) {
+          lines.push(current);
+          if (measure(word) <= maxAvailW) {
+            current = word;
+          } else {
+            current = pushCharWrapped(word);
+          }
+        } else {
+          current = pushCharWrapped(word);
+        }
+      }
+      if (current.length > 0) {
+        lines.push(current);
+      }
+    }
+
+    let maxLineW = 0;
+    for (let i = 0; i < lines.length; i++) {
+      const lw = measure(lines[i]);
+      if (lw > maxLineW) maxLineW = lw;
+    }
+    return { lines: lines.length > 0 ? lines : [''], maxLineW };
+  }
+
   function getTextLayout(ctx, stroke, w, h) {
     const str = typeof stroke.text === 'string' ? stroke.text : '';
     const p0 = stroke.points[0];
     const margin = 4;
+    const baseDim = Math.min(w, h);
     const relWidth = Number(stroke.width) > 0 ? Number(stroke.width) : 0.006;
-    const fontSize = Math.max(12, textFontScale(relWidth) * h);
+    const fontSize = Math.max(12, textFontScale(relWidth) * baseDim);
     const font = `600 ${fontSize}px "Bahnschrift", "DIN Alternate", system-ui, sans-serif`;
-    const lines = str.split('\n');
     const lineH = fontSize * 1.25;
     const padX = fontSize * 0.38;
     const padY = fontSize * 0.24;
     const radius = Math.max(4, fontSize * 0.28);
     const maxPillW = Math.max(1, w - margin * 2);
-    const maxAvailW = Math.max(1, maxPillW - padX * 2);
-    let maxLineW = 0;
+    const maxAvailW = Math.min(Math.max(1, maxPillW - padX * 2), Math.max(48, w - 16 - padX * 2));
 
-    if (ctx && typeof ctx.measureText === 'function') {
+    const hasMeasure = Boolean(ctx && typeof ctx.measureText === 'function');
+    const measure = (text) => {
+      if (!text) return 0;
+      if (hasMeasure) {
+        const metrics = ctx.measureText(text);
+        if (metrics && Number.isFinite(metrics.width)) return metrics.width;
+      }
+      return text.length * fontSize * 0.6;
+    };
+
+    let wrapped;
+    if (hasMeasure) {
       ctx.save();
       ctx.font = font;
-      for (let i = 0; i < lines.length; i++) {
-        const metrics = ctx.measureText(lines[i]);
-        if (metrics && Number.isFinite(metrics.width) && metrics.width > maxLineW) {
-          maxLineW = metrics.width;
-        }
-      }
+      wrapped = wrapTextLines(str, measure, maxAvailW);
       ctx.restore();
+    } else {
+      wrapped = wrapTextLines(str, measure, maxAvailW);
     }
+
+    const lines = wrapped.lines;
+    let maxLineW = wrapped.maxLineW;
     if (maxLineW <= 0 && str.length > 0) {
       let longest = 0;
       for (let i = 0; i < lines.length; i++) {
@@ -263,10 +340,12 @@
   function cloneStroke(s) {
     const out = {
       tool: s.tool,
-      color: s.color,
-      width: s.width,
       points: Array.isArray(s.points) ? s.points.map((p) => [Number(p[0]), Number(p[1])]) : [],
     };
+    if (s.tool !== 'blur') {
+      out.color = s.color;
+      out.width = s.width;
+    }
     if (s.tool === 'text') {
       out.text = typeof s.text === 'string' ? s.text : '';
     }
@@ -429,6 +508,7 @@
         this._finishTextInput(true);
         this._cancelActiveStroke();
         this._selectedIndex = -1;
+        this._hoverHandleCursor = null;
       }
       this._updateCanvasClasses();
       this._redraw();
@@ -444,6 +524,7 @@
         if (name !== 'select') {
           this._lastDrawTool = name;
           this._selectedIndex = -1;
+          this._hoverHandleCursor = null;
         }
         this._savePrefs();
         this._updateCanvasClasses();
@@ -468,7 +549,7 @@
         this._strokes[this._selectedIndex]
       ) {
         const stroke = this._strokes[this._selectedIndex];
-        if (stroke.color !== nextColor) {
+        if (stroke.tool !== 'blur' && stroke.color !== nextColor) {
           this._pushUndoSnapshot();
           stroke.color = nextColor;
           this._redraw();
@@ -496,7 +577,7 @@
         this._strokes[this._selectedIndex]
       ) {
         const stroke = this._strokes[this._selectedIndex];
-        if (Math.abs((Number(stroke.width) || 0) - v) > 1e-6) {
+        if (stroke.tool !== 'blur' && Math.abs((Number(stroke.width) || 0) - v) > 1e-6) {
           this._pushUndoSnapshot();
           stroke.width = v;
           this._redraw();
@@ -536,6 +617,8 @@
       this._undoStack = [];
       this._redoStack = [];
       this._selectedIndex = -1;
+      this._hoverHandleCursor = null;
+      this._updateCanvasClasses();
       this._redraw();
       this._syncToolbar();
     }
@@ -547,6 +630,8 @@
       this._pushUndoSnapshot();
       this._strokes = [];
       this._selectedIndex = -1;
+      this._hoverHandleCursor = null;
+      this._updateCanvasClasses();
       this._redraw();
       this._syncToolbar();
       this._emitChange();
@@ -567,6 +652,8 @@
         return;
       }
       this._selectedIndex = -1;
+      this._hoverHandleCursor = null;
+      this._updateCanvasClasses();
       this._redraw();
       this._syncToolbar();
       this._emitChange();
@@ -579,6 +666,8 @@
       this._undoStack.push(cloneStrokes(this._strokes));
       this._strokes = this._redoStack.pop();
       this._selectedIndex = -1;
+      this._hoverHandleCursor = null;
+      this._updateCanvasClasses();
       this._redraw();
       this._syncToolbar();
       this._emitChange();
@@ -625,7 +714,7 @@
         btn.setAttribute('aria-label', `Color ${col.label}`);
         const fill = document.createElement('span');
         fill.className = 'an-swatch-fill';
-        fill.style.background = col.css;
+        fill.style.backgroundColor = col.css;
         btn.appendChild(fill);
         btn.addEventListener('pointerdown', preventBlur);
         btn.addEventListener('mousedown', preventBlur);
@@ -746,141 +835,234 @@
       return [x, y, round4(clamp01(x2 - x)), round4(clamp01(y2 - y))];
     }
 
-    static render(ctx, strokes, w, h) {
+    static render(ctx, strokes, w, h, opts) {
       if (!ctx || !Array.isArray(strokes) || w <= 0 || h <= 0) return;
+      const baseDim = Math.min(w, h);
+      const src = opts && opts.source ? opts.source : null;
+      let blurCanvas = null;
+      let blurCtx = null;
+
       ctx.save();
-      for (const stroke of strokes) {
-        if (!stroke || !Array.isArray(stroke.points) || stroke.points.length === 0) continue;
-        const tool = stroke.tool;
-        const color = stroke.color || '#ff453a';
-        const relWidth = Number(stroke.width) > 0 ? Number(stroke.width) : 0.006;
-        const lw = Math.max(1.25, relWidth * h);
+      try {
+        for (const stroke of strokes) {
+          if (!stroke || !Array.isArray(stroke.points) || stroke.points.length === 0) continue;
+          const tool = stroke.tool;
+          const color = stroke.color || '#ff453a';
+          const relWidth = Number(stroke.width) > 0 ? Number(stroke.width) : 0.006;
+          const lw = Math.max(1.25, relWidth * baseDim);
 
-        ctx.save();
-        ctx.strokeStyle = color;
-        ctx.fillStyle = color;
-        ctx.lineWidth = lw;
-        ctx.lineCap = 'round';
-        ctx.lineJoin = 'round';
+          ctx.save();
+          ctx.strokeStyle = color;
+          ctx.fillStyle = color;
+          ctx.lineWidth = lw;
+          ctx.lineCap = 'round';
+          ctx.lineJoin = 'round';
 
-        // Subtle dark halo for visibility on bright video frames
-        ctx.shadowColor = 'rgba(0, 0, 0, 0.55)';
-        ctx.shadowBlur = Math.max(2, lw * 0.65);
+          // Subtle dark halo for visibility on bright video frames
+          ctx.shadowColor = 'rgba(0, 0, 0, 0.55)';
+          ctx.shadowBlur = Math.max(2, lw * 0.65);
 
-        if (tool === 'pen') {
-          const pts = stroke.points;
-          if (pts.length === 1) {
-            ctx.beginPath();
-            ctx.arc(pts[0][0] * w, pts[0][1] * h, lw * 0.5, 0, Math.PI * 2);
-            ctx.fill();
-          } else {
-            ctx.beginPath();
-            ctx.moveTo(pts[0][0] * w, pts[0][1] * h);
-            for (let i = 1; i < pts.length; i++) {
-              ctx.lineTo(pts[i][0] * w, pts[i][1] * h);
+          if (tool === 'pen') {
+            const pts = stroke.points;
+            if (pts.length === 1) {
+              ctx.beginPath();
+              ctx.arc(pts[0][0] * w, pts[0][1] * h, lw * 0.5, 0, Math.PI * 2);
+              ctx.fill();
+            } else {
+              ctx.beginPath();
+              ctx.moveTo(pts[0][0] * w, pts[0][1] * h);
+              for (let i = 1; i < pts.length; i++) {
+                ctx.lineTo(pts[i][0] * w, pts[i][1] * h);
+              }
+              ctx.stroke();
             }
-            ctx.stroke();
-          }
-        } else if (tool === 'arrow') {
-          const p0 = stroke.points[0];
-          const p1 = stroke.points[stroke.points.length - 1];
-          const x0 = p0[0] * w;
-          const y0 = p0[1] * h;
-          const x1 = p1[0] * w;
-          const y1 = p1[1] * h;
-          const dx = x1 - x0;
-          const dy = y1 - y0;
-          if (Math.hypot(dx, dy) >= 0.5) {
-            const angle = Math.atan2(dy, dx);
-            const headLen = Math.max(4 * lw, 0.022 * h);
-            const spread = 0.5;
-            ctx.beginPath();
-            ctx.moveTo(x0, y0);
-            ctx.lineTo(x1, y1);
-            ctx.moveTo(x1 - headLen * Math.cos(angle - spread), y1 - headLen * Math.sin(angle - spread));
-            ctx.lineTo(x1, y1);
-            ctx.lineTo(x1 - headLen * Math.cos(angle + spread), y1 - headLen * Math.sin(angle + spread));
-            ctx.stroke();
-          }
-        } else if (tool === 'rect') {
-          const p0 = stroke.points[0];
-          const p1 = stroke.points[stroke.points.length - 1];
-          const rx = Math.min(p0[0], p1[0]) * w;
-          const ry = Math.min(p0[1], p1[1]) * h;
-          const rw = Math.abs(p1[0] - p0[0]) * w;
-          const rh = Math.abs(p1[1] - p0[1]) * h;
-          if (rw >= 0.5 || rh >= 0.5) {
-            ctx.strokeRect(rx, ry, rw, rh);
-          }
-        } else if (tool === 'ellipse') {
-          const p0 = stroke.points[0];
-          const p1 = stroke.points[stroke.points.length - 1];
-          const cx = ((p0[0] + p1[0]) * 0.5) * w;
-          const cy = ((p0[1] + p1[1]) * 0.5) * h;
-          const rx = Math.abs(p1[0] - p0[0]) * 0.5 * w;
-          const ry = Math.abs(p1[1] - p0[1]) * 0.5 * h;
-          if (rx >= 0.5 || ry >= 0.5) {
-            ctx.beginPath();
-            ctx.ellipse(cx, cy, Math.max(0.5, rx), Math.max(0.5, ry), 0, 0, Math.PI * 2);
-            ctx.stroke();
-          }
-        } else if (tool === 'text') {
-          const str = typeof stroke.text === 'string' ? stroke.text : '';
-          if (str.length > 0) {
-            const layout = getTextLayout(ctx, stroke, w, h);
-            ctx.shadowBlur = 0;
-            ctx.shadowColor = 'transparent';
-            drawRoundedRectPath(ctx, layout.pillX, layout.pillY, layout.pillW, layout.pillH, layout.radius);
-            ctx.fillStyle = 'rgba(11, 13, 17, 0.78)';
-            ctx.fill();
-            ctx.lineWidth = 1;
-            ctx.strokeStyle = 'rgba(255, 255, 255, 0.14)';
-            ctx.stroke();
-
-            ctx.font = layout.font;
-            ctx.textBaseline = 'top';
-            ctx.textAlign = 'left';
-            ctx.shadowColor = 'rgba(0, 0, 0, 0.72)';
-            ctx.shadowBlur = Math.max(1.5, layout.fontSize * 0.12);
-            ctx.shadowOffsetX = 0;
-            ctx.shadowOffsetY = 1;
-            ctx.fillStyle = color;
-
-            for (let i = 0; i < layout.lines.length; i++) {
-              const ly = layout.y + i * layout.lineH;
-              if (layout.maxLineW > layout.maxAvailW) {
-                ctx.fillText(layout.lines[i], layout.x, ly, layout.maxAvailW);
-              } else {
-                ctx.fillText(layout.lines[i], layout.x, ly);
+          } else if (tool === 'arrow') {
+            const p0 = stroke.points[0];
+            const p1 = stroke.points[stroke.points.length - 1];
+            const x0 = p0[0] * w;
+            const y0 = p0[1] * h;
+            const x1 = p1[0] * w;
+            const y1 = p1[1] * h;
+            const dx = x1 - x0;
+            const dy = y1 - y0;
+            if (Math.hypot(dx, dy) >= 0.5) {
+              const angle = Math.atan2(dy, dx);
+              const headLen = Math.max(4 * lw, 0.022 * baseDim);
+              const spread = 0.5;
+              ctx.beginPath();
+              ctx.moveTo(x0, y0);
+              ctx.lineTo(x1, y1);
+              ctx.moveTo(x1 - headLen * Math.cos(angle - spread), y1 - headLen * Math.sin(angle - spread));
+              ctx.lineTo(x1, y1);
+              ctx.lineTo(x1 - headLen * Math.cos(angle + spread), y1 - headLen * Math.sin(angle + spread));
+              ctx.stroke();
+            }
+          } else if (tool === 'rect') {
+            const p0 = stroke.points[0];
+            const p1 = stroke.points[stroke.points.length - 1];
+            const rx = Math.min(p0[0], p1[0]) * w;
+            const ry = Math.min(p0[1], p1[1]) * h;
+            const rw = Math.abs(p1[0] - p0[0]) * w;
+            const rh = Math.abs(p1[1] - p0[1]) * h;
+            if (rw >= 0.5 || rh >= 0.5) {
+              ctx.strokeRect(rx, ry, rw, rh);
+            }
+          } else if (tool === 'ellipse') {
+            const p0 = stroke.points[0];
+            const p1 = stroke.points[stroke.points.length - 1];
+            const cx = ((p0[0] + p1[0]) * 0.5) * w;
+            const cy = ((p0[1] + p1[1]) * 0.5) * h;
+            const rx = Math.abs(p1[0] - p0[0]) * 0.5 * w;
+            const ry = Math.abs(p1[1] - p0[1]) * 0.5 * h;
+            if (rx >= 0.5 || ry >= 0.5) {
+              ctx.beginPath();
+              ctx.ellipse(cx, cy, Math.max(0.5, rx), Math.max(0.5, ry), 0, 0, Math.PI * 2);
+              ctx.stroke();
+            }
+          } else if (tool === 'blur') {
+            const p0 = stroke.points[0];
+            const p1 = stroke.points[stroke.points.length - 1];
+            const rawX0 = Math.min(p0[0], p1[0]) * w;
+            const rawY0 = Math.min(p0[1], p1[1]) * h;
+            const rawX1 = Math.max(p0[0], p1[0]) * w;
+            const rawY1 = Math.max(p0[1], p1[1]) * h;
+            const rx = Math.max(0, Math.min(w, Math.round(rawX0)));
+            const ry = Math.max(0, Math.min(h, Math.round(rawY0)));
+            const rx2 = Math.max(0, Math.min(w, Math.round(rawX1)));
+            const ry2 = Math.max(0, Math.min(h, Math.round(rawY1)));
+            const rw = rx2 - rx;
+            const rh = ry2 - ry;
+            if (rw >= 2 && rh >= 2) {
+              const blockPx = Math.max(8, Math.round(baseDim * 0.018));
+              ctx.shadowBlur = 0;
+              ctx.shadowColor = 'transparent';
+              let pixelated = false;
+              if (src && typeof document !== 'undefined' && typeof document.createElement === 'function') {
+                const bw = Math.max(3, Math.round(rw / blockPx));
+                const bh = Math.max(3, Math.round(rh / blockPx));
+                if (!blurCanvas) {
+                  blurCanvas = document.createElement('canvas');
+                  blurCtx = blurCanvas.getContext('2d');
+                }
+                if (blurCanvas && blurCtx) {
+                  try {
+                    if (blurCanvas.width !== bw || blurCanvas.height !== bh) {
+                      blurCanvas.width = bw;
+                      blurCanvas.height = bh;
+                    } else if (typeof blurCtx.clearRect === 'function') {
+                      blurCtx.clearRect(0, 0, bw, bh);
+                    }
+                    blurCtx.imageSmoothingEnabled = true;
+                    blurCtx.drawImage(src, rx, ry, rw, rh, 0, 0, bw, bh);
+                    const prevSmooth = ctx.imageSmoothingEnabled;
+                    ctx.imageSmoothingEnabled = false;
+                    ctx.drawImage(blurCanvas, 0, 0, bw, bh, rx, ry, rw, rh);
+                    ctx.imageSmoothingEnabled = prevSmooth;
+                    ctx.lineWidth = 1;
+                    ctx.strokeStyle = 'rgba(255, 255, 255, 0.22)';
+                    ctx.strokeRect(rx + 0.5, ry + 0.5, Math.max(0, rw - 1), Math.max(0, rh - 1));
+                    pixelated = true;
+                  } catch {
+                    pixelated = false;
+                  }
+                }
+              }
+              if (!pixelated) {
+                ctx.fillStyle = 'rgba(14, 16, 20, 0.76)';
+                ctx.fillRect(rx, ry, rw, rh);
+                ctx.save();
+                ctx.beginPath();
+                ctx.rect(rx, ry, rw, rh);
+                if (typeof ctx.clip === 'function') ctx.clip();
+                ctx.fillStyle = 'rgba(255, 255, 255, 0.09)';
+                const cols = Math.ceil(rw / blockPx);
+                const rows = Math.ceil(rh / blockPx);
+                for (let row = 0; row < rows; row++) {
+                  for (let col = 0; col < cols; col++) {
+                    if ((row + col) % 2 === 0) {
+                      const bx = rx + col * blockPx;
+                      const by = ry + row * blockPx;
+                      const cw = Math.min(blockPx, rx + rw - bx);
+                      const ch = Math.min(blockPx, ry + rh - by);
+                      ctx.fillRect(bx, by, cw, ch);
+                    }
+                  }
+                }
+                ctx.restore();
+                ctx.lineWidth = 1;
+                ctx.strokeStyle = 'rgba(238, 236, 230, 0.45)';
+                if (typeof ctx.setLineDash === 'function') {
+                  ctx.setLineDash([4, 3]);
+                }
+                ctx.strokeRect(rx + 0.5, ry + 0.5, Math.max(0, rw - 1), Math.max(0, rh - 1));
               }
             }
+          } else if (tool === 'text') {
+            const str = typeof stroke.text === 'string' ? stroke.text : '';
+            if (str.length > 0) {
+              const layout = getTextLayout(ctx, stroke, w, h);
+              ctx.shadowBlur = 0;
+              ctx.shadowColor = 'transparent';
+              drawRoundedRectPath(ctx, layout.pillX, layout.pillY, layout.pillW, layout.pillH, layout.radius);
+              ctx.fillStyle = 'rgba(11, 13, 17, 0.78)';
+              ctx.fill();
+              ctx.lineWidth = 1;
+              ctx.strokeStyle = 'rgba(255, 255, 255, 0.14)';
+              ctx.stroke();
+
+              ctx.save();
+              drawRoundedRectPath(ctx, layout.pillX, layout.pillY, layout.pillW, layout.pillH, layout.radius);
+              if (typeof ctx.clip === 'function') ctx.clip();
+
+              ctx.font = layout.font;
+              ctx.textBaseline = 'top';
+              ctx.textAlign = 'left';
+              ctx.shadowColor = 'rgba(0, 0, 0, 0.72)';
+              ctx.shadowBlur = Math.max(1.5, layout.fontSize * 0.12);
+              ctx.shadowOffsetX = 0;
+              ctx.shadowOffsetY = 1;
+              ctx.fillStyle = color;
+
+              for (let i = 0; i < layout.lines.length; i++) {
+                const ly = layout.y + i * layout.lineH;
+                ctx.fillText(layout.lines[i], layout.x, ly);
+              }
+              ctx.restore();
+            }
+          } else if (tool === 'pin') {
+            const { cx, cy, r } = getPinCenter(stroke, w, h);
+            const rawNum = Number(stroke.pinNumber);
+            const numStr = String(Number.isFinite(rawNum) && rawNum >= 1 ? Math.round(rawNum) : 1);
+
+            ctx.beginPath();
+            ctx.arc(cx, cy, r, 0, Math.PI * 2);
+            ctx.fillStyle = color;
+            ctx.fill();
+
+            ctx.shadowBlur = 0;
+            ctx.lineWidth = 2;
+            ctx.strokeStyle = 'rgba(11, 12, 15, 0.85)';
+            ctx.stroke();
+
+            const fontSize = Math.round(r * (numStr.length >= 2 ? 1.02 : 1.2));
+            ctx.font = `700 ${fontSize}px "Bahnschrift", "DIN Alternate", system-ui, sans-serif`;
+            ctx.textAlign = 'center';
+            ctx.textBaseline = 'middle';
+            ctx.fillStyle = isLightColor(color) ? '#101113' : '#ffffff';
+            ctx.fillText(numStr, cx, cy + 0.5);
           }
-        } else if (tool === 'pin') {
-          const { cx, cy, r } = getPinCenter(stroke, w, h);
-          const rawNum = Number(stroke.pinNumber);
-          const numStr = String(Number.isFinite(rawNum) && rawNum >= 1 ? Math.round(rawNum) : 1);
 
-          ctx.beginPath();
-          ctx.arc(cx, cy, r, 0, Math.PI * 2);
-          ctx.fillStyle = color;
-          ctx.fill();
-
-          ctx.shadowBlur = 0;
-          ctx.lineWidth = 2;
-          ctx.strokeStyle = 'rgba(11, 12, 15, 0.85)';
-          ctx.stroke();
-
-          const fontSize = Math.round(r * (numStr.length >= 2 ? 1.02 : 1.2));
-          ctx.font = `700 ${fontSize}px "Bahnschrift", "DIN Alternate", system-ui, sans-serif`;
-          ctx.textAlign = 'center';
-          ctx.textBaseline = 'middle';
-          ctx.fillStyle = isLightColor(color) ? '#101113' : '#ffffff';
-          ctx.fillText(numStr, cx, cy + 0.5);
+          ctx.restore();
         }
-
+      } finally {
+        if (blurCanvas) {
+          blurCanvas.width = 0;
+          blurCanvas.height = 0;
+          blurCanvas = null;
+          blurCtx = null;
+        }
         ctx.restore();
       }
-      ctx.restore();
     }
 
     _makeSep() {
@@ -924,11 +1106,11 @@
           ? this._strokes[this._selectedIndex]
           : null;
       const displayColor =
-        selectedStroke && typeof selectedStroke.color === 'string' && selectedStroke.color.trim()
+        selectedStroke && selectedStroke.tool !== 'blur' && typeof selectedStroke.color === 'string' && selectedStroke.color.trim()
           ? selectedStroke.color.trim()
           : this._color;
       const displayWidth =
-        selectedStroke && Number(selectedStroke.width) > 0
+        selectedStroke && selectedStroke.tool !== 'blur' && Number(selectedStroke.width) > 0
           ? Number(selectedStroke.width)
           : this._width;
       const currentCol = displayColor.toLowerCase();
@@ -1018,6 +1200,20 @@
         const layout = getTextLayout(this._ctx, stroke, w, h);
         return { x: layout.pillX, y: layout.pillY, width: layout.pillW, height: layout.pillH };
       }
+      if (tool === 'blur') {
+        const p0 = stroke.points[0];
+        const p1 = stroke.points[stroke.points.length - 1];
+        const x0 = Math.min(p0[0], p1[0]) * w;
+        const y0 = Math.min(p0[1], p1[1]) * h;
+        const x1 = Math.max(p0[0], p1[0]) * w;
+        const y1 = Math.max(p0[1], p1[1]) * h;
+        return {
+          x: x0,
+          y: y0,
+          width: Math.max(1, x1 - x0),
+          height: Math.max(1, y1 - y0),
+        };
+      }
       let minX = Infinity;
       let minY = Infinity;
       let maxX = -Infinity;
@@ -1031,7 +1227,7 @@
         if (py > maxY) maxY = py;
       }
       const relWidth = Number(stroke.width) > 0 ? Number(stroke.width) : 0.006;
-      const lw = Math.max(1.25, relWidth * h);
+      const lw = Math.max(1.25, relWidth * Math.min(w, h));
       const pad = lw * 0.5;
       return {
         x: minX - pad,
@@ -1051,7 +1247,7 @@
           { id: 'end', shape: 'circle', x: p1[0] * w, y: p1[1] * h, cursorClass: 'an-handle-move' },
         ];
       }
-      if (stroke.tool === 'rect' || stroke.tool === 'ellipse') {
+      if (stroke.tool === 'rect' || stroke.tool === 'ellipse' || stroke.tool === 'blur') {
         const minX = Math.min(p0[0], p1[0]) * w;
         const maxX = Math.max(p0[0], p1[0]) * w;
         const minY = Math.min(p0[1], p1[1]) * h;
@@ -1121,10 +1317,10 @@
         ];
       }
 
-      if (tool === 'rect' || tool === 'ellipse') {
+      if (tool === 'rect' || tool === 'ellipse' || tool === 'blur') {
         const side = Math.max(Math.abs(dx), Math.abs(dy));
-        const sx = dx < 0 ? -1 : 1;
-        const sy = dy < 0 ? -1 : 1;
+        const sx = dx === 0 ? (axPx > w * 0.5 ? -1 : 1) : dx < 0 ? -1 : 1;
+        const sy = dy === 0 ? (ayPx > h * 0.5 ? -1 : 1) : dy < 0 ? -1 : 1;
         const maxXDist = sx > 0 ? w - axPx : axPx;
         const maxYDist = sy > 0 ? h - ayPx : ayPx;
         const clampedSide = Math.max(0, Math.min(side, maxXDist, maxYDist));
@@ -1186,12 +1382,13 @@
       const h = this._cssH;
       if (w <= 0 || h <= 0) return -1;
 
+      const baseDim = Math.min(w, h);
       for (let i = this._strokes.length - 1; i >= 0; i--) {
         const s = this._strokes[i];
         if (!s || !Array.isArray(s.points) || s.points.length === 0) continue;
         const tool = s.tool;
         const relWidth = Number(s.width) > 0 ? Number(s.width) : 0.006;
-        const lw = Math.max(1.25, relWidth * h);
+        const lw = Math.max(1.25, relWidth * baseDim);
 
         if (tool === 'pin') {
           const { cx, cy, r } = getPinCenter(s, w, h);
@@ -1204,6 +1401,17 @@
             cssY >= layout.pillY - 6 &&
             cssY <= layout.pillY + layout.pillH + 6
           ) {
+            return i;
+          }
+        } else if (tool === 'blur') {
+          const p0 = s.points[0];
+          const p1 = s.points[s.points.length - 1];
+          const x0 = Math.min(p0[0], p1[0]) * w;
+          const x1 = Math.max(p0[0], p1[0]) * w;
+          const y0 = Math.min(p0[1], p1[1]) * h;
+          const y1 = Math.max(p0[1], p1[1]) * h;
+          const tol = 6;
+          if (cssX >= x0 - tol && cssX <= x1 + tol && cssY >= y0 - tol && cssY <= y1 + tol) {
             return i;
           }
         } else if (tool === 'rect') {
@@ -1268,7 +1476,7 @@
           const dy = y1 - y0;
           if (Math.hypot(dx, dy) >= 0.5) {
             const angle = Math.atan2(dy, dx);
-            const headLen = Math.max(4 * lw, 0.022 * h);
+            const headLen = Math.max(4 * lw, 0.022 * baseDim);
             const spread = 0.5;
             const l1 = [x1 - headLen * Math.cos(angle - spread), y1 - headLen * Math.sin(angle - spread)];
             const l2 = [x1 - headLen * Math.cos(angle + spread), y1 - headLen * Math.sin(angle + spread)];
@@ -1377,7 +1585,29 @@
         if (hit >= 0) {
           e.preventDefault();
           this._selectedIndex = hit;
-          const origPoints = this._strokes[hit].points.map((p) => [p[0], p[1]]);
+          const hitStroke = this._strokes[hit];
+          let origPoints = hitStroke.points.map((p) => [p[0], p[1]]);
+          if (hitStroke.tool === 'text' && this._cssW > 0 && this._cssH > 0) {
+            const layout = getTextLayout(this._ctx, hitStroke, this._cssW, this._cssH);
+            const clampedNx = round4(clamp01(layout.pillX / this._cssW));
+            const clampedNy = round4(clamp01(layout.pillY / this._cssH));
+            if (
+              Math.abs(clampedNx - origPoints[0][0]) > 1e-4 ||
+              Math.abs(clampedNy - origPoints[0][1]) > 1e-4
+            ) {
+              origPoints = [[clampedNx, clampedNy]];
+            }
+          } else if (hitStroke.tool === 'pin' && this._cssW > 0 && this._cssH > 0) {
+            const { cx, cy } = getPinCenter(hitStroke, this._cssW, this._cssH);
+            const clampedNx = round4(clamp01(cx / this._cssW));
+            const clampedNy = round4(clamp01(cy / this._cssH));
+            if (
+              Math.abs(clampedNx - origPoints[0][0]) > 1e-4 ||
+              Math.abs(clampedNy - origPoints[0][1]) > 1e-4
+            ) {
+              origPoints = [[clampedNx, clampedNy]];
+            }
+          }
           let minX = Infinity;
           let maxX = -Infinity;
           let minY = Infinity;
@@ -1456,12 +1686,18 @@
 
       const startPt = [round4(pt[0]), round4(pt[1])];
       this._lastDrawClient = [e.clientX, e.clientY];
-      this._activeStroke = {
-        tool: this._tool,
-        color: this._color,
-        width: this._width,
-        points: this._tool === 'pen' ? [startPt] : [startPt, startPt],
-      };
+      this._activeStroke =
+        this._tool === 'blur'
+          ? {
+              tool: 'blur',
+              points: [startPt, startPt],
+            }
+          : {
+              tool: this._tool,
+              color: this._color,
+              width: this._width,
+              points: this._tool === 'pen' ? [startPt] : [startPt, startPt],
+            };
       this._redraw();
     }
 
@@ -1563,14 +1799,51 @@
         }
         this._updateCanvasClasses();
         if (drag.moved) {
-          this._pushUndoSnapshot(drag.beforeSnapshot);
-          this._redraw();
-          this._syncToolbar();
-          this._emitChange();
+          const stroke = this._strokes[drag.index];
+          let degenerate = false;
+          if (
+            drag.mode === 'handle' &&
+            stroke &&
+            (stroke.tool === 'arrow' ||
+              stroke.tool === 'rect' ||
+              stroke.tool === 'ellipse' ||
+              stroke.tool === 'blur') &&
+            Array.isArray(stroke.points) &&
+            stroke.points.length >= 2
+          ) {
+            const p0 = stroke.points[0];
+            const p1 = stroke.points[stroke.points.length - 1];
+            if (Math.hypot(p1[0] - p0[0], p1[1] - p0[1]) < 0.004) {
+              degenerate = true;
+            }
+          }
+          if (degenerate) {
+            stroke.points = drag.origPoints.map((p) => [p[0], p[1]]);
+            this._redraw();
+          } else {
+            if (drag.mode === 'body' && stroke && this._cssW > 0 && this._cssH > 0) {
+              if (stroke.tool === 'text') {
+                const layout = getTextLayout(this._ctx, stroke, this._cssW, this._cssH);
+                stroke.points = [
+                  [round4(clamp01(layout.pillX / this._cssW)), round4(clamp01(layout.pillY / this._cssH))],
+                ];
+              } else if (stroke.tool === 'pin') {
+                const { cx, cy } = getPinCenter(stroke, this._cssW, this._cssH);
+                stroke.points = [
+                  [round4(clamp01(cx / this._cssW)), round4(clamp01(cy / this._cssH))],
+                ];
+              }
+            }
+            this._pushUndoSnapshot(drag.beforeSnapshot);
+            this._redraw();
+            this._syncToolbar();
+            this._emitChange();
+          }
         } else {
           const stroke = this._strokes[drag.index];
           if (stroke) {
-            stroke.points = drag.origPoints.map((p) => [p[0], p[1]]);
+            const orig = drag.beforeSnapshot && drag.beforeSnapshot[drag.index];
+            stroke.points = (orig ? orig.points : drag.origPoints).map((p) => [p[0], p[1]]);
           }
           this._redraw();
         }
@@ -1741,8 +2014,13 @@
             if (value.length === 0) {
               this._pushUndoSnapshot();
               this._strokes.splice(editIndex, 1);
-              if (this._selectedIndex === editIndex) this._selectedIndex = -1;
-              else if (this._selectedIndex > editIndex) this._selectedIndex -= 1;
+              if (this._selectedIndex === editIndex) {
+                this._selectedIndex = -1;
+                this._hoverHandleCursor = null;
+                this._updateCanvasClasses();
+              } else if (this._selectedIndex > editIndex) {
+                this._selectedIndex -= 1;
+              }
               this._redraw();
               this._syncToolbar();
               this._emitChange();
@@ -1753,6 +2031,12 @@
               target.text = value;
               target.color = nextColor;
               target.width = nextWidth;
+              if (this._cssW > 0 && this._cssH > 0) {
+                const layout = getTextLayout(this._getMeasureCtx(), target, this._cssW, this._cssH);
+                target.points = [
+                  [round4(clamp01(layout.pillX / this._cssW)), round4(clamp01(layout.pillY / this._cssH))],
+                ];
+              }
               this._redraw();
               this._syncToolbar();
               this._emitChange();
@@ -1777,14 +2061,21 @@
           const ny = Number(nyRaw);
           const nextColor = input.dataset.color || this._color;
           const nextWidth = Number(input.dataset.width) > 0 ? Number(input.dataset.width) : this._width;
-          this._pushUndoSnapshot();
-          this._strokes.push({
+          const stroke = {
             tool: 'text',
             color: nextColor,
             width: nextWidth,
             points: [[round4(clamp01(nx)), round4(clamp01(ny))]],
             text: value,
-          });
+          };
+          if (this._cssW > 0 && this._cssH > 0) {
+            const layout = getTextLayout(this._getMeasureCtx(), stroke, this._cssW, this._cssH);
+            stroke.points = [
+              [round4(clamp01(layout.pillX / this._cssW)), round4(clamp01(layout.pillY / this._cssH))],
+            ];
+          }
+          this._pushUndoSnapshot();
+          this._strokes.push(stroke);
           this._redraw();
           this._syncToolbar();
           this._emitChange();
@@ -1832,52 +2123,67 @@
       if (!input || this._cssW <= 0 || this._cssH <= 0) return;
       const rawNx = Number(input.dataset.rawNx ?? input.dataset.nx);
       const rawNy = Number(input.dataset.rawNy ?? input.dataset.ny);
-      const pad = 4;
+      const margin = 4;
+      const baseDim = Math.min(this._cssW, this._cssH);
       const widthRel = Number(input.dataset.width) > 0 ? Number(input.dataset.width) : this._width;
-      const fontSize = Math.round(Math.max(12, textFontScale(widthRel) * this._cssH));
+      const fontSize = Math.max(12, textFontScale(widthRel) * baseDim);
       const font = `600 ${fontSize}px "Bahnschrift", "DIN Alternate", system-ui, sans-serif`;
-      const lineHeight = Math.ceil(fontSize * 1.25);
+      const lineH = fontSize * 1.25;
+      const padX = fontSize * 0.38;
+      const padY = fontSize * 0.24;
+      const radius = Math.max(4, fontSize * 0.28);
+      const padXPx = Math.round(padX);
+      const padYPx = Math.round(padY);
+      const radiusPx = Math.round(radius);
+      const maxPillW = Math.max(1, this._cssW - margin * 2);
+      const maxWrapW = Math.min(Math.max(1, maxPillW - padX * 2), Math.max(48, this._cssW - 16 - padX * 2));
       const val = typeof input.value === 'string' ? input.value.replace(/\r\n?/g, '\n') : '';
-      const lines = val.length > 0 ? val.split('\n') : [''];
 
       const measureCtx = this._getMeasureCtx();
-      let maxLineW = 0;
-      if (measureCtx && typeof measureCtx.measureText === 'function') {
+      const hasMeasure = Boolean(measureCtx && typeof measureCtx.measureText === 'function');
+      const measure = (text) => {
+        if (!text) return 0;
+        if (hasMeasure) {
+          const metrics = measureCtx.measureText(text);
+          if (metrics && Number.isFinite(metrics.width)) return metrics.width;
+        }
+        return text.length * fontSize * 0.6;
+      };
+
+      let wrapped;
+      if (hasMeasure) {
         measureCtx.save();
         measureCtx.font = font;
-        for (let i = 0; i < lines.length; i++) {
-          const metrics = measureCtx.measureText(lines[i]);
-          if (metrics && Number.isFinite(metrics.width) && metrics.width > maxLineW) {
-            maxLineW = metrics.width;
-          }
-        }
+        wrapped = wrapTextLines(val, measure, maxWrapW);
         measureCtx.restore();
       } else {
-        for (let i = 0; i < lines.length; i++) {
-          const est = lines[i].length * fontSize * 0.6;
-          if (est > maxLineW) maxLineW = est;
-        }
+        wrapped = wrapTextLines(val, measure, maxWrapW);
       }
 
-      const maxAvailW = Math.max(1, this._cssW - pad * 2);
-      const minBoxW = Math.min(68, maxAvailW);
-      const boxW = Math.min(maxAvailW, Math.max(minBoxW, Math.ceil(maxLineW) + 16));
-      const padY = 8;
-      const maxAvailH = Math.max(lineHeight + padY, this._cssH - pad * 2);
-      const boxH = Math.min(maxAvailH, lines.length * lineHeight + padY);
+      const lines = wrapped.lines;
+      const maxLineW = wrapped.maxLineW;
 
-      const maxLeft = Math.max(pad, this._cssW - boxW - pad);
-      const left = Math.min(maxLeft, Math.max(pad, Math.round(rawNx * this._cssW)));
-      const maxTop = Math.max(pad, this._cssH - boxH - pad);
-      const top = Math.min(maxTop, Math.max(pad, Math.round(rawNy * this._cssH)));
+      const minBoxW = Math.min(68, maxPillW);
+      const boxW = Math.min(maxPillW, Math.max(minBoxW, Math.ceil(maxLineW) + Math.round(padX * 2) + 26));
+      const neededH = Math.ceil(lines.length * lineH + padYPx * 2 + 2);
+      const maxAvailH = Math.max(Math.ceil(lineH + padYPx * 2 + 2), this._cssH - margin * 2);
+      const boxH = Math.min(maxAvailH, neededH);
+
+      const maxLeft = Math.max(margin, this._cssW - boxW - margin);
+      const left = Math.min(maxLeft, Math.max(margin, Math.round(rawNx * this._cssW)));
+      const maxTop = Math.max(margin, this._cssH - boxH - margin);
+      const top = Math.min(maxTop, Math.max(margin, Math.round(rawNy * this._cssH)));
 
       input.style.fontSize = `${fontSize}px`;
-      input.style.lineHeight = `${lineHeight}px`;
+      input.style.lineHeight = `${lineH}px`;
+      input.style.padding = `${padYPx}px ${padXPx}px`;
+      input.style.borderRadius = `${radiusPx}px`;
       input.style.width = `${boxW}px`;
       input.style.height = `${boxH}px`;
       input.style.left = `${left}px`;
       input.style.top = `${top}px`;
-      input.style.maxWidth = `${maxAvailW}px`;
+      input.style.maxWidth = `${maxPillW}px`;
+      input.style.overflowY = neededH > maxAvailH ? 'auto' : 'hidden';
 
       input.dataset.nx = String(round4(clamp01(left / this._cssW)));
       input.dataset.ny = String(round4(clamp01(top / this._cssH)));
@@ -1920,6 +2226,8 @@
         this._pushUndoSnapshot();
         this._strokes.splice(this._selectedIndex, 1);
         this._selectedIndex = -1;
+        this._hoverHandleCursor = null;
+        this._updateCanvasClasses();
         this._redraw();
         this._syncToolbar();
         this._emitChange();

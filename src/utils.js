@@ -4,7 +4,7 @@
 
   const Cutmark = (global.Cutmark = global.Cutmark || {});
 
-  Cutmark.VERSION = '5.0.0';
+  Cutmark.VERSION = '6.0.0';
 
   Cutmark.PRIORITIES = [
     { id: 'must', label: 'Must', color: '#e05252', shortcut: '1' },
@@ -588,6 +588,234 @@
     }
   }
 
+  // Zero-dependency IndexedDB thumbnail cache with automatic LRU pruning
+  const THUMB_DB_NAME = 'cutmark_thumbs_v1';
+  const THUMB_STORE = 'thumbs';
+  const MAX_CACHED_THUMBS = 250;
+
+  function computeThumbCacheKey(fingerprint, frame, strokes) {
+    const fp = String(fingerprint || '');
+    const frameNum = Number.isFinite(Number(frame)) ? Math.max(0, Math.round(Number(frame))) : 0;
+    let strokeStr = '[]';
+    try {
+      strokeStr = JSON.stringify(strokes || []);
+    } catch {
+      strokeStr = '[]';
+    }
+    const payload = `${fp}:${frameNum}:${strokeStr}`;
+    let h1 = 0x811c9dc5;
+    let h2 = 0x050c5d1f;
+    for (let i = 0; i < payload.length; i++) {
+      const c = payload.charCodeAt(i);
+      h1 ^= c;
+      h1 = Math.imul(h1, 0x01000193);
+      h2 ^= (c + i) & 0xffff;
+      h2 = Math.imul(h2, 0x01000193);
+    }
+    const hex = (h1 >>> 0).toString(16).padStart(8, '0') + (h2 >>> 0).toString(16).padStart(8, '0');
+    return `${fp}:${hex}`;
+  }
+
+  function openThumbDb() {
+    return new Promise((resolve) => {
+      try {
+        if (typeof indexedDB === 'undefined' || !indexedDB || typeof indexedDB.open !== 'function') {
+          resolve(null);
+          return;
+        }
+        const req = indexedDB.open(THUMB_DB_NAME, 1);
+        req.onupgradeneeded = () => {
+          try {
+            const db = req.result;
+            let store;
+            if (!db.objectStoreNames.contains(THUMB_STORE)) {
+              store = db.createObjectStore(THUMB_STORE, { keyPath: 'key' });
+            } else {
+              store = req.transaction.objectStore(THUMB_STORE);
+            }
+            if (store && typeof store.createIndex === 'function' && (!store.indexNames || !store.indexNames.contains('updatedAt'))) {
+              store.createIndex('updatedAt', 'updatedAt', { unique: false });
+            }
+          } catch {
+            // ignore
+          }
+        };
+        req.onsuccess = () => resolve(req.result);
+        req.onerror = () => resolve(null);
+        req.onblocked = () => resolve(null);
+      } catch {
+        resolve(null);
+      }
+    });
+  }
+
+  async function loadCachedThumb(key) {
+    if (!key || typeof key !== 'string') return null;
+    try {
+      const db = await openThumbDb();
+      if (!db) return null;
+      return await new Promise((resolve) => {
+        let settled = false;
+        const finish = (val) => {
+          if (settled) return;
+          settled = true;
+          try { db.close(); } catch { /* ignore */ }
+          resolve(val);
+        };
+        try {
+          const tx = db.transaction(THUMB_STORE, 'readonly');
+          tx.onerror = () => finish(null);
+          tx.onabort = () => finish(null);
+          const req = tx.objectStore(THUMB_STORE).get(key);
+          req.onsuccess = () => {
+            const rec = req.result;
+            finish(rec && rec.blob ? rec.blob : null);
+          };
+          req.onerror = () => finish(null);
+        } catch {
+          finish(null);
+        }
+      });
+    } catch {
+      return null;
+    }
+  }
+
+  async function saveCachedThumb(key, blob) {
+    if (!key || typeof key !== 'string' || !blob) return false;
+    try {
+      const db = await openThumbDb();
+      if (!db) return false;
+      return await new Promise((resolve) => {
+        let settled = false;
+        const finish = (val) => {
+          if (settled) return;
+          settled = true;
+          try { db.close(); } catch { /* ignore */ }
+          resolve(val);
+        };
+        try {
+          const tx = db.transaction(THUMB_STORE, 'readwrite');
+          tx.oncomplete = () => finish(true);
+          tx.onerror = () => finish(false);
+          tx.onabort = () => finish(false);
+          const store = tx.objectStore(THUMB_STORE);
+          store.put({ key, blob, updatedAt: Date.now() });
+
+          if (typeof store.count === 'function') {
+            const countReq = store.count();
+            countReq.onsuccess = () => {
+              try {
+                const total = Number(countReq.result) || 0;
+                if (total <= MAX_CACHED_THUMBS) return;
+                let toDelete = total - MAX_CACHED_THUMBS;
+                const hasIdx =
+                  typeof store.index === 'function' &&
+                  store.indexNames &&
+                  typeof store.indexNames.contains === 'function' &&
+                  store.indexNames.contains('updatedAt');
+                if (hasIdx) {
+                  const idx = store.index('updatedAt');
+                  const cursorReq =
+                    typeof idx.openKeyCursor === 'function' ? idx.openKeyCursor() : idx.openCursor();
+                  cursorReq.onsuccess = () => {
+                    const cursor = cursorReq.result;
+                    if (!cursor || toDelete <= 0) return;
+                    const pKey = cursor.primaryKey !== undefined ? cursor.primaryKey : cursor.key;
+                    if (pKey !== key) {
+                      try { store.delete(pKey); } catch { /* ignore */ }
+                      toDelete--;
+                    }
+                    cursor.continue();
+                  };
+                } else if (typeof store.getAll === 'function') {
+                  const allReq = store.getAll();
+                  allReq.onsuccess = () => {
+                    const rows = Array.isArray(allReq.result) ? allReq.result.slice() : [];
+                    rows.sort((a, b) => (Number(a && a.updatedAt) || 0) - (Number(b && b.updatedAt) || 0));
+                    for (let i = 0; i < rows.length && toDelete > 0; i++) {
+                      const rk = rows[i] && rows[i].key;
+                      if (rk && rk !== key) {
+                        try { store.delete(rk); } catch { /* ignore */ }
+                        toDelete--;
+                      }
+                    }
+                  };
+                }
+              } catch {
+                // ignore pruning failure
+              }
+            };
+          }
+        } catch {
+          finish(false);
+        }
+      });
+    } catch {
+      return false;
+    }
+  }
+
+  async function deleteCachedThumbsForFingerprint(fingerprint) {
+    if (!fingerprint || typeof fingerprint !== 'string') return false;
+    const prefix = `${fingerprint}:`;
+    try {
+      const db = await openThumbDb();
+      if (!db) return false;
+      return await new Promise((resolve) => {
+        let settled = false;
+        const finish = (val) => {
+          if (settled) return;
+          settled = true;
+          try { db.close(); } catch { /* ignore */ }
+          resolve(val);
+        };
+        try {
+          const tx = db.transaction(THUMB_STORE, 'readwrite');
+          tx.oncomplete = () => finish(true);
+          tx.onerror = () => finish(false);
+          tx.onabort = () => finish(false);
+          const store = tx.objectStore(THUMB_STORE);
+          if (typeof store.openKeyCursor === 'function') {
+            const req = store.openKeyCursor();
+            req.onsuccess = () => {
+              const cursor = req.result;
+              if (!cursor) return;
+              if (typeof cursor.key === 'string' && cursor.key.startsWith(prefix)) {
+                try { store.delete(cursor.key); } catch { /* ignore */ }
+              }
+              cursor.continue();
+            };
+          } else if (typeof store.openCursor === 'function') {
+            const req = store.openCursor();
+            req.onsuccess = () => {
+              const cursor = req.result;
+              if (!cursor) return;
+              if (typeof cursor.key === 'string' && cursor.key.startsWith(prefix)) {
+                try { cursor.delete(); } catch { /* ignore */ }
+              }
+              cursor.continue();
+            };
+          } else if (typeof store.getAllKeys === 'function') {
+            const req = store.getAllKeys();
+            req.onsuccess = () => {
+              const keys = Array.isArray(req.result) ? req.result : [];
+              for (const k of keys) {
+                if (typeof k === 'string' && k.startsWith(prefix)) {
+                  try { store.delete(k); } catch { /* ignore */ }
+                }
+              }
+            };
+          }
+        } catch {
+          finish(false);
+        }
+      });
+    } catch {
+      return false;
+    }
+  }
+
   function savePlayhead(fingerprint, frame) {
     if (!fingerprint || !Number.isFinite(frame)) return;
     writeJson(`${PLAYHEAD_PREFIX}${fingerprint}`, { frame: Math.max(0, Math.round(frame)) });
@@ -632,6 +860,7 @@
         safeRemove(`${PLAYHEAD_PREFIX}${oldest.fingerprint}`);
         safeRemove(`${VIEW_PREFS_PREFIX}${oldest.fingerprint}`);
         deleteFileHandle(oldest.fingerprint);
+        deleteCachedThumbsForFingerprint(oldest.fingerprint);
         evictedFingerprints.add(oldest.fingerprint);
         ok = writeJson(sessionKey, toStore);
       }
@@ -663,6 +892,7 @@
           safeRemove(`${PLAYHEAD_PREFIX}${item.fingerprint}`);
           safeRemove(`${VIEW_PREFS_PREFIX}${item.fingerprint}`);
           deleteFileHandle(item.fingerprint);
+          deleteCachedThumbsForFingerprint(item.fingerprint);
         }
       }
       writeJson(INDEX_KEY, kept);
@@ -676,6 +906,7 @@
     safeRemove(`${PLAYHEAD_PREFIX}${fingerprint}`);
     safeRemove(`${VIEW_PREFS_PREFIX}${fingerprint}`);
     deleteFileHandle(fingerprint);
+    deleteCachedThumbsForFingerprint(fingerprint);
     const idx = listSavedSessions().filter((item) => item.fingerprint !== fingerprint);
     writeJson(INDEX_KEY, idx);
   }
@@ -785,7 +1016,7 @@
     const validPrio = new Set(Cutmark.PRIORITIES.map((p) => p.id));
     const validCat = new Set(Cutmark.CATEGORIES.map((c) => c.id));
     const validStatus = new Set(Cutmark.STATUSES.map((s) => s.id));
-    const validTools = new Set(['pen', 'arrow', 'rect', 'ellipse', 'text', 'pin']);
+    const validTools = new Set(['pen', 'arrow', 'rect', 'ellipse', 'text', 'pin', 'blur']);
     const seenIds = new Set();
     const limit = Number.isFinite(maxFrame) ? maxFrame : Infinity;
 
@@ -839,7 +1070,7 @@
                 }
                 return out;
               })
-              .filter((s) => s.points.length > 0)
+              .filter((s) => (s.tool === 'blur' ? s.points.length >= 2 : s.points.length > 0))
           : [];
 
         const replies = Array.isArray(n.replies)
@@ -947,6 +1178,10 @@
     saveFileHandle,
     loadFileHandle,
     deleteFileHandle,
+    computeThumbCacheKey,
+    loadCachedThumb,
+    saveCachedThumb,
+    deleteCachedThumbsForFingerprint,
     savePlayhead,
     saveSession,
     deleteSavedSession,

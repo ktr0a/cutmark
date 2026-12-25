@@ -72,6 +72,7 @@
             <button class="dropdown-item" type="button" role="menuitem" data-menu-action="copy-md">Copy Markdown summary</button>
             <button class="dropdown-item" type="button" role="menuitem" data-menu-action="ripple-shift">Ripple-shift timestamps…</button>
             <button class="dropdown-item" type="button" role="menuitem" data-menu-action="compare-cut">Compare with reference cut…</button>
+            <button id="menu-compare-prev" class="dropdown-item hidden" type="button" role="menuitem" data-menu-action="compare-prev-cut">Compare with previous cut</button>
 
             <div class="dropdown-sep" role="separator"></div>
 
@@ -84,6 +85,15 @@
                 <option value="tiktok">TikTok</option>
                 <option value="broadcast">16:9 Action / Title</option>
                 <option value="thirds">Rule of thirds</option>
+              </select>
+            </div>
+            <div class="dropdown-select-row">
+              <label for="menu-start-tc">Start TC</label>
+              <select id="menu-start-tc" class="studio-select dropdown-inline-select" aria-label="Session start timecode">
+                <option value="00:00:00:00" selected>00:00:00:00</option>
+                <option value="01:00:00:00">01:00:00:00</option>
+                <option value="00:59:50:00">00:59:50:00</option>
+                <option value="10:00:00:00">10:00:00:00</option>
               </select>
             </div>
             <div class="dropdown-select-row">
@@ -230,6 +240,7 @@
                 <button class="seg-btn" type="button" data-compare-mode="split" aria-pressed="false">Side by side</button>
               </div>
               <button id="btn-compare-flip" class="btn btn-xs btn-secondary" type="button" title="Hold B or click to toggle Reference B">Showing A</button>
+              <button id="btn-compare-audio" class="btn btn-xs btn-secondary" type="button" title="Switch audio playback between Cut A and Reference B">Audio: A</button>
             </div>
             <div class="compare-bar-center">
               <span class="compare-meta-label">Ref offset</span>
@@ -243,7 +254,7 @@
             </div>
             <div class="compare-bar-right">
               <span id="compare-ref-name" class="compare-ref-name"></span>
-              <button id="btn-compare-exit" class="btn btn-xs btn-ghost" type="button">Exit compare</button>
+              <button id="btn-compare-exit" class="btn btn-xs btn-secondary" type="button">Exit compare</button>
             </div>
           </div>
 
@@ -681,7 +692,8 @@
                 <label class="check-item"><input id="chk-export-json" class="studio-check" type="checkbox" checked><span>session.json</span></label>
                 <label class="check-item"><input id="chk-export-edl" class="studio-check" type="checkbox"><span>markers.edl <span class="file-tag">Resolve</span></span></label>
                 <label class="check-item"><input id="chk-export-xml" class="studio-check" type="checkbox"><span>markers.xml <span class="file-tag">Premiere</span></span></label>
-                <label class="check-item"><input id="chk-export-csv" class="studio-check" type="checkbox"><span>markers.csv <span class="file-tag">NLE</span></span></label>
+                <label class="check-item"><input id="chk-export-fcpxml" class="studio-check" type="checkbox"><span>markers.fcpxml <span class="file-tag">FCP</span></span></label>
+                <label class="check-item"><input id="chk-export-csv" class="studio-check" type="checkbox"><span>markers.csv <span class="file-tag">CSV / Sheet</span></span></label>
               </div>
             </div>
 
@@ -701,7 +713,7 @@
 
             <label id="export-dropframe-wrap" class="check-item check-item-plain">
               <input id="chk-export-dropframe" class="studio-check" type="checkbox">
-              <span>Drop-Frame timecode (;) for 29.97 / 59.94 fps sequences</span>
+              <span>Drop-Frame timecode (;) for 29.97 / 59.94 fps <span id="export-dropframe-reason" class="df-reason hidden"></span></span>
             </label>
 
             <div class="direct-export-row">
@@ -709,7 +721,8 @@
               <div class="direct-export-btns">
                 <button id="btn-export-direct-edl" class="btn btn-xs btn-secondary" type="button" title="Download DaVinci Resolve markers.edl without zipping">.edl</button>
                 <button id="btn-export-direct-xml" class="btn btn-xs btn-secondary" type="button" title="Download Premiere Pro markers.xml without zipping">.xml</button>
-                <button id="btn-export-direct-csv" class="btn btn-xs btn-secondary" type="button" title="Download NLE markers.csv without zipping">.csv</button>
+                <button id="btn-export-direct-fcpxml" class="btn btn-xs btn-secondary" type="button" title="Download Final Cut Pro markers.fcpxml without zipping">.fcpxml</button>
+                <button id="btn-export-direct-csv" class="btn btn-xs btn-secondary" type="button" title="Download markers.csv without zipping">.csv</button>
               </div>
             </div>
           </div>
@@ -723,16 +736,17 @@
         </div>
 
         <div id="export-error" class="modal-error hidden" role="alert"></div>
+      </div>
 
-        <div class="modal-footer modal-footer-split">
-          <div class="modal-footer-left">
-            <button id="btn-export-copy-md" class="btn btn-secondary btn-sm" type="button">Copy Markdown</button>
-            <span id="export-copy-status" class="copy-status" aria-live="polite"></span>
-          </div>
-          <div class="modal-footer-right">
-            <button id="btn-export-cancel" class="btn btn-ghost btn-sm" type="button">Cancel</button>
-            <button id="btn-export-confirm" class="btn btn-primary btn-sm" type="button">Download ZIP</button>
-          </div>
+      <div class="modal-footer modal-footer-split">
+        <div class="modal-footer-left">
+          <button id="btn-export-copy-md" class="btn btn-secondary btn-sm" type="button">Copy Markdown</button>
+          <button id="btn-export-standalone-html" class="btn btn-secondary btn-sm" type="button" title="Download one self-contained review.html with embedded frames — opens without unzipping">Single HTML</button>
+          <span id="export-copy-status" class="copy-status" aria-live="polite"></span>
+        </div>
+        <div class="modal-footer-right">
+          <button id="btn-export-cancel" class="btn btn-ghost btn-sm" type="button">Cancel</button>
+          <button id="btn-export-confirm" class="btn btn-primary btn-sm" type="button">Download ZIP</button>
         </div>
       </div>
     </div>
@@ -780,11 +794,10 @@
         </div>
 
         <div id="ripple-preview" class="ripple-preview">Enter a non-zero offset to preview changes.</div>
-
-        <div class="modal-footer">
-          <button id="btn-ripple-cancel" class="btn btn-ghost btn-sm" type="button">Cancel</button>
-          <button id="btn-ripple-apply" class="btn btn-bone btn-sm" type="button" disabled>Apply shift</button>
-        </div>
+      </div>
+      <div class="modal-footer">
+        <button id="btn-ripple-cancel" class="btn btn-ghost btn-sm" type="button">Cancel</button>
+        <button id="btn-ripple-apply" class="btn btn-bone btn-sm" type="button" disabled>Apply shift</button>
       </div>
     </div>
   </div>
@@ -800,11 +813,11 @@
       </div>
       <div class="modal-body">
         <p id="import-conflict-msg" class="modal-prose"></p>
-        <div class="modal-footer">
-          <button id="btn-conflict-cancel" class="btn btn-ghost btn-sm" type="button">Cancel</button>
-          <button id="btn-conflict-merge" class="btn btn-secondary btn-sm" type="button">Merge notes</button>
-          <button id="btn-conflict-replace" class="btn btn-bone btn-sm" type="button">Replace existing</button>
-        </div>
+      </div>
+      <div class="modal-footer">
+        <button id="btn-conflict-cancel" class="btn btn-ghost btn-sm" type="button">Cancel</button>
+        <button id="btn-conflict-merge" class="btn btn-secondary btn-sm" type="button">Merge notes</button>
+        <button id="btn-conflict-replace" class="btn btn-bone btn-sm" type="button">Replace existing</button>
       </div>
     </div>
   </div>
@@ -823,9 +836,11 @@
           <span id="lightbox-index" class="lightbox-index"></span>
         </div>
         <div class="lightbox-controls">
-          <button id="btn-lightbox-zoom" class="btn btn-xs btn-ghost" type="button" title="Toggle 1:1 / 200% pixel zoom (Z)">1:1</button>
-          <button id="btn-lightbox-copy" class="btn btn-xs btn-ghost" type="button" title="Copy frame image to clipboard">Copy frame</button>
-          <button id="btn-lightbox-toggle-annot" class="btn btn-xs btn-secondary hidden" type="button">Show clean</button>
+          <div class="lightbox-util-group">
+            <button id="btn-lightbox-zoom" class="btn btn-xs btn-ghost" type="button" title="Toggle Fit / 1:1 pixel zoom (Z)">1:1</button>
+            <button id="btn-lightbox-copy" class="btn btn-xs btn-ghost" type="button" title="Copy frame image to clipboard">Copy frame</button>
+          </div>
+          <button id="btn-lightbox-toggle-annot" class="btn btn-xs btn-secondary hidden" type="button" title="Toggle clean / annotated frame (C)">Show clean</button>
           <div class="lightbox-nav">
             <button id="btn-lightbox-prev" class="btn btn-ghost btn-xs btn-icon" type="button" title="Previous note (Left)" aria-label="Previous note">
               <svg viewBox="0 0 14 14" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><polyline points="8.5 3 4.5 7 8.5 11"/></svg>
@@ -841,7 +856,7 @@
       </div>
 
       <div id="lightbox-stage" class="lightbox-stage">
-        <img id="lightbox-img" class="lightbox-img" alt="Captured video frame">
+        <img id="lightbox-img" class="lightbox-img" draggable="false" alt="Captured video frame">
       </div>
 
       <div class="lightbox-footer">
@@ -889,7 +904,8 @@
             <div><dt><kbd>Shift</kbd>+<kbd>R</kbd></dt><dd>Resolve / reopen active note (Advanced)</dd></div>
             <div><dt id="sc-type-keys"><kbd>1</kbd> / <kbd>2</kbd></dt><dd id="sc-type-desc">Change / Praise (Alt+1–2 while typing)</dd></div>
             <div><dt><kbd>D</kbd></dt><dd>Toggle frame drawing mode</dd></div>
-            <div><dt><kbd>V</kbd> <kbd>A</kbd> <kbd>P</kbd> <kbd>R</kbd> <kbd>E</kbd> <kbd>T</kbd> <kbd>N</kbd></dt><dd>Select, Arrow, Pen, Rect, Ellipse, Text, Pin</dd></div>
+            <div><dt><kbd>V</kbd> <kbd>A</kbd> <kbd>P</kbd> <kbd>R</kbd> <kbd>E</kbd> <kbd>B</kbd> <kbd>T</kbd> <kbd>N</kbd></dt><dd>Select, Arrow, Pen, Rect, Ellipse, Blur, Text, Pin</dd></div>
+            <div><dt><kbd>Z</kbd> / <kbd>C</kbd> (Lightbox)</dt><dd>1:1 pixel zoom / Clean vs. Annotated</dd></div>
             <div><dt><kbd>Del</kbd> / <kbd>Ctrl</kbd>+<kbd>Z</kbd></dt><dd>Delete selected mark / Undo</dd></div>
             <div><dt><kbd>Ctrl</kbd>+<kbd>F</kbd></dt><dd>Search notes</dd></div>
             <div><dt><kbd>Esc</kbd></dt><dd>Finish drawing, blur, or close</dd></div>
