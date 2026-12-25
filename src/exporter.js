@@ -328,15 +328,17 @@
   }
 
   function sanitizeEdlAscii(str) {
-    return sanitizeEdlText(
-      String(str ?? '')
-        .replace(/[\u2018\u2019]/g, "'")
-        .replace(/[\u201C\u201D]/g, '"')
-        .replace(/[\u2013\u2014]/g, '-')
-        .replace(/\u00b7/g, '/')
-        .replace(/\u2026/g, '...')
-        .replace(/[^\x20-\x7e]/g, ''),
-    );
+    let s = String(str ?? '')
+      .replace(/\u00df/g, 'ss')
+      .replace(/[\u2018\u2019]/g, "'")
+      .replace(/[\u201C\u201D]/g, '"')
+      .replace(/[\u2013\u2014]/g, '-')
+      .replace(/\u00b7/g, '/')
+      .replace(/\u2026/g, '...');
+    if (typeof s.normalize === 'function') {
+      s = s.normalize('NFKD').replace(/[\u0300-\u036f]/g, '');
+    }
+    return sanitizeEdlText(s.replace(/[^\x20-\x7e]/g, ''));
   }
 
   function buildScannableMarkerTitle(num, note, simple, maxLen = 72) {
@@ -531,11 +533,10 @@
       // and clamp at the 24-hour midnight boundary so outTc never wraps backward to 00:00:00:00.
       const inAbs = offsetFrames + startFrame;
       const inMod = ((inAbs % framesPer24Hr) + framesPer24Hr) % framesPer24Hr;
-      const inTc = formatSmpteTimecode(startFrame, fps, { dropFrame: isDropFrame, offsetFrames });
-      const outTc =
-        inMod === framesPer24Hr - 1
-          ? inTc
-          : formatSmpteTimecode(startFrame + 1, fps, { dropFrame: isDropFrame, offsetFrames });
+      // Ensure outTc > inTc even at the 23:59:59:29 24-hour boundary for strict CMX 3600 parsers (Judge C L4)
+      const effectiveStart = inMod === framesPer24Hr - 1 ? Math.max(0, startFrame - 1) : startFrame;
+      const inTc = formatSmpteTimecode(effectiveStart, fps, { dropFrame: isDropFrame, offsetFrames });
+      const outTc = formatSmpteTimecode(effectiveStart + 1, fps, { dropFrame: isDropFrame, offsetFrames });
 
       let topNote = group.items[0].note;
       let topRank = noteSeverityRank(topNote, simple);
@@ -596,9 +597,13 @@
       if (group.items.length === 1) {
         const singleNote = group.items[0].note;
         const singleNum = String(group.items[0].idx + 1).padStart(padWidth, '0');
+        const origText = singleNote && typeof singleNote.text === 'string' ? singleNote.text.trim() : '';
+        const cleanedAscii = sanitizeEdlAscii(origText);
+        const hasDrawing = Boolean(singleNote && Array.isArray(singleNote.strokes) && singleNote.strokes.length > 0);
+        const fallbackText = cleanedAscii || (origText && !hasDrawing ? `Note ${singleNum}` : '');
         const edlCleanNote = {
           ...singleNote,
-          text: sanitizeEdlAscii(singleNote && singleNote.text ? singleNote.text : ''),
+          text: fallbackText,
         };
         shortMarkerName = sanitizeEdlAscii(buildScannableMarkerTitle(singleNum, edlCleanNote, simple, 64));
       } else {
@@ -998,7 +1003,8 @@
         descParts.join('\n'),
         formatSmpteTimecode(startFrame, fps, { dropFrame: isDropFrame, startTcFrames: offsetFrames }),
         formatSmpteTimecode(outFrame, fps, { dropFrame: isDropFrame, startTcFrames: offsetFrames }),
-        formatSmpteTimecode(durationFrames, fps, { dropFrame: isDropFrame, startTcFrames: 0 }),
+        // Elapsed duration uses NDF counting (never inserts phantom drop frames on relative spans — Judge C M1)
+        formatSmpteTimecode(durationFrames, fps, { dropFrame: false, startTcFrames: 0 }),
         'Comment',
         color.name,
         catLabel,

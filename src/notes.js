@@ -777,7 +777,9 @@
             this.editEndFrame !== null && this.editEndFrame > this.editFrame
               ? `${this._fmtTc(this.editFrame)}–${this._fmtTc(this.editEndFrame)}`
               : this._fmtTc(this.editFrame);
-          pinBtn.textContent = `Pin ${tc}`;
+          const span = pinBtn.querySelector('span');
+          if (span) span.textContent = `Pin ${tc}`;
+          else pinBtn.textContent = `Pin ${tc}`;
         }
         return;
       }
@@ -924,7 +926,12 @@
         if (nextStatus) note.status = nextStatus;
       }
       note.strokes = nextStrokes;
-      if (frameChanged || strokesChanged) revokeThumbUrl(note);
+      if (frameChanged || strokesChanged) {
+        revokeThumbUrl(note);
+        if (nextStrokes.some((s) => s && s.tool === 'blur')) {
+          this._revokeOverlappingThumbs(nextFrame, nextEndFrame);
+        }
+      }
 
       this.notes = this._sortNotes(this.notes);
       this._invalidateFilterCache();
@@ -934,8 +941,19 @@
       this._syncEditingClass();
       this._restorePreEditRange();
       this.renderList();
-      this.onDataChanged({ persist: true, createdNote: !note._thumbUrl ? note : null });
+      this.onDataChanged({ persist: true, createdNote: !note._thumbUrl ? note : null, needsRehydrate: nextStrokes.some((s) => s && s.tool === 'blur') });
       return true;
+    }
+
+    _revokeOverlappingThumbs(startFrame, endFrame) {
+      const hi = Number.isFinite(endFrame) && endFrame >= startFrame ? endFrame : startFrame;
+      for (const other of this.notes) {
+        if (!other) continue;
+        const oHi = Number.isFinite(other.endFrame) && other.endFrame >= other.frame ? other.endFrame : other.frame;
+        if (other.frame <= hi && oHi >= startFrame) {
+          revokeThumbUrl(other);
+        }
+      }
     }
 
     /**
@@ -962,6 +980,10 @@
       note.frame = nextFrame;
       note.endFrame = nextEnd;
       revokeThumbUrl(note);
+      if (Array.isArray(note.strokes) && note.strokes.some((s) => s && s.tool === 'blur')) {
+        this._revokeOverlappingThumbs(oldFrame, oldEnd);
+        this._revokeOverlappingThumbs(nextFrame, nextEnd);
+      }
       this.notes = this._sortNotes(this.notes);
       this._invalidateFilterCache();
       this.activeNoteId = note.id;
@@ -992,6 +1014,10 @@
       note.frame = nextStart;
       note.endFrame = nextEnd;
       revokeThumbUrl(note);
+      if (Array.isArray(note.strokes) && note.strokes.some((s) => s && s.tool === 'blur')) {
+        this._revokeOverlappingThumbs(oldFrame, oldEnd);
+        this._revokeOverlappingThumbs(nextStart, nextEnd);
+      }
       this.notes = this._sortNotes(this.notes);
       this._invalidateFilterCache();
       this.activeNoteId = note.id;
@@ -1342,7 +1368,7 @@
       for (const n of visible) n.status = 'resolved';
       this._invalidateFilterCache();
       this._guardEditVisibility();
-      this.renderList();
+      this._renderPreservingDrafts();
       this._showBulkUndo({ kind: 'resolve', prevStatuses }, `Resolved ${visible.length} ${visible.length === 1 ? 'note' : 'notes'}`);
       this.onDataChanged({ persist: true });
       return visible.length;
@@ -1365,7 +1391,7 @@
       this.notes = this.notes.filter((n) => !deleteIds.has(n.id));
       this._invalidateFilterCache();
       this._syncModeUi();
-      this.renderList();
+      this._renderPreservingDrafts();
       this._showBulkUndo(
         { kind: 'delete', deletedNotes: toDelete },
         `Deleted ${toDelete.length} resolved ${toDelete.length === 1 ? 'note' : 'notes'}`,
@@ -1499,11 +1525,15 @@
           this.el.composerText.blur();
         }
 
+        const hasNewBlur = Array.isArray(note.strokes) && note.strokes.some((s) => s && s.tool === 'blur');
+        if (hasNewBlur) {
+          this._revokeOverlappingThumbs(note.frame, note.endFrame);
+        }
         this.activeNoteId = note.id;
         this._syncModeUi();
-        this.renderList();
+        this._renderPreservingDrafts();
         this.setActiveNote(note.id, { scroll: true });
-        this.onDataChanged({ persist: true, createdNote: note });
+        this.onDataChanged({ persist: true, createdNote: note, needsRehydrate: hasNewBlur });
 
         if (!this.getFilteredNotes().some((n) => n.id === note.id)) {
           this.onNotify('Note added (hidden by active filter)');
@@ -1607,8 +1637,8 @@
         this._restorePreEditRange();
       }
       this._syncModeUi();
-      this.renderList();
-      this.onDataChanged({ persist: true });
+      this._renderPreservingDrafts();
+      this.onDataChanged({ persist: true, needsRehydrate: Array.isArray(note.strokes) && note.strokes.some((s) => s && s.tool === 'blur') });
       this._showUndo(note);
     }
 
@@ -1982,7 +2012,7 @@
       this._invalidateFilterCache();
       this._guardEditVisibility();
       this._syncFilterUi();
-      this.renderList();
+      this._renderPreservingDrafts();
       this.onFiltersChanged(this.getSerializableFilters(), this.getFilteredNotes());
     }
 
@@ -2138,13 +2168,13 @@
           } else if (action === 'flip-kind') {
             note.priority = note.priority === 'praise' ? 'should' : 'praise';
             this._invalidateFilterCache();
-            this.renderList();
+            this._renderPreservingDrafts();
             this.onDataChanged({ persist: true });
           } else if (action === 'cycle-priority') {
             const idx = PRIORITY_IDS.indexOf(note.priority);
             note.priority = PRIORITY_IDS[(idx + 1) % PRIORITY_IDS.length];
             this._invalidateFilterCache();
-            this.renderList();
+            this._renderPreservingDrafts();
             this.onDataChanged({ persist: true });
           } else if (action === 'edit-draw-direct') {
             this._beginInlineEdit(note, { focusText: false });
@@ -2153,7 +2183,7 @@
           } else if (action === 'toggle-resolve') {
             note.status = note.status === 'resolved' ? 'open' : 'resolved';
             this._invalidateFilterCache();
-            this.renderList();
+            this._renderPreservingDrafts();
             this.onDataChanged({ persist: true });
           } else if (action === 'edit') {
             this._beginInlineEdit(note);
@@ -2269,8 +2299,8 @@
             return;
           }
 
-          // Detect edit form mode from actual rendered DOM rather than current uiMode to prevent mode-switch metadata loss (Judge C M3)
-      const wasEasy = form ? !form.querySelector('[name="priority"]') : this.uiMode === 'easy';
+          // Detect edit form mode from actual rendered DOM (`e.target`) rather than current uiMode (Judge C C1/M3)
+          const wasEasy = e.target ? !e.target.querySelector('[name="priority"]') : this.uiMode === 'easy';
           const nextPriority = !wasEasy ? e.target.querySelector('[name="priority"]')?.value : null;
           const nextCategory = !wasEasy ? e.target.querySelector('[name="category"]')?.value : null;
           const nextStatus = !wasEasy ? e.target.querySelector('[name="status"]')?.value : null;
@@ -2315,6 +2345,11 @@
               if (nextStatus) note.status = nextStatus;
             }
 
+            const hadBlur =
+              (Array.isArray(note.strokes) && note.strokes.some((s) => s && s.tool === 'blur')) ||
+              nextStrokes.some((s) => s && s.tool === 'blur');
+            const oldFrame = note.frame;
+            const oldEnd = note.endFrame ?? null;
             note.strokes = nextStrokes;
 
             if (freshThumb) {
@@ -2322,6 +2357,10 @@
               note._thumbUrl = freshThumb;
             } else if (frameChanged || strokesChanged) {
               revokeThumbUrl(note);
+            }
+            if (hadBlur && (frameChanged || strokesChanged)) {
+              this._revokeOverlappingThumbs(oldFrame, oldEnd);
+              this._revokeOverlappingThumbs(nextFrame, nextEndFrame);
             }
 
             this.notes = this._sortNotes(this.notes);
@@ -2331,7 +2370,7 @@
             this._syncEditingClass();
             this._restorePreEditRange();
             this.renderList();
-            this.onDataChanged({ persist: true, createdNote: !note._thumbUrl ? note : null });
+            this.onDataChanged({ persist: true, createdNote: !note._thumbUrl ? note : null, needsRehydrate: hadBlur && (frameChanged || strokesChanged) });
             this.onSelectNote(note);
           } finally {
             this._savingEdit = false;

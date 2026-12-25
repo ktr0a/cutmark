@@ -834,6 +834,7 @@
         this._finishTextInput(false);
         return;
       }
+      this._cancelActiveStroke();
       if (this._undoStack.length > 0) {
         this._redoStack.push(cloneStrokes(this._strokes));
         this._strokes = this._undoStack.pop();

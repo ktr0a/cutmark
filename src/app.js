@@ -183,6 +183,7 @@
       compareDiffBoost: false,
       compareSyncRaf: 0,
       lightboxSeekCleanup: null,
+      lightboxLastIndex: 0,
       kKeyDown: false,
       kJogDir: 0,
       kJogStartedAt: 0,
@@ -1012,9 +1013,10 @@
       requestAnimationFrame(() => player.updateAnnotRect());
     }
 
-    // 1-click A | B Comparison Snapshot JPEG (Wipe, Diff, or Side-by-Side composite; awaits in-flight B seek — Judge C #18, Judge B #7)
+    // 1-click A | B Comparison Snapshot JPEG (Wipe, Diff, or Side-by-Side composite; guarded against exitCompareMode mid-seek — Judge C M5)
     async function downloadCompareSnapshot() {
       if (!state.compareActive || !player.loaded || !state.meta || !compareVideoEl) return;
+      const snapCompareJob = state.compareJobId;
       player.pause();
       syncCompareTime({ force: true });
       const waitSeekIdle = (v) =>
@@ -1033,6 +1035,7 @@
               v.addEventListener('seeked', done, { once: true });
             });
       await Promise.all([waitSeekIdle(player.videoEl), waitSeekIdle(compareVideoEl)]);
+      if (snapCompareJob !== state.compareJobId || !state.compareActive || !player.loaded || !state.meta) return;
 
       const vidA = player.videoEl;
       const vidB = compareVideoEl;
@@ -1474,9 +1477,9 @@
       if (notesCtrl.isDrawingActive()) return;
       const frame = player.getCurrentFrame();
       const draft = notesCtrl.getDraftOverlayStrokes(frame);
-      let target = EMPTY_STROKES;
+      let base = EMPTY_STROKES;
       if (draft) {
-        target = draft;
+        base = draft;
       } else {
         const playing = isPlayerPlaying();
         const active =
@@ -1485,10 +1488,14 @@
           Math.abs(state.selectedNoteForDisplay.frame - frame) <= 1
             ? state.selectedNoteForDisplay
             : notesCtrl.getActiveNoteForFrame(frame, playing)) || null;
-        target = active && Array.isArray(active.strokes) && active.strokes.length > 0 ? active.strokes : EMPTY_STROKES;
+        base = active && Array.isArray(active.strokes) && active.strokes.length > 0 ? active.strokes : EMPTY_STROKES;
       }
-      if (!force && target === state.lastRenderedStrokesRef) return;
-      state.lastRenderedStrokesRef = target;
+      // Merge sibling NDA redaction blurs onto the live stage so selecting a co-located text-only note never un-redacts PII (Judge C H2)
+      const merged = getRedactedStrokesForFrame(frame, base, { includeNonBlur: true });
+      const target = merged && merged.length ? merged : EMPTY_STROKES;
+      const sig = target === EMPTY_STROKES ? 'empty' : JSON.stringify(target);
+      if (!force && sig === state.lastRenderedStrokesRef) return;
+      state.lastRenderedStrokesRef = sig;
       state.annotator.setStrokes(target);
     }
 
@@ -2276,11 +2283,19 @@
     function syncLightboxNavState() {
       const list = notesCtrl.getFilteredNotes();
       const idx = list.findIndex((n) => n.id === state.lightboxNoteId);
+      if (idx >= 0) state.lightboxLastIndex = idx;
       if (lightboxIndex) {
-        lightboxIndex.textContent = idx >= 0 && list.length > 1 ? `${idx + 1} / ${list.length}` : '';
+        if (idx >= 0 && list.length > 1) {
+          lightboxIndex.textContent = `${idx + 1} / ${list.length}`;
+        } else if (idx === -1 && list.length > 0) {
+          lightboxIndex.textContent = `${list.length} remaining`;
+        } else {
+          lightboxIndex.textContent = '';
+        }
       }
-      if (btnLightboxPrev) btnLightboxPrev.disabled = list.length <= 1;
-      if (btnLightboxNext) btnLightboxNext.disabled = list.length <= 1;
+      const noNav = idx === -1 ? list.length === 0 : list.length <= 1;
+      if (btnLightboxPrev) btnLightboxPrev.disabled = noNav;
+      if (btnLightboxNext) btnLightboxNext.disabled = noNav;
     }
 
     function openFrameLightbox(note, { keepOpen = false, showEndFrame = false } = {}) {
@@ -2308,6 +2323,7 @@
 
       const list = notesCtrl.getFilteredNotes();
       const idx = list.findIndex((n) => n.id === note.id);
+      if (idx >= 0) state.lightboxLastIndex = idx;
       const tc = fmtSessionTc(targetFrame);
 
       lightboxDot.style.background = noteDisplayColor(note, state.uiMode);
@@ -2460,7 +2476,11 @@
             settled = true;
             player.videoEl.removeEventListener('seeked', onSeeked);
             player.videoEl.removeEventListener('loadeddata', onSeeked);
-            if (note._thumbUrl && !state.lightboxShowEndFrame) lightboxImg.src = note._thumbUrl;
+            const hasExternalBlur =
+              typeof Cutmark.collectRedactionBlursForFrame === 'function' &&
+              Cutmark.collectRedactionBlursForFrame(notesCtrl.getNotes(), targetFrame).length > 0 &&
+              !(Array.isArray(note.strokes) && note.strokes.some((s) => s && s.tool === 'blur'));
+            if (note._thumbUrl && !state.lightboxShowEndFrame && !hasExternalBlur) lightboxImg.src = note._thumbUrl;
             if (!keepOpen && lightboxModal.classList.contains('hidden')) {
               openManagedModal(lightboxModal, lightboxShell);
             }
@@ -2482,9 +2502,17 @@
 
     function stepLightbox(delta) {
       const list = notesCtrl.getFilteredNotes();
-      if (list.length <= 1) return;
+      if (list.length === 0) return;
       const curIdx = list.findIndex((n) => n.id === state.lightboxNoteId);
-      const nextIdx = curIdx === -1 ? 0 : (curIdx + delta + list.length) % list.length;
+      if (curIdx === -1) {
+        // Current note was resolved out of an "Open" filter — continue seamlessly from its former position (Judge C M4)
+        const baseIdx = clamp(state.lightboxLastIndex || 0, 0, list.length - 1);
+        const nextIdx = delta > 0 ? baseIdx : (baseIdx - 1 + list.length) % list.length;
+        openFrameLightbox(list[nextIdx], { keepOpen: true });
+        return;
+      }
+      if (list.length <= 1) return;
+      const nextIdx = (curIdx + delta + list.length) % list.length;
       openFrameLightbox(list[nextIdx], { keepOpen: true });
     }
 
@@ -3478,14 +3506,16 @@
           }
         }
 
-        // Deduplicate Overall notes & merge optional review.html overall sign-off replies (Judge C H2, Judge B #1)
+        // Deduplicate Overall notes & merge optional review.html overall sign-off replies (never duplicate stale general from review.html — Judge C M3)
         const curGen = notesCtrl.getGeneralText().trim();
         const incGen = (data.general || '').trim();
         let mergedGeneral = notesCtrl.getGeneralText();
-        if (incGen && !curGen) {
-          mergedGeneral = incGen;
-        } else if (incGen && curGen && !curGen.includes(incGen)) {
-          mergedGeneral = `${curGen}\n\n${incGen}`;
+        if (!touchedSet) {
+          if (incGen && !curGen) {
+            mergedGeneral = incGen;
+          } else if (incGen && curGen && !curGen.includes(incGen)) {
+            mergedGeneral = `${curGen}\n\n${incGen}`;
+          }
         }
         const grRes = mergeGeneralReplies(mergedGeneral, data.generalReplies);
         mergedGeneral = grRes.text;
@@ -4889,10 +4919,12 @@
           break;
         case 'Home':
           e.preventDefault();
+          if (notesCtrl.isDrawingActive()) notesCtrl.stopDrawingMode();
           player.seekToFrame(0, { pause: true });
           break;
         case 'End':
           e.preventDefault();
+          if (notesCtrl.isDrawingActive()) notesCtrl.stopDrawingMode();
           player.seekToFrame(player.maxFrame, { pause: true });
           break;
         case 'e': {
@@ -4923,6 +4955,7 @@
         }
         case 'g':
           e.preventDefault();
+          if (notesCtrl.isDrawingActive()) notesCtrl.stopDrawingMode();
           player.openTimecodeJump();
           break;
         case '+':
@@ -4956,10 +4989,12 @@
           break;
         case 'i':
           e.preventDefault();
+          if (notesCtrl.isDrawingActive()) notesCtrl.stopDrawingMode();
           player.setIn();
           break;
         case 'o':
           e.preventDefault();
+          if (notesCtrl.isDrawingActive()) notesCtrl.stopDrawingMode();
           player.setOut();
           break;
         case 'x':

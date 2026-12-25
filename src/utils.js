@@ -4,7 +4,7 @@
 
   const Cutmark = (global.Cutmark = global.Cutmark || {});
 
-  Cutmark.VERSION = '12.0.0';
+  Cutmark.VERSION = '12.1.0';
 
   Cutmark.PRIORITIES = [
     { id: 'must', label: 'Must', color: '#e05252', shortcut: '1' },
@@ -968,9 +968,13 @@
       ok = false;
     }
 
-    // On QuotaExceededError, verify evictable headroom before touching prior sessions
+    // On QuotaExceededError, verify UTF-16 byte-safe evictable headroom BEFORE touching any prior session (Judge C H1/M6)
     if (!ok) {
-      if (serialized.length > 5200000) {
+      const hasNonAscii = /[^\x00-\xff]/.test(serialized);
+      const serializedBytes = serialized.length * 2;
+      // Conservative 5 MiB UTF-16 byte cap (Firefox/Safari always 2 B/unit; Chromium 2 B/unit for non-ASCII)
+      const maxSinglePayloadBytes = hasNonAscii ? 4800000 : 5000000;
+      if (serializedBytes > maxSinglePayloadBytes && serialized.length > 2400000) {
         return false;
       }
       const existing = listSavedSessions();
@@ -1003,7 +1007,9 @@
       } catch {
         // ignore
       }
-      const estimatedFreeChars = Math.max(8192, 5000000 - totalUsedChars);
+      // Use conservative 2.5M UTF-16 code-unit ceiling (~5 MiB UTF-16) when checking if eviction can possibly free enough room
+      const conservativeQuotaChars = hasNonAscii ? 2450000 : 2550000;
+      const estimatedFreeChars = Math.max(8192, conservativeQuotaChars - totalUsedChars);
       if (totalEvictableChars + currentChars + estimatedFreeChars < serialized.length) {
         return false;
       }

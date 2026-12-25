@@ -1456,6 +1456,7 @@
           }
         } else if (totalMoofBytes + boxSize > MAX_TOTAL_MOOF_BYTES) {
           moofCapHit = true;
+          break;
         }
       }
 
@@ -2273,8 +2274,9 @@
           const tSec = baseTimeSec + i / sampleRate;
           const bin = Math.floor((tSec / dur) * totalBins);
           if (bin < 0 || bin >= totalBins) continue;
-          const v = u8Mode ? Math.abs(typed[i] - 128) / normDiv : Math.abs(typed[i]) / normDiv;
-          if (v > peaks[bin]) peaks[bin] = v;
+          const rawVal = typed[i];
+          const v = u8Mode ? Math.abs(rawVal - 128) / normDiv : Math.abs(rawVal) / normDiv;
+          if (Number.isFinite(v) && v > peaks[bin]) peaks[bin] = v;
           if (sampledBins) sampledBins[bin] = 1;
         }
       }
@@ -2289,7 +2291,7 @@
         for (let ch = 0; ch < numChannels; ch++) {
           const raw = typed[base + ch];
           const v = u8Mode ? Math.abs(raw - 128) / normDiv : Math.abs(raw) / normDiv;
-          if (v > peak) peak = v;
+          if (Number.isFinite(v) && v > peak) peak = v;
         }
         peaks[bin] = peak;
         if (sampledBins) sampledBins[bin] = 1;
