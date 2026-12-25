@@ -4,7 +4,7 @@
 
   const Cutmark = (global.Cutmark = global.Cutmark || {});
 
-  Cutmark.VERSION = '6.0.0';
+  Cutmark.VERSION = '7.0.0';
 
   Cutmark.PRIORITIES = [
     { id: 'must', label: 'Must', color: '#e05252', shortcut: '1' },
@@ -477,14 +477,28 @@
   // Zero-dependency IndexedDB handle persistence for Chromium File System Access API
   const HANDLE_DB_NAME = 'cutmark_handles_v1';
   const HANDLE_STORE = 'handles';
+  let _handleDbPromise = null;
 
   function openHandleDb() {
-    return new Promise((resolve) => {
-      try {
-        if (typeof indexedDB === 'undefined' || !indexedDB || typeof indexedDB.open !== 'function') {
-          resolve(null);
-          return;
+    if (_handleDbPromise) return _handleDbPromise;
+    if (typeof indexedDB === 'undefined' || !indexedDB || typeof indexedDB.open !== 'function') {
+      return Promise.resolve(null);
+    }
+    let settled = false;
+    let openedDb = null;
+    let openedPromise = null;
+    openedPromise = new Promise((resolve) => {
+      const finish = (db) => {
+        if (settled) return;
+        settled = true;
+        if (db) {
+          openedDb = db;
+        } else if (_handleDbPromise === openedPromise) {
+          _handleDbPromise = null;
         }
+        resolve(db);
+      };
+      try {
         const req = indexedDB.open(HANDLE_DB_NAME, 1);
         req.onupgradeneeded = () => {
           try {
@@ -496,13 +510,33 @@
             // ignore
           }
         };
-        req.onsuccess = () => resolve(req.result);
-        req.onerror = () => resolve(null);
-        req.onblocked = () => resolve(null);
+        req.onsuccess = () => {
+          const db = req.result;
+          if (settled) {
+            try { db.close(); } catch { /* ignore */ }
+            return;
+          }
+          if (db) {
+            db.onversionchange = () => {
+              try { db.close(); } catch { /* ignore */ }
+              if (_handleDbPromise === openedPromise) _handleDbPromise = null;
+            };
+            db.onclose = () => {
+              if (_handleDbPromise === openedPromise) _handleDbPromise = null;
+            };
+          }
+          finish(db || null);
+        };
+        req.onerror = () => finish(null);
+        req.onblocked = () => finish(null);
       } catch {
-        resolve(null);
+        finish(null);
       }
     });
+    if (!settled || openedDb) {
+      _handleDbPromise = openedPromise;
+    }
+    return openedPromise;
   }
 
   async function saveFileHandle(fingerprint, handle) {
@@ -514,16 +548,10 @@
         try {
           const tx = db.transaction(HANDLE_STORE, 'readwrite');
           tx.objectStore(HANDLE_STORE).put(handle, fingerprint);
-          tx.oncomplete = () => {
-            try { db.close(); } catch { /* ignore */ }
-            resolve(true);
-          };
-          tx.onerror = tx.onabort = () => {
-            try { db.close(); } catch { /* ignore */ }
-            resolve(false);
-          };
+          tx.oncomplete = () => resolve(true);
+          tx.onerror = tx.onabort = () => resolve(false);
         } catch {
-          try { db.close(); } catch { /* ignore */ }
+          _handleDbPromise = null;
           resolve(false);
         }
       });
@@ -542,7 +570,6 @@
         const finish = (val) => {
           if (settled) return;
           settled = true;
-          try { db.close(); } catch { /* ignore */ }
           resolve(val);
         };
         try {
@@ -553,6 +580,7 @@
           req.onsuccess = () => finish(req.result || null);
           req.onerror = () => finish(null);
         } catch {
+          _handleDbPromise = null;
           finish(null);
         }
       });
@@ -570,16 +598,10 @@
         try {
           const tx = db.transaction(HANDLE_STORE, 'readwrite');
           tx.objectStore(HANDLE_STORE).delete(fingerprint);
-          tx.oncomplete = () => {
-            try { db.close(); } catch { /* ignore */ }
-            resolve(true);
-          };
-          tx.onerror = tx.onabort = () => {
-            try { db.close(); } catch { /* ignore */ }
-            resolve(false);
-          };
+          tx.oncomplete = () => resolve(true);
+          tx.onerror = tx.onabort = () => resolve(false);
         } catch {
-          try { db.close(); } catch { /* ignore */ }
+          _handleDbPromise = null;
           resolve(false);
         }
       });
@@ -592,6 +614,7 @@
   const THUMB_DB_NAME = 'cutmark_thumbs_v1';
   const THUMB_STORE = 'thumbs';
   const MAX_CACHED_THUMBS = 250;
+  let _thumbDbPromise = null;
 
   function computeThumbCacheKey(fingerprint, frame, strokes) {
     const fp = String(fingerprint || '');
@@ -617,12 +640,25 @@
   }
 
   function openThumbDb() {
-    return new Promise((resolve) => {
-      try {
-        if (typeof indexedDB === 'undefined' || !indexedDB || typeof indexedDB.open !== 'function') {
-          resolve(null);
-          return;
+    if (_thumbDbPromise) return _thumbDbPromise;
+    if (typeof indexedDB === 'undefined' || !indexedDB || typeof indexedDB.open !== 'function') {
+      return Promise.resolve(null);
+    }
+    let settled = false;
+    let openedDb = null;
+    let openedPromise = null;
+    openedPromise = new Promise((resolve) => {
+      const finish = (db) => {
+        if (settled) return;
+        settled = true;
+        if (db) {
+          openedDb = db;
+        } else if (_thumbDbPromise === openedPromise) {
+          _thumbDbPromise = null;
         }
+        resolve(db);
+      };
+      try {
         const req = indexedDB.open(THUMB_DB_NAME, 1);
         req.onupgradeneeded = () => {
           try {
@@ -640,13 +676,33 @@
             // ignore
           }
         };
-        req.onsuccess = () => resolve(req.result);
-        req.onerror = () => resolve(null);
-        req.onblocked = () => resolve(null);
+        req.onsuccess = () => {
+          const db = req.result;
+          if (settled) {
+            try { db.close(); } catch { /* ignore */ }
+            return;
+          }
+          if (db) {
+            db.onversionchange = () => {
+              try { db.close(); } catch { /* ignore */ }
+              if (_thumbDbPromise === openedPromise) _thumbDbPromise = null;
+            };
+            db.onclose = () => {
+              if (_thumbDbPromise === openedPromise) _thumbDbPromise = null;
+            };
+          }
+          finish(db || null);
+        };
+        req.onerror = () => finish(null);
+        req.onblocked = () => finish(null);
       } catch {
-        resolve(null);
+        finish(null);
       }
     });
+    if (!settled || openedDb) {
+      _thumbDbPromise = openedPromise;
+    }
+    return openedPromise;
   }
 
   async function loadCachedThumb(key) {
@@ -659,7 +715,6 @@
         const finish = (val) => {
           if (settled) return;
           settled = true;
-          try { db.close(); } catch { /* ignore */ }
           resolve(val);
         };
         try {
@@ -669,10 +724,25 @@
           const req = tx.objectStore(THUMB_STORE).get(key);
           req.onsuccess = () => {
             const rec = req.result;
-            finish(rec && rec.blob ? rec.blob : null);
+            if (rec && rec.blob) {
+              try {
+                const touchTx = db.transaction(THUMB_STORE, 'readwrite');
+                touchTx.objectStore(THUMB_STORE).put({
+                  key: rec.key || key,
+                  blob: rec.blob,
+                  updatedAt: Date.now(),
+                });
+              } catch {
+                // non-blocking LRU touch failure is safe to ignore
+              }
+              finish(rec.blob);
+            } else {
+              finish(null);
+            }
           };
           req.onerror = () => finish(null);
         } catch {
+          _thumbDbPromise = null;
           finish(null);
         }
       });
@@ -691,7 +761,6 @@
         const finish = (val) => {
           if (settled) return;
           settled = true;
-          try { db.close(); } catch { /* ignore */ }
           resolve(val);
         };
         try {
@@ -748,6 +817,7 @@
             };
           }
         } catch {
+          _thumbDbPromise = null;
           finish(false);
         }
       });
@@ -767,7 +837,6 @@
         const finish = (val) => {
           if (settled) return;
           settled = true;
-          try { db.close(); } catch { /* ignore */ }
           resolve(val);
         };
         try {
@@ -808,6 +877,7 @@
             };
           }
         } catch {
+          _thumbDbPromise = null;
           finish(false);
         }
       });
@@ -895,7 +965,18 @@
           deleteCachedThumbsForFingerprint(item.fingerprint);
         }
       }
-      writeJson(INDEX_KEY, kept);
+      let indexOk = writeJson(INDEX_KEY, kept);
+      while (!indexOk && kept.length > 1) {
+        const oldest = kept.pop();
+        if (oldest && oldest.fingerprint && oldest.fingerprint !== fingerprint) {
+          safeRemove(`${SESSION_PREFIX}${oldest.fingerprint}`);
+          safeRemove(`${PLAYHEAD_PREFIX}${oldest.fingerprint}`);
+          safeRemove(`${VIEW_PREFS_PREFIX}${oldest.fingerprint}`);
+          deleteFileHandle(oldest.fingerprint);
+          deleteCachedThumbsForFingerprint(oldest.fingerprint);
+        }
+        indexOk = writeJson(INDEX_KEY, kept);
+      }
     }
     return ok;
   }
@@ -1052,6 +1133,12 @@
                 const pts = s.points
                   .filter((p) => Array.isArray(p) && p.length >= 2 && Number.isFinite(Number(p[0])) && Number.isFinite(Number(p[1])))
                   .map((p) => [clamp(Number(p[0]), 0, 1), clamp(Number(p[1]), 0, 1)]);
+                if (s.tool === 'blur') {
+                  return {
+                    tool: 'blur',
+                    points: pts,
+                  };
+                }
                 const out = {
                   tool: s.tool,
                   color: typeof s.color === 'string' && s.color.trim() ? s.color.trim() : '#ff453a',
@@ -1073,6 +1160,8 @@
               .filter((s) => (s.tool === 'blur' ? s.points.length >= 2 : s.points.length > 0))
           : [];
 
+        const author = typeof n.author === 'string' ? n.author.trim().slice(0, 40) : '';
+
         const replies = Array.isArray(n.replies)
           ? n.replies
               .filter((r) => r && typeof r === 'object' && typeof r.text === 'string' && r.text.trim())
@@ -1091,6 +1180,7 @@
           priority,
           category,
           status,
+          author,
           strokes,
           replies,
           createdAt: n.createdAt || n.created || new Date().toISOString(),

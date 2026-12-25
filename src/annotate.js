@@ -268,9 +268,9 @@
     const relWidth = Number(stroke.width) > 0 ? Number(stroke.width) : 0.006;
     const fontSize = Math.max(12, textFontScale(relWidth) * baseDim);
     const font = `600 ${fontSize}px "Bahnschrift", "DIN Alternate", system-ui, sans-serif`;
-    const lineH = fontSize * 1.25;
-    const padX = fontSize * 0.38;
-    const padY = fontSize * 0.24;
+    const lineH = Math.round(fontSize * 1.24);
+    const padX = Math.max(6, Math.round(fontSize * 0.40));
+    const padY = Math.max(4, Math.round(fontSize * 0.30));
     const radius = Math.max(4, fontSize * 0.28);
     const maxPillW = Math.max(1, w - margin * 2);
     const maxAvailW = Math.min(Math.max(1, maxPillW - padX * 2), Math.max(48, w - 16 - padX * 2));
@@ -306,7 +306,7 @@
     }
 
     const blockW = Math.min(maxLineW, maxAvailW);
-    const blockH = Math.max(lineH, lines.length * lineH);
+    const blockH = lines.length <= 1 ? fontSize : (lines.length - 1) * lineH + fontSize;
     const pillW = Math.min(maxPillW, blockW + padX * 2);
     const pillH = Math.min(Math.max(1, h - margin * 2), blockH + padY * 2);
     const maxPillX = Math.max(margin, w - margin - pillW);
@@ -420,10 +420,11 @@
   }
 
   class Annotator {
-    constructor(hostEl) {
+    constructor(hostEl, opts) {
       if (!hostEl) throw new Error('Annotator requires a host element');
 
       this._host = hostEl;
+      this._getSource = opts && typeof opts.getSource === 'function' ? opts.getSource : null;
       this._host.style.pointerEvents = 'none';
 
       this._canvas = document.createElement('canvas');
@@ -450,6 +451,8 @@
       this._pointerId = null;
       this._textInput = null;
       this._toolbar = null;
+      this._colorGroupEl = null;
+      this._widthGroupEl = null;
       this._cssW = 0;
       this._cssH = 0;
       this._dpr = 1;
@@ -539,7 +542,7 @@
       this._color = nextColor;
       this._savePrefs();
       if (this._textInput) {
-        this._textInput.style.color = this._color;
+        this._textInput.style.color = this._color.toLowerCase() === '#ff453a' ? '#ff6961' : this._color;
         this._textInput.dataset.color = this._color;
       }
       if (
@@ -791,6 +794,8 @@
       bar.appendChild(actionGroup);
       containerEl.appendChild(bar);
 
+      this._colorGroupEl = colorGroup;
+      this._widthGroupEl = widthGroup;
       this._toolbar = {
         root: bar,
         toolButtons,
@@ -802,6 +807,10 @@
       };
       this._syncToolbar();
       return bar;
+    }
+
+    static getTextLayout(ctx, stroke, w, h) {
+      return getTextLayout(ctx, stroke, w, h);
     }
 
     static computeBounds(strokes) {
@@ -839,6 +848,7 @@
       if (!ctx || !Array.isArray(strokes) || w <= 0 || h <= 0) return;
       const baseDim = Math.min(w, h);
       const src = opts && opts.source ? opts.source : null;
+      const isLivePreview = Boolean(opts && opts.isLivePreview);
       let blurCanvas = null;
       let blurCtx = null;
 
@@ -922,47 +932,64 @@
           } else if (tool === 'blur') {
             const p0 = stroke.points[0];
             const p1 = stroke.points[stroke.points.length - 1];
-            const rawX0 = Math.min(p0[0], p1[0]) * w;
-            const rawY0 = Math.min(p0[1], p1[1]) * h;
-            const rawX1 = Math.max(p0[0], p1[0]) * w;
-            const rawY1 = Math.max(p0[1], p1[1]) * h;
-            const rx = Math.max(0, Math.min(w, Math.round(rawX0)));
-            const ry = Math.max(0, Math.min(h, Math.round(rawY0)));
-            const rx2 = Math.max(0, Math.min(w, Math.round(rawX1)));
-            const ry2 = Math.max(0, Math.min(h, Math.round(rawY1)));
+            const nx1 = clamp01(Math.min(p0[0], p1[0]));
+            const ny1 = clamp01(Math.min(p0[1], p1[1]));
+            const nx2 = clamp01(Math.max(p0[0], p1[0]));
+            const ny2 = clamp01(Math.max(p0[1], p1[1]));
+            const rx = Math.max(0, Math.min(w, Math.round(nx1 * w)));
+            const ry = Math.max(0, Math.min(h, Math.round(ny1 * h)));
+            const rx2 = Math.max(0, Math.min(w, Math.round(nx2 * w)));
+            const ry2 = Math.max(0, Math.min(h, Math.round(ny2 * h)));
             const rw = rx2 - rx;
             const rh = ry2 - ry;
             if (rw >= 2 && rh >= 2) {
-              const blockPx = Math.max(8, Math.round(baseDim * 0.018));
+              const blockPx = Math.max(8, Math.round(baseDim * 0.02));
               ctx.shadowBlur = 0;
               ctx.shadowColor = 'transparent';
               let pixelated = false;
-              if (src && typeof document !== 'undefined' && typeof document.createElement === 'function') {
-                const bw = Math.max(3, Math.round(rw / blockPx));
-                const bh = Math.max(3, Math.round(rh / blockPx));
+              const srcW = src ? src.videoWidth || src.width || 0 : 0;
+              const srcH = src ? src.videoHeight || src.height || 0 : 0;
+              const srcReady = !(src && typeof src.readyState === 'number' && src.readyState < 2);
+              if (
+                src &&
+                srcW > 0 &&
+                srcH > 0 &&
+                srcReady &&
+                typeof document !== 'undefined' &&
+                typeof document.createElement === 'function'
+              ) {
+                const sx = Math.max(0, Math.min(srcW - 1, Math.floor(nx1 * srcW)));
+                const sy = Math.max(0, Math.min(srcH - 1, Math.floor(ny1 * srcH)));
+                const sw = Math.max(1, Math.min(srcW - sx, Math.ceil((nx2 - nx1) * srcW)));
+                const sh = Math.max(1, Math.min(srcH - sy, Math.ceil((ny2 - ny1) * srcH)));
+                const tw = Math.max(2, Math.round(rw / blockPx));
+                const th = Math.max(2, Math.round(rh / blockPx));
                 if (!blurCanvas) {
                   blurCanvas = document.createElement('canvas');
                   blurCtx = blurCanvas.getContext('2d');
                 }
                 if (blurCanvas && blurCtx) {
+                  const prevSmooth = ctx.imageSmoothingEnabled;
                   try {
-                    if (blurCanvas.width !== bw || blurCanvas.height !== bh) {
-                      blurCanvas.width = bw;
-                      blurCanvas.height = bh;
+                    if (blurCanvas.width !== tw || blurCanvas.height !== th) {
+                      blurCanvas.width = tw;
+                      blurCanvas.height = th;
                     } else if (typeof blurCtx.clearRect === 'function') {
-                      blurCtx.clearRect(0, 0, bw, bh);
+                      blurCtx.clearRect(0, 0, tw, th);
                     }
                     blurCtx.imageSmoothingEnabled = true;
-                    blurCtx.drawImage(src, rx, ry, rw, rh, 0, 0, bw, bh);
-                    const prevSmooth = ctx.imageSmoothingEnabled;
+                    blurCtx.drawImage(src, sx, sy, sw, sh, 0, 0, tw, th);
                     ctx.imageSmoothingEnabled = false;
-                    ctx.drawImage(blurCanvas, 0, 0, bw, bh, rx, ry, rw, rh);
+                    ctx.drawImage(blurCanvas, 0, 0, tw, th, rx, ry, rw, rh);
                     ctx.imageSmoothingEnabled = prevSmooth;
-                    ctx.lineWidth = 1;
-                    ctx.strokeStyle = 'rgba(255, 255, 255, 0.22)';
-                    ctx.strokeRect(rx + 0.5, ry + 0.5, Math.max(0, rw - 1), Math.max(0, rh - 1));
+                    if (isLivePreview) {
+                      ctx.lineWidth = 1;
+                      ctx.strokeStyle = 'rgba(255, 255, 255, 0.30)';
+                      ctx.strokeRect(rx + 0.5, ry + 0.5, Math.max(0, rw - 1), Math.max(0, rh - 1));
+                    }
                     pixelated = true;
                   } catch {
+                    ctx.imageSmoothingEnabled = prevSmooth;
                     pixelated = false;
                   }
                 }
@@ -1004,10 +1031,10 @@
               ctx.shadowBlur = 0;
               ctx.shadowColor = 'transparent';
               drawRoundedRectPath(ctx, layout.pillX, layout.pillY, layout.pillW, layout.pillH, layout.radius);
-              ctx.fillStyle = 'rgba(11, 13, 17, 0.78)';
+              ctx.fillStyle = 'rgba(11, 13, 17, 0.88)';
               ctx.fill();
               ctx.lineWidth = 1;
-              ctx.strokeStyle = 'rgba(255, 255, 255, 0.14)';
+              ctx.strokeStyle = 'rgba(255, 255, 255, 0.16)';
               ctx.stroke();
 
               ctx.save();
@@ -1015,16 +1042,16 @@
               if (typeof ctx.clip === 'function') ctx.clip();
 
               ctx.font = layout.font;
-              ctx.textBaseline = 'top';
+              ctx.textBaseline = 'middle';
               ctx.textAlign = 'left';
               ctx.shadowColor = 'rgba(0, 0, 0, 0.72)';
               ctx.shadowBlur = Math.max(1.5, layout.fontSize * 0.12);
               ctx.shadowOffsetX = 0;
               ctx.shadowOffsetY = 1;
-              ctx.fillStyle = color;
+              ctx.fillStyle = color.trim().toLowerCase() === '#ff453a' ? '#ff6961' : color;
 
               for (let i = 0; i < layout.lines.length; i++) {
-                const ly = layout.y + i * layout.lineH;
+                const ly = layout.y + i * layout.lineH + layout.fontSize * 0.52;
                 ctx.fillText(layout.lines[i], layout.x, ly);
               }
               ctx.restore();
@@ -1124,6 +1151,21 @@
         item.btn.classList.toggle('an-btn-active', active);
         item.btn.setAttribute('aria-pressed', String(active));
       }
+      const blurOnly = Boolean(
+        this._tool === 'blur' ||
+          (this._tool === 'select' &&
+            this._selectedIndex >= 0 &&
+            this._strokes[this._selectedIndex] &&
+            this._strokes[this._selectedIndex].tool === 'blur'),
+      );
+      if (this._colorGroupEl) {
+        this._colorGroupEl.classList.toggle('an-group-disabled', blurOnly);
+        this._colorGroupEl.setAttribute('aria-disabled', String(blurOnly));
+      }
+      if (this._widthGroupEl) {
+        this._widthGroupEl.classList.toggle('an-group-disabled', blurOnly);
+        this._widthGroupEl.setAttribute('aria-disabled', String(blurOnly));
+      }
       const empty = this._strokes.length === 0;
       undoBtn.disabled = this._undoStack.length === 0 && empty && !this._textInput;
       redoBtn.disabled = this._redoStack.length === 0;
@@ -1163,9 +1205,27 @@
         this._editingTextIndex >= 0
           ? this._strokes.filter((_, idx) => idx !== this._editingTextIndex)
           : this._strokes;
-      Annotator.render(ctx, visibleStrokes, this._cssW, this._cssH);
+      const hasBlur =
+        visibleStrokes.some((s) => s && s.tool === 'blur') ||
+        Boolean(this._activeStroke && this._activeStroke.tool === 'blur');
+      let renderOpts;
+      if (hasBlur && this._getSource) {
+        const src = this._getSource();
+        if (src) {
+          const srcW = src.videoWidth || src.width || 0;
+          const srcH = src.videoHeight || src.height || 0;
+          const isVideo =
+            (typeof HTMLVideoElement !== 'undefined' && src instanceof HTMLVideoElement) ||
+            (typeof src.tagName === 'string' && src.tagName.toUpperCase() === 'VIDEO') ||
+            typeof src.readyState === 'number';
+          if (srcW > 0 && srcH > 0 && (!isVideo || src.readyState >= 2)) {
+            renderOpts = { source: src, isLivePreview: true };
+          }
+        }
+      }
+      Annotator.render(ctx, visibleStrokes, this._cssW, this._cssH, renderOpts);
       if (this._activeStroke) {
-        Annotator.render(ctx, [this._activeStroke], this._cssW, this._cssH);
+        Annotator.render(ctx, [this._activeStroke], this._cssW, this._cssH, renderOpts);
       }
       if (
         this._enabled &&
@@ -1989,7 +2049,7 @@
       input.dataset.ny = rawNy;
       input.dataset.color = strokeColor;
       input.dataset.width = String(strokeWidth);
-      input.style.color = strokeColor;
+      input.style.color = strokeColor.toLowerCase() === '#ff453a' ? '#ff6961' : strokeColor;
 
       if (isEdit) {
         this._editingTextIndex = editIndex;
@@ -2106,16 +2166,32 @@
       this._textInput = input;
       this._host.appendChild(input);
       this._positionTextInput();
+      if (typeof input.focus === 'function') {
+        try {
+          input.focus({ preventScroll: true });
+        } catch {
+          input.focus();
+        }
+      }
+      if (isEdit && typeof input.select === 'function') {
+        input.select();
+      }
       this._redraw();
       this._syncToolbar();
-      requestAnimationFrame(() => {
-        if (this._textInput === input) {
-          input.focus();
-          if (isEdit && typeof input.select === 'function') {
-            input.select();
+      if (typeof requestAnimationFrame === 'function') {
+        requestAnimationFrame(() => {
+          if (this._textInput === input && typeof input.focus === 'function') {
+            try {
+              input.focus({ preventScroll: true });
+            } catch {
+              input.focus();
+            }
+            if (isEdit && typeof input.select === 'function') {
+              input.select();
+            }
           }
-        }
-      });
+        });
+      }
     }
 
     _positionTextInput() {
@@ -2128,12 +2204,12 @@
       const widthRel = Number(input.dataset.width) > 0 ? Number(input.dataset.width) : this._width;
       const fontSize = Math.max(12, textFontScale(widthRel) * baseDim);
       const font = `600 ${fontSize}px "Bahnschrift", "DIN Alternate", system-ui, sans-serif`;
-      const lineH = fontSize * 1.25;
-      const padX = fontSize * 0.38;
-      const padY = fontSize * 0.24;
+      const lineH = Math.round(fontSize * 1.24);
+      const padX = Math.max(6, Math.round(fontSize * 0.40));
+      const padY = Math.max(4, Math.round(fontSize * 0.30));
       const radius = Math.max(4, fontSize * 0.28);
-      const padXPx = Math.round(padX);
-      const padYPx = Math.round(padY);
+      const padXPx = padX;
+      const padYPx = padY;
       const radiusPx = Math.round(radius);
       const maxPillW = Math.max(1, this._cssW - margin * 2);
       const maxWrapW = Math.min(Math.max(1, maxPillW - padX * 2), Math.max(48, this._cssW - 16 - padX * 2));

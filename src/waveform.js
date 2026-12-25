@@ -24,6 +24,7 @@
   const MAX_MOOF_COUNT = 8192;
   const MAX_SINGLE_MOOF_BYTES = 4 * 1024 * 1024;
   const MAX_TOTAL_MOOF_BYTES = 32 * 1024 * 1024;
+  const MAX_FMP4_SAMPLES = 2000000;
   const MAX_WEBAUDIO_BYTES = 300 * 1024 * 1024;
   const MAX_WEBAUDIO_DURATION_SEC = 1800;
 
@@ -321,6 +322,11 @@
           ascSampleRate = AAC_SAMPLE_RATES[freqIdx];
           const chCfg = (asc[1] >>> 3) & 0x0f;
           ascChannels = chCfg === 7 ? 8 : chCfg;
+        } else if (freqIdx === 15 && asc.byteLength >= 5) {
+          ascSampleRate =
+            ((asc[1] & 0x7f) << 17) | (asc[2] << 9) | (asc[3] << 1) | ((asc[4] >>> 7) & 0x01);
+          const chCfg = (asc[4] >>> 3) & 0x0f;
+          ascChannels = chCfg === 7 ? 8 : chCfg;
         }
       }
       audioObjectType = aot;
@@ -480,7 +486,7 @@
     scanEntryChildren(childStart, entryEnd, 0);
 
     if (esds) {
-      if (esds.ascSampleRate > 0 && (!sampleRate || sampleRate < 1000)) {
+      if (esds.ascSampleRate > 0 && (fourcc === 'mp4a' || !sampleRate || sampleRate < 1000)) {
         sampleRate = esds.ascSampleRate;
       }
       if (esds.ascChannels > 0) {
@@ -713,13 +719,16 @@
 
   async function resolveEmbeddedTimecode(file, tmcd, isAborted) {
     if (!tmcd || !file || !Number.isFinite(tmcd.sampleOffset)) return null;
+    if ((tmcd.flags & 0x08) !== 0) return null;
     if (tmcd.sampleOffset < 0 || tmcd.sampleOffset + 4 > file.size) return null;
     const sampleBytes = await readSlice(file, tmcd.sampleOffset, tmcd.sampleOffset + 4);
     if (isAborted && isAborted()) return null;
     if (sampleBytes.byteLength < 4) return null;
 
     const sv = new DataView(sampleBytes.buffer, sampleBytes.byteOffset, sampleBytes.byteLength);
-    const startTcFrames = sv.getUint32(0, false);
+    const isSigned = (tmcd.flags & 0x04) !== 0;
+    const startTcFrames = isSigned ? sv.getInt32(0, false) : sv.getUint32(0, false);
+    if (startTcFrames < 0) return null;
     const dropFrame = Boolean(tmcd.dropFrame);
     if (startTcFrames === 0 && !dropFrame) return null;
 
@@ -1032,6 +1041,7 @@
 
           const mView = new DataView(moofBytes.buffer, moofBytes.byteOffset, moofBytes.byteLength);
           const moofChildren = iterateBoxes(moofBytes, mView, 0, moofBytes.byteLength);
+          let prevTrafEnd = moofOffset;
 
           for (let ci = 0; ci < moofChildren.length; ci++) {
             const traf = moofChildren[ci];
@@ -1046,42 +1056,49 @@
               (moofBytes[tfhdBox.dataStart + 2] << 8) |
               moofBytes[tfhdBox.dataStart + 3];
             const trafTrackId = mView.getUint32(tfhdBox.dataStart + 4, false);
-            const acc = targetById.get(trafTrackId);
-            if (!acc) continue;
+            const acc = targetById.get(trafTrackId) || null;
+            const trex = acc ? acc.trex : (trexMap && trexMap.get(trafTrackId)) || null;
 
             let p = tfhdBox.dataStart + 8;
-            let baseDataOffset = moofOffset;
-            if (tfhdFlags & 0x000001) {
+            const hasBaseDataOffset = Boolean(tfhdFlags & 0x000001);
+            const defaultBaseIsMoof = Boolean(tfhdFlags & 0x020000);
+            let baseDataOffset = defaultBaseIsMoof ? moofOffset : prevTrafEnd;
+            if (hasBaseDataOffset) {
               if (p + 8 > tfhdBox.end) continue;
               baseDataOffset = readUint64(mView, p);
               p += 8;
             }
             if (tfhdFlags & 0x000002) p += 4; // sample_description_index
-            let defaultDur = acc.trex ? acc.trex.defaultSampleDuration : 0;
+            let defaultDur = trex ? trex.defaultSampleDuration : 0;
             if (tfhdFlags & 0x000008) {
               if (p + 4 > tfhdBox.end) continue;
               defaultDur = mView.getUint32(p, false);
               p += 4;
             }
-            let defaultSize = acc.trex ? acc.trex.defaultSampleSize : 0;
+            let defaultSize = trex ? trex.defaultSampleSize : 0;
             if (tfhdFlags & 0x000010) {
               if (p + 4 > tfhdBox.end) continue;
               defaultSize = mView.getUint32(p, false);
               p += 4;
             }
 
-            const tfdtBox = findFirstBox(trafChildren, 'tfdt');
-            if (tfdtBox && tfdtBox.dataStart + 8 <= tfdtBox.end) {
-              const tfdtVer = moofBytes[tfdtBox.dataStart];
-              if (tfdtVer === 1 && tfdtBox.dataStart + 12 <= tfdtBox.end) {
-                const decodeTime = readUint64(mView, tfdtBox.dataStart + 4);
-                if (Number.isFinite(decodeTime)) acc.curTick = decodeTime;
-              } else if (tfdtVer === 0) {
-                acc.curTick = mView.getUint32(tfdtBox.dataStart + 4, false);
+            if (acc) {
+              const tfdtBox = findFirstBox(trafChildren, 'tfdt');
+              if (tfdtBox && tfdtBox.dataStart + 8 <= tfdtBox.end) {
+                const tfdtVer = moofBytes[tfdtBox.dataStart];
+                if (tfdtVer === 1 && tfdtBox.dataStart + 12 <= tfdtBox.end) {
+                  const decodeTime = readUint64(mView, tfdtBox.dataStart + 4);
+                  if (Number.isFinite(decodeTime)) acc.curTick = decodeTime;
+                } else if (tfdtVer === 0) {
+                  acc.curTick = mView.getUint32(tfdtBox.dataStart + 4, false);
+                }
               }
             }
 
             let runCursor = baseDataOffset;
+            let trafDataEnd = baseDataOffset;
+            let sawTrafData = false;
+
             for (let ti = 0; ti < trafChildren.length; ti++) {
               const trun = trafChildren[ti];
               if (trun.type !== 'trun' || trun.dataStart + 8 > trun.end) continue;
@@ -1110,6 +1127,39 @@
               const entryBytes =
                 (hasDur ? 4 : 0) + (hasSize ? 4 : 0) + (hasFlags ? 4 : 0) + (hasCto ? 4 : 0);
 
+              if (!acc) {
+                // Non-audio traf: still advance runCursor / prevTrafEnd per ISO 14496-12
+                let nonAudioBytes = 0;
+                if (entryBytes === 0) {
+                  const maxFileSamples =
+                    defaultSize > 0 ? Math.ceil(file.size / defaultSize) : MAX_FMP4_SAMPLES;
+                  const boundedSamples = Math.min(sampleCount, maxFileSamples, MAX_FMP4_SAMPLES);
+                  nonAudioBytes = boundedSamples * defaultSize;
+                } else {
+                  const avail = Math.max(0, trun.end - tp);
+                  const boundedSamples = Math.min(
+                    sampleCount,
+                    Math.floor(avail / entryBytes),
+                    MAX_FMP4_SAMPLES,
+                  );
+                  if (hasSize) {
+                    const sizeOff = hasDur ? 4 : 0;
+                    for (let s = 0; s < boundedSamples; s++) {
+                      nonAudioBytes += mView.getUint32(tp + sizeOff, false);
+                      tp += entryBytes;
+                    }
+                  } else {
+                    nonAudioBytes = boundedSamples * defaultSize;
+                  }
+                }
+                if (nonAudioBytes > 0 && Number.isFinite(runOffset)) {
+                  runCursor = runOffset + nonAudioBytes;
+                  trafDataEnd = runCursor;
+                  sawTrafData = true;
+                }
+                continue;
+              }
+
               const track = acc.track;
               const fallbackDur =
                 defaultDur > 0 ? defaultDur : track.isPcm ? 1 : 1024;
@@ -1119,45 +1169,55 @@
                   : track.isPcm && track.pcmFrameBytes > 0
                     ? track.pcmFrameBytes
                     : 0;
+              const remainingTrackSamples = Math.max(0, MAX_FMP4_SAMPLES - acc.totalSamples);
 
               const firstSample = acc.totalSamples;
               const startTick = acc.curTick;
               let chunkBytes = 0;
+              let runBytes = 0;
               let chunkDur = 0;
               let parsedSamples = 0;
 
               if (entryBytes === 0) {
-                parsedSamples = sampleCount;
                 const effSz =
                   track.isPcm && fallbackSize === 1 && track.pcmFrameBytes > 1
                     ? track.pcmFrameBytes
                     : fallbackSize;
-                chunkBytes = sampleCount * effSz;
-                chunkDur = sampleCount * fallbackDur;
-                pushStts(acc, sampleCount, fallbackDur);
-                if (acc.allUniformSize === -1) {
-                  acc.allUniformSize = effSz;
-                } else if (acc.allUniformSize !== effSz) {
-                  if (acc.allUniformSize > 0) {
-                    const prev = acc.allUniformSize;
-                    for (let k = 0; k < acc.totalSamples; k++) acc.sampleSizes.push(prev);
+                const maxFileSamples =
+                  effSz > 0 ? Math.ceil(file.size / effSz) : MAX_FMP4_SAMPLES;
+                const boundedRunSamples = Math.min(sampleCount, maxFileSamples, MAX_FMP4_SAMPLES);
+                runBytes = boundedRunSamples * effSz;
+                parsedSamples = Math.min(boundedRunSamples, remainingTrackSamples);
+                chunkBytes = parsedSamples * effSz;
+                chunkDur = parsedSamples * fallbackDur;
+
+                if (parsedSamples > 0 && chunkBytes > 0 && runOffset >= 0 && runOffset < file.size) {
+                  pushStts(acc, parsedSamples, fallbackDur);
+                  if (acc.allUniformSize === -1) {
+                    acc.allUniformSize = effSz;
+                  } else if (acc.allUniformSize !== effSz) {
+                    if (acc.allUniformSize > 0) {
+                      const prev = acc.allUniformSize;
+                      for (let k = 0; k < acc.totalSamples; k++) acc.sampleSizes.push(prev);
+                    }
+                    acc.allUniformSize = 0;
                   }
-                  acc.allUniformSize = 0;
-                }
-                if (acc.allUniformSize === 0) {
-                  for (let s = 0; s < sampleCount; s++) acc.sampleSizes.push(effSz);
+                  if (acc.allUniformSize === 0) {
+                    for (let s = 0; s < parsedSamples; s++) acc.sampleSizes.push(effSz);
+                  }
                 }
               } else {
-                const maxAvail = Math.floor((trun.end - tp) / entryBytes);
-                parsedSamples = Math.min(sampleCount, maxAvail);
-                if (acc.allUniformSize > 0) {
-                  const prev = acc.allUniformSize;
-                  for (let k = 0; k < acc.totalSamples; k++) acc.sampleSizes.push(prev);
-                  acc.allUniformSize = 0;
-                } else if (acc.allUniformSize === -1) {
-                  acc.allUniformSize = 0;
-                }
-                for (let s = 0; s < parsedSamples; s++) {
+                const avail = Math.max(0, trun.end - tp);
+                const boundedRunSamples = Math.min(
+                  sampleCount,
+                  Math.floor(avail / entryBytes),
+                  MAX_FMP4_SAMPLES,
+                );
+                parsedSamples = Math.min(boundedRunSamples, remainingTrackSamples);
+                const runSizes = parsedSamples > 0 ? new Uint32Array(parsedSamples) : null;
+                const runDurs = parsedSamples > 0 ? new Uint32Array(parsedSamples) : null;
+
+                for (let s = 0; s < boundedRunSamples; s++) {
                   let sDur = fallbackDur;
                   let sSize = fallbackSize;
                   if (hasDur) {
@@ -1175,15 +1235,39 @@
                     sSize = track.pcmFrameBytes;
                   }
                   if (sDur === 0) {
-                    sDur = track.isPcm && track.pcmFrameBytes > 0 && sSize > 0
-                      ? Math.max(1, Math.round(sSize / track.pcmFrameBytes))
-                      : fallbackDur;
+                    sDur =
+                      track.isPcm && track.pcmFrameBytes > 0 && sSize > 0
+                        ? Math.max(1, Math.round(sSize / track.pcmFrameBytes))
+                        : fallbackDur;
                   }
-                  chunkBytes += sSize;
-                  chunkDur += sDur;
-                  acc.sampleSizes.push(sSize);
-                  pushStts(acc, 1, sDur);
+                  runBytes += sSize;
+                  if (s < parsedSamples) {
+                    chunkBytes += sSize;
+                    chunkDur += sDur;
+                    runSizes[s] = sSize;
+                    runDurs[s] = sDur;
+                  }
                 }
+
+                if (parsedSamples > 0 && chunkBytes > 0 && runOffset >= 0 && runOffset < file.size) {
+                  if (acc.allUniformSize > 0) {
+                    const prev = acc.allUniformSize;
+                    for (let k = 0; k < acc.totalSamples; k++) acc.sampleSizes.push(prev);
+                    acc.allUniformSize = 0;
+                  } else if (acc.allUniformSize === -1) {
+                    acc.allUniformSize = 0;
+                  }
+                  for (let s = 0; s < parsedSamples; s++) {
+                    acc.sampleSizes.push(runSizes[s]);
+                    pushStts(acc, 1, runDurs[s]);
+                  }
+                }
+              }
+
+              if (runBytes > 0 && Number.isFinite(runOffset)) {
+                runCursor = runOffset + runBytes;
+                trafDataEnd = runCursor;
+                sawTrafData = true;
               }
 
               if (parsedSamples > 0 && chunkBytes > 0 && runOffset >= 0 && runOffset < file.size) {
@@ -1196,8 +1280,13 @@
                 acc.totalSamples += parsedSamples;
                 acc.totalAudioBytes += chunkBytes;
                 acc.curTick += chunkDur;
-                runCursor = runOffset + chunkBytes;
               }
+            }
+
+            if (sawTrafData) {
+              prevTrafEnd = trafDataEnd;
+            } else if (hasBaseDataOffset) {
+              prevTrafEnd = baseDataOffset;
             }
           }
         }
@@ -1211,12 +1300,27 @@
       const n = acc.chunkOffsets.length;
       if (n === 0) return;
       const track = acc.track;
+
+      let originTick = acc.chunkStartTicks[0];
+      let maxEndTick = acc.curTick;
+      for (let i = 0; i < n; i++) {
+        if (acc.chunkStartTicks[i] < originTick) originTick = acc.chunkStartTicks[i];
+        const endT = acc.chunkStartTicks[i] + acc.chunkDurTicks[i];
+        if (endT > maxEndTick) maxEndTick = endT;
+      }
+      if (!Number.isFinite(originTick) || originTick < 0) originTick = 0;
+
+      const normStartTicks = new Float64Array(n);
+      for (let i = 0; i < n; i++) {
+        normStartTicks[i] = Math.max(0, acc.chunkStartTicks[i] - originTick);
+      }
+
       track.chunkCount = n;
       track.chunkOffsets = Float64Array.from(acc.chunkOffsets);
       track.chunkByteSizes = Uint32Array.from(acc.chunkByteSizes);
       track.chunkSampleCounts = Uint32Array.from(acc.chunkSampleCounts);
       track.chunkFirstSample = Uint32Array.from(acc.chunkFirstSample);
-      track.chunkStartTicks = Float64Array.from(acc.chunkStartTicks);
+      track.chunkStartTicks = normStartTicks;
       track.chunkDurTicks = Float64Array.from(acc.chunkDurTicks);
       track.stts = {
         counts: Uint32Array.from(acc.sttsCounts),
@@ -1235,9 +1339,10 @@
           sizes: Uint32Array.from(acc.sampleSizes),
         };
       }
+      const spanTicks = Math.max(0, Math.max(acc.curTick, maxEndTick) - originTick);
       track.totalAudioBytes = acc.totalAudioBytes;
       track.totalTrackDurSec =
-        track.timescale > 0 && acc.curTick > 0 ? acc.curTick / track.timescale : 0;
+        track.timescale > 0 && spanTicks > 0 ? spanTicks / track.timescale : 0;
     });
   }
 
@@ -1267,6 +1372,107 @@
     return all;
   }
 
+  function splitOversizedChunk(track, c, off, end) {
+    const firstSample = track.chunkFirstSample[c];
+    const sampleCount = track.chunkSampleCounts[c];
+    const uniformSz = track.stsz && track.stsz.uniformSize > 0 ? track.stsz.uniformSize : 0;
+    const sizes = track.stsz && track.stsz.sizes ? track.stsz.sizes : null;
+    if (sampleCount <= 1 || (!uniformSz && (!sizes || firstSample >= sizes.length))) {
+      return [{ start: off, end, chunks: [c] }];
+    }
+
+    const stts = track.stts || { counts: new Uint32Array(0), deltas: new Uint32Array(0) };
+    let sttsIdx = 0;
+    let sttsRem = stts.counts.length > 0 ? stts.counts[0] : 0;
+    let skip = firstSample;
+    while (skip > 0 && sttsIdx < stts.counts.length) {
+      if (sttsRem <= 0) {
+        sttsIdx += 1;
+        if (sttsIdx >= stts.counts.length) break;
+        sttsRem = stts.counts[sttsIdx];
+        continue;
+      }
+      const take = skip < sttsRem ? skip : sttsRem;
+      sttsRem -= take;
+      skip -= take;
+    }
+
+    function nextDelta() {
+      while (sttsIdx < stts.counts.length && sttsRem <= 0) {
+        sttsIdx += 1;
+        if (sttsIdx < stts.counts.length) sttsRem = stts.counts[sttsIdx];
+      }
+      if (sttsIdx < stts.counts.length) {
+        sttsRem -= 1;
+        return stts.deltas[sttsIdx];
+      }
+      return 1024;
+    }
+
+    const subBatches = [];
+    let subFirstSample = firstSample;
+    let subSampleCount = 0;
+    let subByteStart = off;
+    let subByteCur = off;
+    let curTick = track.chunkStartTicks[c];
+    let subStartTick = curTick;
+
+    for (let s = 0; s < sampleCount; s++) {
+      const sampleIdx = firstSample + s;
+      const sSize = uniformSz > 0 ? uniformSz : sizes[sampleIdx] || 0;
+      const sDelta = nextDelta();
+      if (subByteCur >= end) break;
+
+      if (subSampleCount > 0 && subByteCur - subByteStart + sSize > MAX_SLICE_BYTES) {
+        const subEnd = Math.min(end, subByteCur);
+        if (subEnd > subByteStart) {
+          subBatches.push({
+            start: subByteStart,
+            end: subEnd,
+            chunks: [
+              {
+                chunkIndex: c,
+                firstSample: subFirstSample,
+                sampleCount: subSampleCount,
+                byteOffset: subByteStart,
+                startTick: subStartTick,
+              },
+            ],
+          });
+        }
+        subFirstSample = sampleIdx;
+        subSampleCount = 0;
+        subByteStart = subByteCur;
+        subStartTick = curTick;
+      }
+
+      subSampleCount += 1;
+      subByteCur += sSize;
+      curTick += sDelta;
+    }
+
+    if (subSampleCount > 0) {
+      const subEnd = Math.min(end, subByteCur);
+      if (subEnd > subByteStart) {
+        subBatches.push({
+          start: subByteStart,
+          end: subEnd,
+          chunks: [
+            {
+              chunkIndex: c,
+              firstSample: subFirstSample,
+              sampleCount: subSampleCount,
+              byteOffset: subByteStart,
+              startTick: subStartTick,
+            },
+          ],
+        });
+      }
+    }
+
+    return subBatches.length > 0 ? subBatches : [{ start: off, end, chunks: [c] }];
+  }
+
   function groupChunksIntoBatches(track, chunkIndices, fileSize) {
     const batches = [];
     let cur = null;
@@ -1278,6 +1484,18 @@
       if (!Number.isFinite(off) || off < 0 || sz <= 0 || off >= fileSize) continue;
       const end = Math.min(fileSize, off + sz);
       if (end <= off) continue;
+
+      if (end - off > MAX_SLICE_BYTES) {
+        if (cur) {
+          batches.push(cur);
+          cur = null;
+        }
+        const split = splitOversizedChunk(track, c, off, end);
+        for (let k = 0; k < split.length; k++) {
+          batches.push(split[k]);
+        }
+        continue;
+      }
 
       if (
         cur &&
@@ -1382,6 +1600,9 @@
     let isSigned = true;
     let isLittleEndian = true;
 
+    let isNonInterleaved = false;
+    let isHighAligned = false;
+
     if (fourcc === 'sowt') {
       isLittleEndian = true;
       isSigned = true;
@@ -1409,13 +1630,34 @@
       isFloat = Boolean(flags & 1);
       isLittleEndian = !Boolean(flags & 2);
       isSigned = isFloat ? true : Boolean(flags & 4);
+      isHighAligned = Boolean(flags & 0x10);
+      isNonInterleaved = Boolean(flags & 0x20);
       if (stsd.littleEndianFlag !== null) isLittleEndian = stsd.littleEndianFlag;
     }
 
     const bytesPerSample = Math.max(1, Math.ceil(bits / 8));
     const frameBytes = stsd.bytesPerFrame > 0 ? stsd.bytesPerFrame : bytesPerSample * channels;
+    const isUnpackedLpcm =
+      fourcc === 'lpcm' && !((stsd.lpcmFlags || 0) & 8) && frameBytes > 0 && channels > 0;
+    const rawChannelStride = isUnpackedLpcm ? Math.floor(frameBytes / channels) : bytesPerSample;
+    const channelStride = rawChannelStride >= bytesPerSample ? rawChannelStride : bytesPerSample;
+    const sampleByteOffset =
+      channelStride > bytesPerSample && (isLittleEndian ? isHighAligned : !isHighAligned)
+        ? channelStride - bytesPerSample
+        : 0;
 
-    return { channels, bits, bytesPerSample, frameBytes, isFloat, isSigned, isLittleEndian };
+    return {
+      channels,
+      bits,
+      bytesPerSample,
+      channelStride,
+      sampleByteOffset,
+      frameBytes,
+      isFloat,
+      isSigned,
+      isLittleEndian,
+      isNonInterleaved,
+    };
   }
 
   function readPcmSampleAbs(view, offset, fmt) {
@@ -1462,8 +1704,10 @@
       const bin = clamp(Math.floor((tSec / dur) * totalBins), 0, totalBins - 1);
       let peak = peaks[bin];
 
+      const chStride = fmt.channelStride || fmt.bytesPerSample;
+      const byteShift = fmt.sampleByteOffset || 0;
       for (let ch = 0; ch < fmt.channels; ch++) {
-        const samplePos = frameBytePos + ch * fmt.bytesPerSample;
+        const samplePos = frameBytePos + ch * chStride + byteShift;
         if (samplePos + fmt.bytesPerSample > view.byteLength) break;
         const v = readPcmSampleAbs(view, samplePos, fmt);
         if (v > peak) peak = v;
@@ -1632,6 +1876,9 @@
   }
 
   async function extractPcmPath(file, track, durationSec, isAborted, reportProgress) {
+    if (track.stsd && track.stsd.fourcc === 'lpcm' && ((track.stsd.lpcmFlags || 0) & 0x20) !== 0) {
+      return null;
+    }
     const { dur, totalBins, peaks } = computeBins(
       track.mdhd.durationSec,
       durationSec,
@@ -1896,6 +2143,7 @@
     const scratch = { buf: null };
     let decodeError = null;
     let decodedFrames = 0;
+    let completedBatches = 0;
 
     const decoder = new global.AudioDecoder({
       output(audioData) {
@@ -1980,11 +2228,13 @@
           if (isAborted()) throw new Error('Waveform decode aborted');
           if (decodeError || decoder.state !== 'configured') break;
 
-          const c = batch.chunks[ci];
-          const firstSample = track.chunkFirstSample[c];
-          const sampleCount = track.chunkSampleCounts[c];
-          let relPos = track.chunkOffsets[c] - batch.start;
-          let tick = track.chunkStartTicks[c];
+          const entry = batch.chunks[ci];
+          const isSub = typeof entry === 'object' && entry !== null;
+          const c = isSub ? entry.chunkIndex : entry;
+          const firstSample = isSub ? entry.firstSample : track.chunkFirstSample[c];
+          const sampleCount = isSub ? entry.sampleCount : track.chunkSampleCounts[c];
+          let relPos = (isSub ? entry.byteOffset : track.chunkOffsets[c]) - batch.start;
+          let tick = isSub ? entry.startTick : track.chunkStartTicks[c];
 
           seekSttsToSample(firstSample);
 
@@ -2033,6 +2283,9 @@
           }
         }
 
+        if (!decodeError) {
+          completedBatches += 1;
+        }
         reportProgress((b + 1) / Math.max(1, batches.length));
       }
 
@@ -2059,6 +2312,9 @@
     }
 
     if (decodedFrames === 0) {
+      return null;
+    }
+    if (decodeError && batches.length > 0 && completedBatches / batches.length < 0.95) {
       return null;
     }
 
@@ -2244,7 +2500,9 @@
       }
 
       if (sawMoov && moovInfo && !moovInfo.sawAudioTrack) {
-        throw new Error('No audio track found');
+        const err = new Error('No audio track found');
+        err.embeddedTimecode = embeddedTimecode;
+        throw err;
       }
 
       if (moovInfo && moovInfo.audioTracks.length > 0) {
@@ -2297,9 +2555,16 @@
       }
     }
 
-    const fallbackRes = await extractWebAudioFallback(file, durationSec, isAborted, reportProgress, isIso);
-    fallbackRes.embeddedTimecode = embeddedTimecode;
-    return fallbackRes;
+    try {
+      const fallbackRes = await extractWebAudioFallback(file, durationSec, isAborted, reportProgress, isIso);
+      fallbackRes.embeddedTimecode = embeddedTimecode;
+      return fallbackRes;
+    } catch (err) {
+      if (err && typeof err === 'object') {
+        err.embeddedTimecode = embeddedTimecode;
+      }
+      throw err;
+    }
   }
 
   Cutmark.extractWaveformFromFile = extractWaveformFromFile;
@@ -2312,11 +2577,15 @@
     parseMoovAudioTrack,
     populateFragmentedAudioTracks,
     resolveEmbeddedTimecode,
+    groupChunksIntoBatches,
     computeBins,
     bridgeUnsampledBins,
     parseEsds,
     buildWebCodecsCandidates,
     resolvePcmFormat,
+    scanPcmSliceIntoPeaks,
+    extractPcmPath,
+    extractWebCodecsPath,
     extractAudioDataIntoPeaks,
   };
 })(typeof window !== 'undefined' ? window : globalThis);

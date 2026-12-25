@@ -102,6 +102,7 @@
 
       // Cluster popover state
       this._clusterOpen = false;
+      this._openClusterKey = null;
       this._clusterFocusables = [];
 
       // Secondary hidden video for live offline hover preview
@@ -117,11 +118,13 @@
       this._previewLastSeekEndAt = 0;
       this._previewLastSeekMs = 0;
       this._previewDrainTimer = null;
+      this._previewSeekTimer = null;
 
       this._previewVideo.addEventListener('loadedmetadata', () => {
         this._previewReady = true;
       });
       this._previewVideo.addEventListener('seeked', () => {
+        this._clearPreviewSeekTimer();
         this._previewSeeking = false;
         const finishedAt = performance.now();
         this._previewLastSeekEndAt = finishedAt;
@@ -142,6 +145,24 @@
           const next = this._previewQueuedTime;
           this._previewQueuedTime = null;
           this._seekPreview(next);
+        }
+      });
+      this._previewVideo.addEventListener('error', () => {
+        this._clearPreviewSeekTimer();
+        this._previewSeeking = false;
+        this._previewSeekStartedAt = 0;
+        if (this.hoverCanvasEl) this.hoverCanvasEl.classList.add('hidden');
+        if (
+          this._previewQueuedTime !== null &&
+          Number.isFinite(this._previewQueuedTime) &&
+          this._previewReady &&
+          !this.isMainPlaying()
+        ) {
+          const next = this._previewQueuedTime;
+          this._previewQueuedTime = null;
+          this._seekPreview(next);
+        } else {
+          this._previewQueuedTime = null;
         }
       });
 
@@ -243,6 +264,7 @@
       this._previewSeekStartedAt = 0;
       this._previewLastSeekEndAt = 0;
       this._previewLastSeekMs = 0;
+      this._clearPreviewSeekTimer();
       if (this._previewDrainTimer) {
         clearTimeout(this._previewDrainTimer);
         this._previewDrainTimer = null;
@@ -255,6 +277,27 @@
       this._overviewDirty = true;
       this._syncZoomUi();
       this.requestRender();
+    }
+
+    _clearPreviewSeekTimer() {
+      if (this._previewSeekTimer) {
+        clearTimeout(this._previewSeekTimer);
+        this._previewSeekTimer = null;
+      }
+    }
+
+    destroy() {
+      this._clearPreviewSeekTimer();
+      if (this._previewDrainTimer) {
+        clearTimeout(this._previewDrainTimer);
+        this._previewDrainTimer = null;
+      }
+      if (this._raf !== null && typeof cancelAnimationFrame === 'function') {
+        cancelAnimationFrame(this._raf);
+        this._raf = null;
+      }
+      this._closeClusterPopover();
+      this._releaseWaveCache();
     }
 
     updateTiming({ fps, totalFrames, duration }) {
@@ -328,9 +371,14 @@
     }
 
     setCurrentFrame(frame, { followPlayhead = true } = {}) {
-      this.currentFrame = clamp(Math.round(frame), 0, this.maxFrame);
+      const nextFrame = clamp(Math.round(frame), 0, this.maxFrame);
+      const changed = nextFrame !== this.currentFrame;
+      this.currentFrame = nextFrame;
       if (followPlayhead && this.zoom > 1 && !this._dragMode && !this._panningOverview) {
         this._ensurePlayheadVisible();
+      }
+      if (changed && this.zoom > 1.001) {
+        this._overviewDirty = true;
       }
       this.requestRender();
     }
@@ -426,7 +474,7 @@
     }
 
     _renderOverviewTicks() {
-      if (!this.overviewEl || this.zoom <= 1.01) return;
+      if (!this.overviewEl || this.zoom <= 1.001) return;
       if (this.overviewEl.classList && this.overviewEl.classList.contains('hidden')) return;
       const canvas = this._ensureOverviewCanvas();
       if (!canvas || !this._overviewCtx) return;
@@ -461,6 +509,27 @@
         const x = Math.round(frac * Math.max(0, w - 2));
         ctx.fillStyle = noteDisplayColor(n, this.uiMode);
         ctx.fillRect(x, 2, 2, tickH);
+      }
+
+      if (this.loaded) {
+        const px = clamp(
+          Math.round((this.currentFrame / Math.max(1, this.maxFrame)) * w) + 0.5,
+          0.5,
+          Math.max(0.5, w - 0.5),
+        );
+        ctx.strokeStyle = '#22b8a6';
+        ctx.lineWidth = 1.5;
+        ctx.beginPath();
+        ctx.moveTo(px, 0);
+        ctx.lineTo(px, h);
+        ctx.stroke();
+
+        ctx.strokeStyle = '#f2f0eb';
+        ctx.lineWidth = 1.5;
+        ctx.beginPath();
+        ctx.moveTo(px, 0);
+        ctx.lineTo(px, Math.min(3, h));
+        ctx.stroke();
       }
 
       ctx.restore();
@@ -683,13 +752,13 @@
     }
 
     _renderNow() {
+      if (this._overviewDirty && this.zoom > 1.001) {
+        this._renderOverviewTicks();
+      }
+
       const w = this._width;
       const h = this._height;
       if (!w || !h) return;
-
-      if (this._overviewDirty && this.zoom > 1.01) {
-        this._renderOverviewTicks();
-      }
 
       const rangeNotes = [];
       const pointNotes = [];
@@ -711,8 +780,9 @@
       ctx.fillStyle = COLOR_CANVAS_BG;
       ctx.fillRect(0, 0, w, h);
 
+      const markerBottomPad = 4;
       const waveTop = RULER_H;
-      const markerAreaH = rangeTrackH + MARKERS_H;
+      const markerAreaH = rangeTrackH + MARKERS_H + markerBottomPad;
       const rangeTrackTop = Math.max(waveTop + 14, h - markerAreaH);
       const pointTrackTop = rangeTrackTop + rangeTrackH;
       const waveH = Math.max(12, rangeTrackTop - waveTop);
@@ -812,6 +882,7 @@
           const f = Math.round(t * this.fps);
           const x = this.frameToX(f);
           if (x < -30 || x > w + 30) continue;
+          if (rightSafeX > 0 && x >= w - rightSafeX + 4) continue;
 
           ctx.strokeStyle = COLOR_RULER_TICK;
           ctx.lineWidth = 1;
@@ -851,6 +922,7 @@
           ctx.beginPath();
           for (let f = fStart; f <= fEnd; f++) {
             const x = Math.round(this.frameToX(f)) + 0.5;
+            if (rightSafeX > 0 && x >= w - rightSafeX + 4) continue;
             ctx.moveTo(x, h - 3);
             ctx.lineTo(x, h);
           }
@@ -1056,7 +1128,11 @@
         return aRank - bRank;
       });
 
-      const midY = pointTop + pointH / 2;
+      const bottomPad = 4;
+      const usablePointH = Math.max(12, pointH - bottomPad);
+      const minMidY = pointTop + 7;
+      const maxMidY = Math.max(minMidY, pointTop + pointH - 11);
+      const midY = clamp(pointTop + usablePointH / 2, minMidY, maxMidY);
 
       for (const cl of clusters) {
         const notes = cl.items.map((i) => i.note);
@@ -1129,7 +1205,7 @@
           }
 
           if (hasDraw) {
-            const dOff = isActive ? 5.7 : 4.0;
+            const dOff = isActive ? 4.6 : 4.0;
             const dx = x + dOff;
             const dy = midY - dOff;
             const ds = 2.2;
@@ -1158,6 +1234,7 @@
           this._pointHits.push({
             notes,
             cx: x,
+            cy: midY,
             visible: cl.visible,
             x0: x - 7,
             x1: x + 7,
@@ -1169,10 +1246,18 @@
           const label = String(notes.length);
           const pw = Math.max(16, 8 + label.length * 6);
           const ph = 13;
+          const clusterKey = this._getClusterKey(notes);
+          const isOpenCluster =
+            this._clusterOpen && this._openClusterKey !== null && this._openClusterKey === clusterKey;
           ctx.fillStyle = color;
           roundedRectPath(ctx, x - pw / 2, midY - ph / 2, pw, ph, 6.5);
           ctx.fill();
-          if (isActive) {
+          if (isOpenCluster) {
+            ctx.strokeStyle = '#f2f0eb';
+            ctx.lineWidth = 1.6;
+            roundedRectPath(ctx, x - pw / 2 - 1, midY - ph / 2 - 1, pw + 2, ph + 2, 7.5);
+            ctx.stroke();
+          } else if (isActive) {
             ctx.strokeStyle = '#f2f0eb';
             ctx.lineWidth = 1.5;
             ctx.stroke();
@@ -1185,6 +1270,7 @@
           this._pointHits.push({
             notes,
             cx: x,
+            cy: midY,
             visible: cl.visible,
             x0: x - pw / 2 - 2,
             x1: x + pw / 2 + 2,
@@ -1223,6 +1309,14 @@
       return hit ? hit.notes : null;
     }
 
+    _getClusterKey(notes) {
+      if (!Array.isArray(notes) || notes.length < 2) return null;
+      return notes
+        .map((n) => String(n.id))
+        .sort()
+        .join(',');
+    }
+
     _openClusterPopover(hit, viaPointer = false) {
       const pop = this.clusterPopoverEl;
       if (!pop || !hit || !hit.notes || hit.notes.length < 2) return;
@@ -1230,9 +1324,11 @@
       const sorted = hit.notes.slice().sort((a, b) => a.frame - b.frame);
       const minF = sorted[0].frame;
       const maxF = sorted[sorted.length - 1].frame;
+      const targetEl =
+        (typeof pop.querySelector === 'function' && pop.querySelector('.tl-cluster-inner')) || pop;
 
       pop.tabIndex = -1;
-      pop.textContent = '';
+      targetEl.textContent = '';
 
       const header = document.createElement('div');
       header.className = 'tl-cluster-header';
@@ -1253,7 +1349,7 @@
 
       header.appendChild(title);
       header.appendChild(zoomBtn);
-      pop.appendChild(header);
+      targetEl.appendChild(header);
 
       const list = document.createElement('div');
       list.className = 'tl-cluster-list';
@@ -1299,28 +1395,31 @@
         itemBtns.push(itemBtn);
       }
 
-      pop.appendChild(list);
+      targetEl.appendChild(list);
       this._clusterFocusables = [...itemBtns, zoomBtn];
 
       this._hideHover();
       this._clusterOpen = true;
+      this._openClusterKey = this._getClusterKey(sorted);
       pop.classList.remove('hidden');
 
-      const vpRect = this.viewportEl.getBoundingClientRect();
-      const anchorEl = this.hoverAnchorEl || this.viewportEl;
-      const anchorRect = anchorEl.getBoundingClientRect();
-      const hitCx = Number.isFinite(hit.cx) ? hit.cx : vpRect.width / 2;
-      const anchorClientX = vpRect.left + hitCx;
-      const anchorTop = anchorRect.top;
+      const canvasRect =
+        this.canvasEl && typeof this.canvasEl.getBoundingClientRect === 'function'
+          ? this.canvasEl.getBoundingClientRect()
+          : this.viewportEl.getBoundingClientRect();
+      const hitCx = Number.isFinite(hit.cx) ? hit.cx : canvasRect.width / 2;
+      const hitCy = Number.isFinite(hit.cy) ? hit.cy : Math.max(22, canvasRect.height - 14);
+      const anchorClientX = canvasRect.left + hitCx;
+      const targetBottomY = canvasRect.top + Math.max(8, hitCy - 14);
       const popW = pop.offsetWidth || 328;
       const popH = pop.offsetHeight || 180;
       const winW = typeof window !== 'undefined' ? window.innerWidth : 1024;
       const winH = typeof window !== 'undefined' ? window.innerHeight : 768;
 
       const popLeft = clamp(anchorClientX - popW / 2, 8, Math.max(8, winW - popW - 8));
-      // Anchor 8px above hoverAnchorEl (e.g. #transport-bar) so #tl-cluster-pop never occludes transport controls
-      const bottom = Math.max(8, Math.min(winH - anchorTop + 8, winH - popH - 8));
-      const caretX = Math.round(clamp(hitCx + vpRect.left - popLeft, 16, Math.max(16, popW - 16)));
+      const maxBottom = Math.max(8, winH - popH - 8);
+      const bottom = clamp(winH - targetBottomY, 8, maxBottom);
+      const caretX = Math.round(clamp(anchorClientX - popLeft, 18, Math.max(18, popW - 18)));
 
       pop.style.left = `${Math.round(popLeft)}px`;
       pop.style.top = 'auto';
@@ -1328,6 +1427,8 @@
       if (pop.style && typeof pop.style.setProperty === 'function') {
         pop.style.setProperty('--caret-x', `${caretX}px`);
       }
+
+      this.requestRender();
 
       const focusTarget = viaPointer === true ? pop : itemBtns[0] || pop;
       if (focusTarget && typeof focusTarget.focus === 'function') {
@@ -1340,12 +1441,14 @@
     }
 
     _closeClusterPopover() {
-      if (!this._clusterOpen) return;
+      if (!this._clusterOpen && this._openClusterKey === null) return;
       this._clusterOpen = false;
+      this._openClusterKey = null;
       this._clusterFocusables = [];
       if (this.clusterPopoverEl) {
         this.clusterPopoverEl.classList.add('hidden');
       }
+      this.requestRender();
     }
 
     _seekPreview(timeSec) {
@@ -1393,9 +1496,29 @@
       }
       this._previewSeekStartedAt = performance.now();
       this._previewSeeking = true;
+      this._clearPreviewSeekTimer();
+      this._previewSeekTimer = setTimeout(() => {
+        this._previewSeekTimer = null;
+        if (!this._previewSeeking) return;
+        this._previewSeeking = false;
+        this._previewSeekStartedAt = 0;
+        if (this.hoverCanvasEl) this.hoverCanvasEl.classList.add('hidden');
+        if (
+          this._previewQueuedTime !== null &&
+          Number.isFinite(this._previewQueuedTime) &&
+          !this.isMainPlaying()
+        ) {
+          const next = this._previewQueuedTime;
+          this._previewQueuedTime = null;
+          this._seekPreview(next);
+        } else {
+          this._previewQueuedTime = null;
+        }
+      }, 2500);
       try {
         this._previewVideo.currentTime = clamped;
       } catch {
+        this._clearPreviewSeekTimer();
         this._previewSeeking = false;
         this._previewSeekStartedAt = 0;
       }

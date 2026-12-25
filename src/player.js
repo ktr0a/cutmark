@@ -297,6 +297,7 @@
       this.onSnapshotRequest = opts.onSnapshotRequest || (() => {});
       this.onBeforeStep = opts.onBeforeStep || (() => {});
       this.onAnnotRectChange = opts.onAnnotRectChange || null;
+      this.onMuteToggle = opts.onMuteToggle || null;
       this._videoDisplayRect = { left: 0, top: 0, width: 0, height: 0, stageWidth: 0, stageHeight: 0 };
 
       this.loaded = false;
@@ -1124,6 +1125,9 @@
     }
 
     toggleMute() {
+      if (typeof this.onMuteToggle === 'function' && this.onMuteToggle() === true) {
+        return;
+      }
       this.videoEl.muted = !this.videoEl.muted;
       this._syncMuteUi();
       this.showHud(this.videoEl.muted ? 'Muted' : `Volume ${Math.round(this.videoEl.volume * 100)}%`);
@@ -1229,10 +1233,23 @@
       this.controls.btnPlay.querySelector('.icon-pause').classList.toggle('hidden', !playing);
     }
 
-    _syncMuteUi() {
-      const muted = this.videoEl.muted || this.videoEl.volume === 0;
-      this.controls.btnMute.querySelector('.icon-vol').classList.toggle('hidden', muted);
-      this.controls.btnMute.querySelector('.icon-muted').classList.toggle('hidden', !muted);
+    syncMuteUi(overrideMuted) {
+      this._syncMuteUi(overrideMuted);
+    }
+
+    _syncMuteUi(overrideMuted) {
+      const muted =
+        typeof overrideMuted === 'boolean'
+          ? overrideMuted
+          : this.videoEl.muted || this.videoEl.volume === 0;
+      const btn = this.controls && this.controls.btnMute;
+      if (!btn) return;
+      const iconVol = btn.querySelector('.icon-vol');
+      const iconMuted = btn.querySelector('.icon-muted');
+      if (iconVol) iconVol.classList.toggle('hidden', muted);
+      if (iconMuted) iconMuted.classList.toggle('hidden', !muted);
+      btn.setAttribute('aria-pressed', String(muted));
+      btn.title = muted ? 'Unmute (M)' : 'Mute (M)';
     }
 
     _syncRangeUi() {

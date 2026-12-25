@@ -96,9 +96,13 @@
                 <option value="10:00:00:00">10:00:00:00</option>
               </select>
             </div>
+            <label id="menu-drop-frame-row" class="dropdown-select-row dropdown-check-row">
+              <span>Drop-Frame (;)</span>
+              <input id="menu-drop-frame" class="studio-check" type="checkbox" aria-label="Use SMPTE Drop-Frame timecode for 29.97 or 59.94 fps">
+            </label>
             <div class="dropdown-select-row">
               <label for="reviewer-name-input">Author</label>
-              <input id="reviewer-name-input" class="dropdown-inline-input" type="text" maxlength="32" placeholder="Reviewer" aria-label="Reviewer name for replies">
+              <input id="reviewer-name-input" class="dropdown-inline-input" type="text" maxlength="32" placeholder="Reviewer" aria-label="Reviewer name for notes and replies">
             </div>
 
             <div class="dropdown-sep" role="separator"></div>
@@ -130,11 +134,15 @@
                 <option value="60">60 fps</option>
               </select>
             </div>
+            <button class="dropdown-item mobile-only-item" type="button" role="menuitem" data-menu-action="mobile-loop-range">Loop In/Out range</button>
+            <button class="dropdown-item mobile-only-item" type="button" role="menuitem" data-menu-action="mobile-clear-range">Clear In/Out range</button>
             <button class="dropdown-item mobile-only-item" type="button" role="menuitem" data-menu-action="mobile-snapshot">Save frame JPEG</button>
             <button class="dropdown-item mobile-only-item" type="button" role="menuitem" data-menu-action="mobile-mute">Mute / unmute audio</button>
             <button class="dropdown-item mobile-only-item" type="button" role="menuitem" data-menu-action="mobile-fullscreen">Fullscreen</button>
 
             <div class="dropdown-sep" role="separator"></div>
+            <button id="menu-bulk-resolve" class="dropdown-item adv-only-item hidden" type="button" role="menuitem" data-menu-action="bulk-resolve">Resolve visible notes</button>
+            <button id="menu-bulk-clear-resolved" class="dropdown-item adv-only-item hidden" type="button" role="menuitem" data-menu-action="bulk-clear-resolved">Delete resolved notes</button>
             <button class="dropdown-item desktop-only-item" type="button" role="menuitem" data-menu-action="toggle-theater">Toggle sidebar <kbd>\</kbd></button>
             <button class="dropdown-item is-danger" type="button" role="menuitem" data-menu-action="clear-notes">Clear all notes</button>
           </div>
@@ -231,7 +239,7 @@
             </div>
           </div>
 
-          <!-- Reference Cut A/B Compare Bar (shown ONLY while comparing two cuts) -->
+          <!-- Reference Cut A/B Compare Bar (recessed stage bar; shown ONLY while comparing two cuts) -->
           <div id="compare-bar" class="compare-bar hidden" aria-label="Reference cut comparison">
             <div class="compare-bar-left">
               <div id="compare-mode-group" class="seg-mini compare-seg" role="group" aria-label="Compare layout">
@@ -239,21 +247,24 @@
                 <button class="seg-btn" type="button" data-compare-mode="wipe" aria-pressed="false">Wipe</button>
                 <button class="seg-btn" type="button" data-compare-mode="split" aria-pressed="false">Side by side</button>
               </div>
-              <button id="btn-compare-flip" class="btn btn-xs btn-secondary" type="button" title="Hold B or click to toggle Reference B">Showing A</button>
-              <button id="btn-compare-audio" class="btn btn-xs btn-secondary" type="button" title="Switch audio playback between Cut A and Reference B">Audio: A</button>
+              <button id="btn-compare-flip" class="btn btn-xs btn-ghost compare-util-btn" type="button" title="Hold B or click to toggle Reference B">Showing A</button>
+              <span class="compare-sep" aria-hidden="true"></span>
+              <button id="btn-compare-audio" class="btn btn-xs btn-ghost compare-util-btn" type="button" title="Switch audio playback between Cut A and Reference B">Audio: A</button>
             </div>
             <div class="compare-bar-center">
               <span class="compare-meta-label">Ref offset</span>
               <div class="compare-offset-group">
                 <button class="tbtn tbtn-mono compare-off-btn" type="button" data-compare-offset="-10">-10f</button>
                 <button class="tbtn tbtn-mono compare-off-btn" type="button" data-compare-offset="-1">-1f</button>
-                <span id="compare-offset-readout" class="compare-offset-readout">0f</span>
+                <button id="compare-offset-readout" class="compare-offset-readout" type="button" title="Click to type offset (e.g. -12s or -360f)">0f</button>
+                <input id="compare-offset-input" class="compare-offset-input hidden" type="text" spellcheck="false" autocomplete="off" placeholder="-12s or -360" aria-label="Reference offset in seconds or frames">
                 <button class="tbtn tbtn-mono compare-off-btn" type="button" data-compare-offset="1">+1f</button>
                 <button class="tbtn tbtn-mono compare-off-btn" type="button" data-compare-offset="10">+10f</button>
               </div>
             </div>
             <div class="compare-bar-right">
               <span id="compare-ref-name" class="compare-ref-name"></span>
+              <button id="btn-compare-snapshot" class="btn btn-xs btn-ghost compare-util-btn" type="button" title="Save A | B comparison snapshot as JPEG">Snapshot A|B</button>
               <button id="btn-compare-exit" class="btn btn-xs btn-secondary" type="button">Exit compare</button>
             </div>
           </div>
@@ -374,7 +385,9 @@
               <div id="tl-hover-note" class="tl-hover-note hidden"></div>
             </div>
 
-            <div id="tl-cluster-pop" class="tl-cluster-pop hidden" role="dialog" aria-label="Notes at this moment"></div>
+            <div id="tl-cluster-pop" class="tl-cluster-pop hidden" role="dialog" aria-label="Notes at this moment">
+              <div class="tl-cluster-inner"></div>
+            </div>
           </div>
 
           <div id="tl-overview" class="tl-overview hidden" title="Drag to pan timeline">
@@ -574,7 +587,12 @@
         <span class="stamp-dot"></span>
         <span id="mobile-quick-label">Add note at 0:00.00…</span>
       </button>
-      <button id="btn-mobile-quick-draw" class="btn btn-secondary btn-sm" type="button" aria-pressed="false" aria-label="Draw on current frame">Draw</button>
+      <button id="btn-mobile-quick-draw" class="btn btn-secondary btn-sm" type="button" aria-pressed="false" aria-label="Draw on current frame">
+        <svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M11.5 2.5l2 2L5 13H3v-2l8.5-8.5z"/>
+        </svg>
+        <span>Draw</span>
+      </button>
     </div>
   </div>
 
@@ -615,39 +633,35 @@
               <span class="radio-label">Open only</span>
               <span id="export-open-count" class="radio-count">0</span>
             </label>
+            <label id="export-scope-filtered-wrap" class="radio-card hidden">
+              <input class="studio-radio" type="radio" name="export-scope" value="filtered">
+              <span class="radio-label">Current filter</span>
+              <span id="export-filtered-count" class="radio-count">0</span>
+            </label>
           </div>
         </div>
 
         <div id="export-breakdown" class="export-breakdown"></div>
 
-        <!-- Clean 3-Preset Selector (596px modal ensures crisp 2-line cards with zero widow wraps) -->
+        <!-- Clean 3-Preset Button Tiles (zero empty radio circles when Custom is active) -->
         <div class="field-block">
           <div class="field-label-row">
             <span class="field-label">Package preset</span>
             <span id="export-custom-badge" class="custom-badge hidden">Custom</span>
           </div>
-          <div class="preset-grid" role="radiogroup" aria-label="Export preset">
-            <label class="preset-card">
-              <input class="studio-radio" type="radio" name="export-preset" value="full" checked>
-              <div class="preset-copy">
-                <span class="preset-title">Full review ZIP</span>
-                <span class="preset-sub">All frames + all reports</span>
-              </div>
-            </label>
-            <label class="preset-card">
-              <input class="studio-radio" type="radio" name="export-preset" value="visual">
-              <div class="preset-copy">
-                <span class="preset-title">Quick visual share</span>
-                <span class="preset-sub">Drawn frames + HTML</span>
-              </div>
-            </label>
-            <label class="preset-card">
-              <input class="studio-radio" type="radio" name="export-preset" value="brief">
-              <div class="preset-copy">
-                <span class="preset-title">AI / text brief</span>
-                <span class="preset-sub">Drawn frames + MD</span>
-              </div>
-            </label>
+          <div class="preset-grid" role="group" aria-label="Export preset">
+            <button class="preset-tile is-active" type="button" data-preset="full" aria-pressed="true">
+              <span class="preset-title">Full review ZIP</span>
+              <span class="preset-sub">All frames + all reports</span>
+            </button>
+            <button class="preset-tile" type="button" data-preset="visual" aria-pressed="false">
+              <span class="preset-title">Quick visual share</span>
+              <span class="preset-sub">Drawn frames + HTML</span>
+            </button>
+            <button class="preset-tile" type="button" data-preset="brief" aria-pressed="false">
+              <span class="preset-title">AI / text brief</span>
+              <span class="preset-sub">Drawn frames + MD</span>
+            </button>
           </div>
         </div>
 
@@ -837,7 +851,12 @@
         </div>
         <div class="lightbox-controls">
           <div class="lightbox-util-group">
-            <button id="btn-lightbox-zoom" class="btn btn-xs btn-ghost" type="button" title="Toggle Fit / 1:1 pixel zoom (Z)">1:1</button>
+            <button id="btn-lightbox-zoom" class="btn btn-xs btn-ghost" type="button" title="Toggle Fit / 1:1 pixel zoom (Z)">
+              <svg viewBox="0 0 14 14" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" aria-hidden="true">
+                <circle cx="6.2" cy="6.2" r="4.1"/><line x1="9.3" y1="9.3" x2="12.4" y2="12.4"/>
+              </svg>
+              <span id="lightbox-zoom-label">1:1</span>
+            </button>
             <button id="btn-lightbox-copy" class="btn btn-xs btn-ghost" type="button" title="Copy frame image to clipboard">Copy frame</button>
           </div>
           <button id="btn-lightbox-toggle-annot" class="btn btn-xs btn-secondary hidden" type="button" title="Toggle clean / annotated frame (C)">Show clean</button>
@@ -899,11 +918,12 @@
           <dl class="shortcut-list">
             <div><dt><kbd>C</kbd></dt><dd>Pause, pin frame, and write note</dd></div>
             <div><dt id="sc-submit-keys"><kbd>Enter</kbd></dt><dd id="sc-submit-desc">Add note (Shift+Enter new line)</dd></div>
+            <div><dt><kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>Enter</kbd></dt><dd>Add note &amp; resume playback</dd></div>
             <div><dt><kbd>↑</kbd> / <kbd>↓</kbd></dt><dd>Previous or next note</dd></div>
             <div><dt><kbd>Shift</kbd>+<kbd>↑</kbd> / <kbd>↓</kbd></dt><dd>Prev / next open note (Advanced)</dd></div>
             <div><dt><kbd>Shift</kbd>+<kbd>R</kbd></dt><dd>Resolve / reopen active note (Advanced)</dd></div>
             <div><dt id="sc-type-keys"><kbd>1</kbd> / <kbd>2</kbd></dt><dd id="sc-type-desc">Change / Praise (Alt+1–2 while typing)</dd></div>
-            <div><dt><kbd>D</kbd></dt><dd>Toggle frame drawing mode</dd></div>
+            <div><dt><kbd>D</kbd> / <kbd>Alt</kbd>+<kbd>D</kbd></dt><dd>Toggle frame drawing (Alt+D while typing)</dd></div>
             <div><dt><kbd>V</kbd> <kbd>A</kbd> <kbd>P</kbd> <kbd>R</kbd> <kbd>E</kbd> <kbd>B</kbd> <kbd>T</kbd> <kbd>N</kbd></dt><dd>Select, Arrow, Pen, Rect, Ellipse, Blur, Text, Pin</dd></div>
             <div><dt><kbd>Z</kbd> / <kbd>C</kbd> (Lightbox)</dt><dd>1:1 pixel zoom / Clean vs. Annotated</dd></div>
             <div><dt><kbd>Del</kbd> / <kbd>Ctrl</kbd>+<kbd>Z</kbd></dt><dd>Delete selected mark / Undo</dd></div>

@@ -736,9 +736,10 @@ textarea:focus-visible,
   box-shadow: 0 4px 14px rgba(0, 0, 0, 0.65);
 }
 
+/* Bottom-anchored A/B pills keep top-left camera/editorial TC burn-ins 100% unobstructed */
 .compare-corner-tag {
   position: absolute;
-  top: 16px;
+  bottom: 16px;
   left: 20px;
   z-index: 7;
   padding: 2px 7px;
@@ -797,7 +798,7 @@ textarea:focus-visible,
   justify-content: space-between;
   gap: 8px;
   padding: 6px 12px;
-  background: var(--surface-2);
+  background: var(--surface-1);
   border-top: 1px solid var(--border-strong);
 }
 
@@ -808,6 +809,14 @@ textarea:focus-visible,
   align-items: center;
   gap: 6px;
   min-width: 0;
+}
+
+.compare-sep {
+  width: 1px;
+  height: 14px;
+  background: var(--border-strong);
+  margin: 0 2px;
+  flex-shrink: 0;
 }
 
 .compare-seg {
@@ -822,7 +831,17 @@ textarea:focus-visible,
 }
 
 .compare-seg .seg-btn.is-selected {
-  background: var(--surface-3);
+  background: #2b303b;
+  border-color: rgba(238, 236, 230, 0.34);
+  color: var(--ink);
+}
+
+.compare-util-btn {
+  border: 1px solid var(--border);
+  color: var(--ink-2);
+}
+
+.compare-util-btn:hover {
   border-color: var(--border-strong);
   color: var(--ink);
 }
@@ -855,12 +874,35 @@ textarea:focus-visible,
   margin: 0 2px;
   border: 1px solid var(--border-strong);
   border-radius: var(--radius-xs);
-  background: var(--surface-1);
+  background: var(--surface-2);
   font-family: var(--font-mono);
   font-size: 11px;
   font-weight: 500;
   font-variant-numeric: tabular-nums;
   color: var(--ink);
+  cursor: pointer;
+}
+
+.compare-offset-readout:hover {
+  border-color: rgba(238, 236, 230, 0.34);
+}
+
+.compare-offset-input {
+  width: 78px;
+  height: var(--ctl-sm);
+  padding: 0 6px;
+  margin: 0 2px;
+  border: 1px solid var(--accent);
+  border-radius: var(--radius-xs);
+  background: var(--surface-0);
+  color: var(--ink);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  text-align: center;
+}
+
+.compare-offset-input:focus {
+  outline: none;
 }
 
 #btn-compare-audio.is-active {
@@ -870,12 +912,22 @@ textarea:focus-visible,
 }
 
 .compare-ref-name {
-  max-width: 180px;
+  max-width: 150px;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
   font-size: 11.5px;
   color: var(--ink-2);
+}
+
+.dropdown-check-row {
+  cursor: pointer;
+  user-select: none;
+}
+
+.dropdown-check-row.is-disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
 }
 
 .dropdown-inline-input {
@@ -1026,7 +1078,7 @@ textarea:focus-visible,
   white-space: nowrap;
 }
 
-/* Docked Drawing Bar (zero occlusion of top or bottom video edges) */
+/* Docked Drawing Bar (recessed stage bar; zero occlusion of top or bottom video edges) */
 .annot-tools-wrap {
   flex: 0 0 auto;
   display: flex;
@@ -1035,7 +1087,7 @@ textarea:focus-visible,
   justify-content: space-between;
   gap: 8px;
   padding: 5px 12px;
-  background: var(--surface-2);
+  background: var(--surface-1);
   border-top: 1px solid var(--border-strong);
 }
 
@@ -1676,7 +1728,7 @@ textarea:focus-visible,
   white-space: nowrap;
 }
 
-/* Interactive Cluster Popover (328px wide, anchored cleanly above transport bar with zero occlusion) */
+/* Interactive Cluster Popover (tethered directly to cluster pill via CSS caret) */
 .tl-cluster-pop {
   position: fixed;
   z-index: 46;
@@ -1689,6 +1741,28 @@ textarea:focus-visible,
   border: 1px solid var(--border-strong);
   border-radius: var(--radius);
   box-shadow: 0 18px 40px rgba(0, 0, 0, 0.72);
+  overflow: visible;
+}
+
+.tl-cluster-pop::after {
+  content: '';
+  position: absolute;
+  left: var(--caret-x, 50%);
+  bottom: -5px;
+  width: 8px;
+  height: 8px;
+  transform: translateX(-50%) rotate(45deg);
+  background: var(--surface-2);
+  border-right: 1px solid var(--border-strong);
+  border-bottom: 1px solid var(--border-strong);
+  pointer-events: none;
+}
+
+.tl-cluster-inner {
+  display: flex;
+  flex-direction: column;
+  max-height: 246px;
+  border-radius: inherit;
   overflow: hidden;
 }
 
@@ -1792,10 +1866,10 @@ textarea:focus-visible,
   opacity: 0.9;
 }
 
-/* Zoomed Timeline Overview Minimap Rail (sleek 10px rail) */
+/* Zoomed Timeline Overview Minimap Rail (14px rail with live playhead hairline & ticks) */
 .tl-overview {
-  height: 10px;
-  flex: 0 0 10px;
+  height: 14px;
+  flex: 0 0 14px;
   position: relative;
   background: var(--surface-0);
   border-top: 1px solid var(--border);
@@ -2140,12 +2214,11 @@ textarea:focus-visible,
   gap: 4px;
 }
 
-/* Notes List — stable scrollbar gutter keeps right edges dead-aligned with header & composer */
+/* Notes List — full-bleed card fills & hairlines with zero right-edge notch */
 .notes-list {
   flex: 1 1 0;
   min-height: 0;
   overflow-y: auto;
-  scrollbar-gutter: stable;
   background: var(--surface-2);
 }
 
@@ -2184,6 +2257,7 @@ textarea:focus-visible,
 }
 
 .nc-head {
+  position: relative;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -2195,9 +2269,31 @@ textarea:focus-visible,
 .nc-head-left {
   display: flex;
   align-items: center;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
   gap: 6px;
   min-width: 0;
+  flex: 1 1 auto;
+  overflow: hidden;
+}
+
+.nc-tc,
+.nc-kind-btn,
+.nc-prio-tag,
+.nc-cat-tag,
+.nc-mark-badge,
+.nc-status-tag,
+.nc-author-tag {
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.nc-author-tag {
+  font-size: 10.5px;
+  color: var(--ink-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 84px;
+  flex-shrink: 1;
 }
 
 .nc-dot {
@@ -2285,25 +2381,47 @@ textarea:focus-visible,
   color: var(--ink-2);
 }
 
-/* Crisp 24x24 Icon Action Buttons */
+/* Floating Hover/Active Action Overlay — reclaims 128px of card header width (zero orphan badge wraps!) */
 .nc-actions {
+  position: absolute;
+  right: 0;
+  top: 50%;
+  transform: translateY(-50%);
   display: inline-flex;
   align-items: center;
   gap: 2px;
+  padding-left: 20px;
+  background: linear-gradient(90deg, rgba(26, 29, 34, 0) 0%, var(--surface-2) 18px);
   opacity: 0;
+  pointer-events: none;
   transition: opacity 0.08s ease;
-  flex-shrink: 0;
+  z-index: 2;
+}
+
+.note-card:hover .nc-actions {
+  background: linear-gradient(90deg, rgba(32, 35, 41, 0) 0%, #202329 18px);
+}
+
+.note-card.is-active .nc-actions {
+  background: linear-gradient(90deg, rgba(34, 38, 46, 0) 0%, var(--surface-3) 18px);
 }
 
 .note-card:hover .nc-actions,
 .note-card.is-active .nc-actions,
 .note-card:focus-within .nc-actions {
   opacity: 1;
+  pointer-events: auto;
 }
 
 @media (hover: none) {
   .nc-actions {
+    opacity: 0;
+    pointer-events: none;
+  }
+  .note-card.is-active .nc-actions,
+  .note-card:focus-within .nc-actions {
     opacity: 1;
+    pointer-events: auto;
   }
 }
 
@@ -3099,7 +3217,7 @@ textarea:focus-visible,
 
 .option-grid {
   display: grid;
-  grid-template-columns: 1fr 1fr;
+  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
   gap: 8px;
 }
 
@@ -3112,11 +3230,17 @@ textarea:focus-visible,
   border-radius: var(--radius-sm);
   background: var(--surface-1);
   cursor: pointer;
+  transition: border-color 0.1s ease, background-color 0.1s ease;
 }
 
+.radio-card:hover {
+  border-color: rgba(255, 255, 255, 0.24);
+}
+
+/* Warm-bone neutral elevation keeps teal strictly reserved for Download ZIP CTA */
 .radio-card:has(input:checked) {
-  border-color: var(--accent);
-  background: var(--accent-soft);
+  border-color: rgba(238, 236, 230, 0.34);
+  background: var(--surface-3);
 }
 
 .radio-label {
@@ -3165,43 +3289,35 @@ textarea:focus-visible,
 .exp-pill.prio-nice { background: var(--prio-nice-bg); color: #9acbf2; }
 .exp-pill.prio-praise { background: var(--prio-praise-bg); color: #93ddb0; }
 
-/* 3 Clean Export Preset Cards */
+/* 3 Clean Export Preset Button Tiles (zero empty radio circles under Custom) */
 .preset-grid {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 7px;
 }
 
-.preset-card {
+.preset-tile {
   display: flex;
+  flex-direction: column;
   align-items: flex-start;
-  gap: 8px;
-  padding: 9px 10px;
+  gap: 3px;
+  padding: 9px 11px;
   border: 1px solid var(--border-strong);
   border-radius: var(--radius-sm);
   background: var(--surface-1);
+  text-align: left;
   cursor: pointer;
   transition: border-color 0.1s ease, background-color 0.1s ease;
 }
 
-.preset-card:hover {
+.preset-tile:hover {
   border-color: rgba(255, 255, 255, 0.24);
+  background: rgba(255, 255, 255, 0.025);
 }
 
-.preset-card:has(input:checked) {
-  border-color: var(--accent);
-  background: var(--accent-soft);
-}
-
-.preset-card .studio-radio {
-  margin-top: 2px;
-}
-
-.preset-copy {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  min-width: 0;
+.preset-tile.is-active {
+  border-color: rgba(238, 236, 230, 0.36);
+  background: var(--surface-3);
 }
 
 .preset-title {
@@ -3302,19 +3418,20 @@ textarea:focus-visible,
 }
 
 .check-item.is-disabled {
-  opacity: 0.66;
+  color: var(--ink-muted);
   cursor: not-allowed;
 }
 
 .check-item.is-disabled input {
+  opacity: 0.45;
   cursor: not-allowed;
 }
 
 .df-reason {
   font-family: var(--font-mono);
   font-size: 10.5px;
-  color: var(--ink-muted);
-  margin-left: 3px;
+  color: var(--ink-2);
+  margin-left: 4px;
 }
 
 .file-tag {
@@ -3638,6 +3755,8 @@ textarea:focus-visible,
 /* Deliberate Mobile Layout (<= 640px): single-row transport, >=34px touch targets, sticky bottom composer trigger */
 @media (max-width: 640px) {
   .topbar {
+    height: 48px;
+    flex: 0 0 48px;
     padding: 0 10px;
     gap: 6px;
   }
@@ -3725,11 +3844,15 @@ textarea:focus-visible,
     display: none;
   }
   .range-group {
-    margin-left: 1px;
+    margin-left: 6px;
     padding-left: 1px;
     border-left: none;
   }
-  #btn-clear-range,
+  #btn-clear-range {
+    min-width: 26px;
+    padding: 0 5px;
+    font-size: 10.5px;
+  }
   #btn-loop,
   .range-readout {
     display: none !important;

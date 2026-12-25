@@ -115,9 +115,11 @@
       this._genTimer = null;
       this._searchTimer = null;
 
-      // Undo delete or ripple-shift
+      // Undo delete, ripple-shift, or bulk triage
       this._deletedNote = null;
       this._rippleUndoSnapshot = null;
+      this._bulkUndoSnapshot = null;
+      this._editDraft = null;
       this._undoTimer = null;
 
       this._bindEvents();
@@ -146,7 +148,7 @@
     }
 
     hasPendingUndo() {
-      return Boolean(this._deletedNote || this._rippleUndoSnapshot);
+      return Boolean(this._deletedNote || this._rippleUndoSnapshot || this._bulkUndoSnapshot);
     }
 
     setReviewerName(name) {
@@ -161,15 +163,37 @@
     }
 
     _renderPreservingDrafts() {
+      const activeEl = document.activeElement;
+      let focusState = null;
+      if (activeEl && this.el.list && this.el.list.contains(activeEl)) {
+        const card = activeEl.closest('.note-card');
+        const sel = activeEl.classList.contains('nc-edit-text')
+          ? '.nc-edit-text'
+          : activeEl.classList.contains('nc-reply-input')
+            ? '.nc-reply-input'
+            : activeEl.name
+              ? `[name="${activeEl.name}"]`
+              : null;
+        if (card && sel) {
+          focusState = {
+            id: card.dataset.id,
+            selector: sel,
+            start: typeof activeEl.selectionStart === 'number' ? activeEl.selectionStart : null,
+            end: typeof activeEl.selectionEnd === 'number' ? activeEl.selectionEnd : null,
+          };
+        }
+      }
+
       const editForm = this.editingNoteId ? this.el.list.querySelector('.nc-edit-form') : null;
-      const savedEdit = editForm
-        ? {
-            text: editForm.querySelector('.nc-edit-text')?.value ?? null,
-            priority: editForm.querySelector('[name="priority"]')?.value ?? null,
-            category: editForm.querySelector('[name="category"]')?.value ?? null,
-            status: editForm.querySelector('[name="status"]')?.value ?? null,
-          }
-        : null;
+      if (editForm) {
+        this._editDraft = {
+          text: editForm.querySelector('.nc-edit-text')?.value ?? this._editDraft?.text ?? null,
+          priority: editForm.querySelector('[name="priority"]')?.value ?? this._editDraft?.priority ?? null,
+          category: editForm.querySelector('[name="category"]')?.value ?? this._editDraft?.category ?? null,
+          status: editForm.querySelector('[name="status"]')?.value ?? this._editDraft?.status ?? null,
+        };
+      }
+      const savedEdit = this.editingNoteId ? this._editDraft : null;
       const replyInp = this.replyingNoteId ? this.el.list.querySelector('.nc-reply-input') : null;
       const savedReplyDraft = replyInp ? replyInp.value : null;
 
@@ -200,6 +224,20 @@
       if (savedReplyDraft !== null && this.replyingNoteId) {
         const nextInp = this.el.list.querySelector('.nc-reply-input');
         if (nextInp) nextInp.value = savedReplyDraft;
+      }
+      if (focusState) {
+        const nextCard = this.el.list.querySelector(`.note-card[data-id="${CSS.escape(focusState.id)}"]`);
+        const nextFocusEl = nextCard ? nextCard.querySelector(focusState.selector) : null;
+        if (nextFocusEl) {
+          nextFocusEl.focus({ preventScroll: true });
+          if (focusState.start !== null && typeof nextFocusEl.setSelectionRange === 'function') {
+            try {
+              nextFocusEl.setSelectionRange(focusState.start, focusState.end ?? focusState.start);
+            } catch {
+              // ignore non-selectable input types
+            }
+          }
+        }
       }
     }
 
@@ -332,6 +370,13 @@
       if (this._deletedNote && (!this._deletedNote._thumbUrl || !keepThumbUrls.has(this._deletedNote._thumbUrl))) {
         revokeThumbUrl(this._deletedNote);
       }
+      if (this._bulkUndoSnapshot && Array.isArray(this._bulkUndoSnapshot.deletedNotes)) {
+        for (const dn of this._bulkUndoSnapshot.deletedNotes) {
+          if (!dn._thumbUrl || !keepThumbUrls.has(dn._thumbUrl)) revokeThumbUrl(dn);
+        }
+      }
+      this._editDraft = null;
+      this._bulkUndoSnapshot = null;
 
       this.hasVideo = Boolean(hasVideo);
       this.fps = fps || 30;
@@ -427,6 +472,36 @@
             this.editEndFrame = scaledEnd > this.editFrame ? scaledEnd : null;
           }
         }
+        if (this._preEditRange) {
+          if (this._preEditRange.inFrame !== null) {
+            this._preEditRange.inFrame = clamp(Math.round(this._preEditRange.inFrame * ratio), 0, limit);
+          }
+          if (this._preEditRange.outFrame !== null) {
+            this._preEditRange.outFrame = clamp(Math.round(this._preEditRange.outFrame * ratio), 0, limit);
+          }
+        }
+        if (this._rippleUndoSnapshot && Array.isArray(this._rippleUndoSnapshot.entries)) {
+          this._rippleUndoSnapshot.delta = Math.round(this._rippleUndoSnapshot.delta * ratio);
+          if (this._rippleUndoSnapshot.fromFrame !== null) {
+            this._rippleUndoSnapshot.fromFrame = clamp(Math.round(this._rippleUndoSnapshot.fromFrame * ratio), 0, limit);
+          }
+          for (const e of this._rippleUndoSnapshot.entries) {
+            e.frame = clamp(Math.round(e.frame * ratio), 0, limit);
+            if (e.endFrame !== null && e.endFrame !== undefined) {
+              const se = clamp(Math.round(e.endFrame * ratio), 0, limit);
+              e.endFrame = se > e.frame ? se : null;
+            }
+          }
+        }
+        if (this._bulkUndoSnapshot && Array.isArray(this._bulkUndoSnapshot.deletedNotes)) {
+          for (const dn of this._bulkUndoSnapshot.deletedNotes) {
+            dn.frame = clamp(Math.round(dn.frame * ratio), 0, limit);
+            if (dn.endFrame !== null && dn.endFrame !== undefined) {
+              const se = clamp(Math.round(dn.endFrame * ratio), 0, limit);
+              dn.endFrame = se > dn.frame ? se : null;
+            }
+          }
+        }
       }
 
       this._invalidateFilterCache();
@@ -500,7 +575,11 @@
 
     _showRippleUndo(snapshot, delta, fromFrame) {
       if (this._deletedNote) revokeThumbUrl(this._deletedNote);
+      if (this._bulkUndoSnapshot && Array.isArray(this._bulkUndoSnapshot.deletedNotes)) {
+        for (const dn of this._bulkUndoSnapshot.deletedNotes) revokeThumbUrl(dn);
+      }
       this._deletedNote = null;
+      this._bulkUndoSnapshot = null;
       this._rippleUndoSnapshot = { entries: snapshot, delta, fromFrame };
       const sign = delta > 0 ? '+' : '';
       this.el.undoText.textContent = `Shifted ${snapshot.length} ${snapshot.length === 1 ? 'note' : 'notes'} (${sign}${delta}f)`;
@@ -593,12 +672,13 @@
     _matchesQuery(n, q) {
       const hay = [
         n.text || '',
+        n.author || '',
         n.category || '',
         n.priority || '',
         noteEasyKind(n),
         formatTimecode(n.frame, this.fps),
         this._fmtTc(n.frame),
-        ...(Array.isArray(n.replies) ? n.replies.map((r) => r.text || '') : []),
+        ...(Array.isArray(n.replies) ? n.replies.map((r) => `${r.author || ''} ${r.text || ''}`) : []),
       ]
         .join(' ')
         .toLowerCase();
@@ -977,6 +1057,88 @@
       return active;
     }
 
+    resolveVisibleNotes() {
+      const visible = this.getFilteredNotes().filter((n) => n.status !== 'resolved');
+      if (!visible.length) return 0;
+      const prevStatuses = visible.map((n) => ({ id: n.id, status: n.status }));
+      for (const n of visible) n.status = 'resolved';
+      this._invalidateFilterCache();
+      this._guardEditVisibility();
+      this.renderList();
+      this._showBulkUndo({ kind: 'resolve', prevStatuses }, `Resolved ${visible.length} ${visible.length === 1 ? 'note' : 'notes'}`);
+      this.onDataChanged({ persist: true });
+      return visible.length;
+    }
+
+    deleteResolvedNotes() {
+      const toDelete = this.notes.filter((n) => n.status === 'resolved');
+      if (!toDelete.length) return 0;
+      const deleteIds = new Set(toDelete.map((n) => n.id));
+      if (this.editingNoteId && deleteIds.has(this.editingNoteId)) {
+        this.stopDrawingMode();
+        this.editingNoteId = null;
+        this._editDraft = null;
+        this._restorePreEditRange();
+      }
+      if (this.activeNoteId && deleteIds.has(this.activeNoteId)) this.activeNoteId = null;
+      if (this.replyingNoteId && deleteIds.has(this.replyingNoteId)) this.replyingNoteId = null;
+      this.notes = this.notes.filter((n) => !deleteIds.has(n.id));
+      this._invalidateFilterCache();
+      this._syncModeUi();
+      this.renderList();
+      this._showBulkUndo(
+        { kind: 'delete', deletedNotes: toDelete },
+        `Deleted ${toDelete.length} resolved ${toDelete.length === 1 ? 'note' : 'notes'}`,
+      );
+      this.onDataChanged({ persist: true });
+      return toDelete.length;
+    }
+
+    _showBulkUndo(snapshot, label) {
+      if (this._deletedNote) revokeThumbUrl(this._deletedNote);
+      if (this._bulkUndoSnapshot && Array.isArray(this._bulkUndoSnapshot.deletedNotes)) {
+        for (const dn of this._bulkUndoSnapshot.deletedNotes) revokeThumbUrl(dn);
+      }
+      this._deletedNote = null;
+      this._rippleUndoSnapshot = null;
+      this._bulkUndoSnapshot = snapshot;
+      this.el.undoText.textContent = label;
+      this.el.undoBanner.classList.remove('hidden');
+      if (this._undoTimer) clearTimeout(this._undoTimer);
+      this._undoTimer = setTimeout(() => {
+        if (this._bulkUndoSnapshot && Array.isArray(this._bulkUndoSnapshot.deletedNotes)) {
+          for (const dn of this._bulkUndoSnapshot.deletedNotes) revokeThumbUrl(dn);
+        }
+        this._hideUndo();
+      }, 10000);
+    }
+
+    _undoBulkAction() {
+      const snap = this._bulkUndoSnapshot;
+      if (!snap) return;
+      this._bulkUndoSnapshot = null;
+      this._hideUndo();
+      if (snap.kind === 'resolve' && Array.isArray(snap.prevStatuses)) {
+        const map = new Map(snap.prevStatuses.map((s) => [s.id, s.status]));
+        for (const n of this.notes) {
+          if (map.has(n.id)) n.status = map.get(n.id);
+        }
+        this._invalidateFilterCache();
+        this.renderList();
+        this.onDataChanged({ persist: true });
+        this.onNotify('Reopened notes');
+      } else if (snap.kind === 'delete' && Array.isArray(snap.deletedNotes)) {
+        const existingIds = new Set(this.notes.map((n) => n.id));
+        const restored = snap.deletedNotes.filter((dn) => !existingIds.has(dn.id));
+        this.notes = this._sortNotes([...this.notes, ...restored]);
+        this._invalidateFilterCache();
+        this._syncModeUi();
+        this.renderList();
+        this.onDataChanged({ persist: true, needsRehydrate: restored.some((n) => !n._thumbUrl) });
+        this.onNotify(`Restored ${restored.length} ${restored.length === 1 ? 'note' : 'notes'}`);
+      }
+    }
+
     async saveComposer({ forceResume = false } = {}) {
       if (!this.hasVideo || this._savingComposer) return;
       if (this.composerDrawing) this.stopDrawingMode();
@@ -1022,6 +1184,7 @@
           frame,
           endFrame,
           text,
+          author: this.reviewerName || '',
           priority,
           category,
           status: 'open',
@@ -1075,6 +1238,7 @@
       this._preEditRange = range ? { inFrame: range.inFrame, outFrame: range.outFrame, loop: Boolean(range.loop) } : null;
 
       this.editingNoteId = note.id;
+      this._editDraft = null;
       this.replyingNoteId = null;
       this.editFrame = note.frame;
       this.editEndFrame = note.endFrame ?? null;
@@ -1101,6 +1265,7 @@
     _cancelInlineEdit(note) {
       this.stopDrawingMode();
       this.editingNoteId = null;
+      this._editDraft = null;
       this._restorePreEditRange();
       this.renderList();
       if (note) this.onSelectNote(note);
@@ -1113,6 +1278,7 @@
       if (!visible) {
         this.stopDrawingMode();
         this.editingNoteId = null;
+        this._editDraft = null;
         this._restorePreEditRange();
       }
     }
@@ -1137,7 +1303,11 @@
     }
 
     _showUndo(note) {
+      if (this._bulkUndoSnapshot && Array.isArray(this._bulkUndoSnapshot.deletedNotes)) {
+        for (const dn of this._bulkUndoSnapshot.deletedNotes) revokeThumbUrl(dn);
+      }
       this._rippleUndoSnapshot = null;
+      this._bulkUndoSnapshot = null;
       this._deletedNote = note;
       this.el.undoText.textContent = `Deleted note at ${this._fmtTc(note.frame)}`;
       this.el.undoBanner.classList.remove('hidden');
@@ -1151,6 +1321,7 @@
     _hideUndo() {
       this._deletedNote = null;
       this._rippleUndoSnapshot = null;
+      this._bulkUndoSnapshot = null;
       this.el.undoBanner.classList.add('hidden');
       if (this._undoTimer) {
         clearTimeout(this._undoTimer);
@@ -1159,6 +1330,10 @@
     }
 
     _undoDelete() {
+      if (this._bulkUndoSnapshot) {
+        this._undoBulkAction();
+        return;
+      }
       if (this._rippleUndoSnapshot) {
         this._undoRippleShift();
         return;
@@ -1375,6 +1550,10 @@
       }
 
       // Hide redundant badges in header while inline edit is open (Judge A #8)
+      const authorTagHtml =
+        !isEasy && n.author
+          ? `<span class="nc-author-tag" title="Author: ${escapeHtml(n.author)}">${escapeHtml(n.author)}</span>`
+          : '';
       const badgeHtml = isEditing
         ? ''
         : isEasy
@@ -1385,7 +1564,7 @@
               n.category && n.category !== 'other' ? `<span class="nc-cat-tag">${escapeHtml(n.category)}</span>` : ''
             }${markBadgeHtml}${
               n.status !== 'open' ? `<span class="nc-status-tag status-${escapeHtml(n.status)}">${escapeHtml(statusLabel)}</span>` : ''
-            }`;
+            }${authorTagHtml}`;
 
       const actionsHtml = isEasy
         ? `<button class="nc-icon-btn" type="button" data-action="play-context" title="Play context (Shift+Space)" aria-label="Play context">${ICONS.play}</button>
@@ -1713,6 +1892,7 @@
             this.notes = this._sortNotes(this.notes);
             this._invalidateFilterCache();
             this.editingNoteId = null;
+            this._editDraft = null;
             this._restorePreEditRange();
             this.renderList();
             this.onDataChanged({ persist: true, createdNote: !note._thumbUrl ? note : null });
@@ -1779,6 +1959,12 @@
           return;
         }
         if (e.altKey && !e.ctrlKey && !e.metaKey) {
+          if (e.key.toLowerCase() === 'd') {
+            e.preventDefault();
+            this.el.composerText.blur();
+            this.toggleComposerDrawing();
+            return;
+          }
           if (this.uiMode === 'easy' && (e.key === '1' || e.key === '2')) {
             e.preventDefault();
             this.setComposerEasyKind(e.key === '2' ? 'praise' : 'change');

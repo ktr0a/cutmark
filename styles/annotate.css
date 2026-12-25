@@ -57,7 +57,7 @@
   padding: 3px 7px;
   min-width: 68px;
   max-width: calc(100% - 8px);
-  background: rgba(11, 13, 17, 0.86);
+  background: rgba(11, 13, 17, 0.88);
   border: 1px solid rgba(255, 255, 255, 0.28);
   border-radius: 5px;
   outline: none;
@@ -68,7 +68,7 @@
   overflow-wrap: break-word;
   font-family: "Bahnschrift", "DIN Alternate", system-ui, sans-serif;
   font-weight: 600;
-  line-height: 1.25;
+  line-height: 1.24;
   text-shadow: 0 1px 3px rgba(0, 0, 0, 0.95);
   box-sizing: border-box;
 }
@@ -106,6 +106,12 @@
   gap: 3px;
   max-width: 100%;
   min-width: 0;
+}
+
+.an-group.an-group-disabled {
+  opacity: 0.28;
+  pointer-events: none;
+  transition: opacity 120ms ease;
 }
 
 .an-sep {
