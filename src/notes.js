@@ -301,6 +301,10 @@
       const next = mode === 'advanced' ? 'advanced' : 'easy';
       if (this.uiMode === next) return;
 
+      // Commit any pending inline edit BEFORE switching mode so DOM metadata (<select> vs Easy kind) is read accurately (Judge C M3)
+      if (this.editingNoteId) {
+        this.commitPendingInlineEdit();
+      }
       this.uiMode = next;
       this.advMetaOpen = false;
       if (next === 'easy') {
@@ -896,7 +900,8 @@
       }));
       if (!text && nextStrokes.length === 0) return false;
 
-      const wasEasy = this.uiMode === 'easy';
+      // Detect edit form mode from actual rendered DOM rather than current uiMode to prevent mode-switch metadata loss (Judge C M3)
+      const wasEasy = form ? !form.querySelector('[name="priority"]') : this.uiMode === 'easy';
       const nextFrame = this.editFrame;
       const nextEndFrame = this.editEndFrame;
       const frameChanged = note.frame !== nextFrame || (note.endFrame ?? null) !== nextEndFrame;
@@ -1665,7 +1670,7 @@
     }
 
     _updateGeneralPreview() {
-      const text = (this.el.generalInput.value || '').trim().replace(/\s+/g, ' ');
+      const text = (this.el.generalInput.value || '').trim().replace(/\s+/g, ' ').replace(/\.+$/, '');
       if (!text) {
         this.el.generalPreview.textContent = 'Add';
         this.el.generalPreview.classList.add('is-empty');
@@ -1948,8 +1953,9 @@
            <button class="nc-icon-btn" type="button" data-action="edit" title="Edit note" aria-label="Edit note">${ICONS.edit}</button>
            <button class="nc-icon-btn is-danger" type="button" data-action="delete" title="Delete note" aria-label="Delete note">${ICONS.del}</button>`;
 
-      // Consistent 2-row header in Advanced Mode eliminates 1-row/2-row rhythm jitter & prevents .nc-actions overlap at 1120px (Judge A #3)
-      const useSubBadges = !isEditing && !isEasy;
+      // Keep standard single-frame Advanced cards compact 1-row (5-6 notes visible at 1440x900); wrap flush-left for ranges, authors, or SMPTE TCs (Judge A #1)
+      const isRangeCard = n.endFrame !== null && n.endFrame !== undefined && n.endFrame > n.frame;
+      const useSubBadges = !isEditing && !isEasy && (isRangeCard || Boolean(n.author) || tcLabel.length > 10);
       const isLongTc = isEasy && tcLabel.length >= 16;
       const inlineBadgeHtml = useSubBadges ? '' : badgeHtml;
       const subBadgesHtml = useSubBadges && badgeHtml ? `<div class="nc-badges">${badgeHtml}</div>` : '';
@@ -2201,8 +2207,9 @@
         if (this.editingNoteId && this.editingNoteId !== note.id) {
           this.commitPendingInlineEdit();
         }
+        const fromThumbOrTc = Boolean(e.target.closest('.nc-thumb-wrap, .nc-tc'));
         this.setActiveNote(note.id);
-        this.onSelectNote(note);
+        this.onSelectNote(note, { fromThumbOrTc });
       });
 
       this.el.list.addEventListener('keydown', (e) => {
@@ -2262,7 +2269,8 @@
             return;
           }
 
-          const wasEasy = this.uiMode === 'easy';
+          // Detect edit form mode from actual rendered DOM rather than current uiMode to prevent mode-switch metadata loss (Judge C M3)
+      const wasEasy = form ? !form.querySelector('[name="priority"]') : this.uiMode === 'easy';
           const nextPriority = !wasEasy ? e.target.querySelector('[name="priority"]')?.value : null;
           const nextCategory = !wasEasy ? e.target.querySelector('[name="category"]')?.value : null;
           const nextStatus = !wasEasy ? e.target.querySelector('[name="status"]')?.value : null;

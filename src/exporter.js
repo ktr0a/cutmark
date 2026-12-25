@@ -502,8 +502,8 @@
     const simple = usesSimpleBreakdown(sorted, uiMode);
     const padWidth = Math.max(2, String(sorted.length).length);
 
-    const clipName = sanitizeEdlText(safeMeta.videoName || 'Untitled video') || 'Untitled video';
-    const cleanRound = sanitizeEdlText(roundTitle || '');
+    const clipName = sanitizeEdlAscii(safeMeta.videoName || 'Untitled video') || 'Untitled video';
+    const cleanRound = sanitizeEdlAscii(roundTitle || '');
     const title = cleanRound ? `${clipName} - ${cleanRound}` : clipName;
 
     const lines = [];
@@ -563,22 +563,22 @@
         const bodyParts = [`#${num} ${primaryLabel}`];
         if (n.category && n.category !== 'other') {
           const catLabel = n.category[0].toUpperCase() + n.category.slice(1);
-          bodyParts.push(`[${sanitizeEdlText(catLabel)}]`);
+          bodyParts.push(`[${sanitizeEdlAscii(catLabel)}]`);
         }
-        const cleanAuthor = typeof n.author === 'string' ? sanitizeEdlText(n.author) : '';
+        const cleanAuthor = typeof n.author === 'string' ? sanitizeEdlAscii(n.author) : '';
         if (cleanAuthor) {
           bodyParts.push(`(${cleanAuthor})`);
         }
-        bodyParts.push(sanitizeEdlText(n.text || '(drawing only)'));
-        const drawSummary = summarizeDrawing(n.strokes, sanitizeEdlText);
+        bodyParts.push(sanitizeEdlAscii(n.text || '(drawing only)'));
+        const drawSummary = summarizeDrawing(n.strokes, sanitizeEdlAscii);
         if (drawSummary) {
-          bodyParts.push(`[${sanitizeEdlText(drawSummary)}]`);
+          bodyParts.push(`[${sanitizeEdlAscii(drawSummary)}]`);
         }
         if (Array.isArray(n.replies) && n.replies.length) {
           const flattenedReplies = n.replies
             .map((r) => {
-              const author = sanitizeEdlText(r.author || 'Reply') || 'Reply';
-              const rText = sanitizeEdlText(r.text || '');
+              const author = sanitizeEdlAscii(r.author || 'Reply') || 'Reply';
+              const rText = sanitizeEdlAscii(r.text || '');
               return rText ? `${author}: ${rText}` : '';
             })
             .filter(Boolean)
@@ -587,11 +587,11 @@
             bodyParts.push(`(Replies: ${flattenedReplies})`);
           }
         }
-        descriptions.push(sanitizeEdlText(bodyParts.join(' ')));
+        descriptions.push(sanitizeEdlAscii(bodyParts.join(' ')));
       }
 
       const color = noteMarkerColor(topNote, simple);
-      const joinedDesc = sanitizeEdlText(descriptions.join(' / '));
+      const joinedDesc = sanitizeEdlAscii(descriptions.join(' / '));
       let shortMarkerName;
       if (group.items.length === 1) {
         const singleNote = group.items[0].note;
@@ -814,7 +814,7 @@
     if (!rate.code) return 'FFVideoFormatRateUndefined';
     if (w === 1280 && h === 720) return `FFVideoFormat720p${rate.code}`;
     if (w === 1920 && h === 1080) return `FFVideoFormat1080p${rate.code}`;
-    if (w === 3840 && h === 2160) return `FFVideoFormat2160p${rate.code}`;
+    if (w === 3840 && h === 2160) return `FFVideoFormat3840x2160p${rate.code}`;
     if (w === 4096 && h === 2160) return `FFVideoFormat4096x2160p${rate.code}`;
     return 'FFVideoFormatRateUndefined';
   }
@@ -958,7 +958,7 @@
     const padWidth = Math.max(2, String(sorted.length).length);
 
     const rows = [
-      ['Marker Name', 'Description', 'In', 'Out', 'Duration', 'Marker Type', 'Color', 'Category', 'Status']
+      ['Marker Name', 'Description', 'In', 'Out', 'Duration', 'Marker Type', 'Color', 'Category', 'Status', 'Frame', 'Author']
         .map(csvEscape)
         .join(','),
     ];
@@ -967,14 +967,12 @@
       const num = String(idx + 1).padStart(padWidth, '0');
       const isRange = n.endFrame !== null && n.endFrame !== undefined && n.endFrame > n.frame;
       const startFrame = Math.max(0, Math.round(n.frame || 0));
-      const durationFrames = isRange ? Math.max(1, Math.round(n.endFrame) - startFrame + 1) : 0;
-      const outFrame = isRange ? Math.round(n.endFrame) + 1 : startFrame;
+      const endFrameInt = isRange ? Math.round(n.endFrame) : startFrame;
+      const durationFrames = isRange ? Math.max(1, endFrameInt - startFrame + 1) : 0;
+      const outFrame = isRange ? endFrameInt + 1 : startFrame;
+      const frameLabel = isRange ? `#${startFrame}-#${endFrameInt}` : `#${startFrame}`;
 
-      const primaryLabel = simple
-        ? noteEasyKind(n) === 'praise'
-          ? 'Praise'
-          : 'Change'
-        : (Cutmark.PRIORITY_MAP[n.priority] || Cutmark.PRIORITY_MAP.should).label;
+      const markerName = buildScannableMarkerTitle(num, n, simple, 72);
       const color = noteMarkerColor(n, simple);
       const catLabel = n.category
         ? n.category[0].toUpperCase() + n.category.slice(1)
@@ -996,7 +994,7 @@
       }
 
       const row = [
-        `#${num} ${primaryLabel}`,
+        markerName,
         descParts.join('\n'),
         formatSmpteTimecode(startFrame, fps, { dropFrame: isDropFrame, startTcFrames: offsetFrames }),
         formatSmpteTimecode(outFrame, fps, { dropFrame: isDropFrame, startTcFrames: offsetFrames }),
@@ -1005,6 +1003,8 @@
         color.name,
         catLabel,
         statusLabel,
+        frameLabel,
+        cleanAuthor,
       ];
       rows.push(row.map(csvEscape).join(','));
     });
@@ -1381,19 +1381,25 @@
             files.annotated && files.clean && !files.redactedOnly
               ? `<button class="img-toggle" type="button" data-alt-src="${escapeHtml(files.clean)}" data-showing="annotated">Show clean frame</button>`
               : '';
+          const showMainFigcap = Boolean(files.annotated || files.redactedOnly || toggleBtn || files.end);
           const mainFigLabel = files.annotated
             ? 'Annotated frame'
             : files.redactedOnly
               ? 'Redacted frame'
-              : 'Clean frame';
+              : files.end
+                ? `Start frame (${startTc})`
+                : 'Clean frame';
+          const mainFigcapHtml = showMainFigcap
+            ? `<figcaption class="frame-cap"><span>${escapeHtml(mainFigLabel)}</span>${toggleBtn}</figcaption>`
+            : '';
           const endLabel = `Range end (${endTc})${files.endRedacted ? ' · redacted' : ''}`;
           const endImgHtml = files.end
-            ? `<figure class="frame-fig frame-box"><img class="zoomable-img" src="${escapeHtml(files.end)}" alt="Range end frame" data-caption="#${num} · ${escapeHtml(endLabel)}"><figcaption><span>${escapeHtml(endLabel)}</span></figcaption></figure>`
+            ? `<figure class="frame-fig frame-box"><img class="zoomable-img" src="${escapeHtml(files.end)}" alt="Range end frame" data-caption="#${num} · ${escapeHtml(endLabel)}"><figcaption class="frame-cap"><span>${escapeHtml(endLabel)}</span></figcaption></figure>`
             : '';
           mediaHtml = `<div class="note-media${files.end ? '' : ' is-single'}">
             <figure class="frame-fig frame-box">
               <img class="main-img zoomable-img" src="${escapeHtml(primaryImg)}" alt="Frame at ${escapeHtml(startTc)}" data-caption="#${num} · ${escapeHtml(tcDisplay)}">
-              <figcaption><span>${mainFigLabel}</span>${toggleBtn}</figcaption>
+              ${mainFigcapHtml}
             </figure>
             ${endImgHtml}
           </div>`;
@@ -1407,7 +1413,7 @@
         const existingRepliesHtml =
           Array.isArray(n.replies) && n.replies.length
             ? n.replies
-                .map((r) => `<div class="reply"><strong>${escapeHtml(r.author || 'Reply')}:</strong> ${escapeHtml(r.text)}</div>`)
+                .map((r) => `<div class="reply"><strong class="reply-author">${escapeHtml(r.author || 'Reply')}:</strong> ${escapeHtml(r.text)}</div>`)
                 .join('')
             : '';
         const repliesHtml = `<div class="replies" data-replies-for="${escapeHtml(noteKey)}">${existingRepliesHtml}</div>`;
@@ -1572,7 +1578,7 @@
   .brand-mark { flex-shrink: 0; color: #d7dbe2; }
   .subtitle code { font-family: "Cascadia Mono", Consolas, monospace; color: #e2e5ea; }
   .meta { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 14px; font-size: 12px; color: #9ea5b1; }
-  .meta .triage-hint { margin-left: auto; }
+  .kb-legend { margin: -12px 0 14px; padding: 0 2px; display: flex; align-items: center; justify-content: flex-end; }
   .spec-strip { display: inline-flex; align-items: center; font-family: "Cascadia Mono", Consolas, monospace; font-size: 11.5px; color: #cfd3da; background: rgba(255, 255, 255, 0.04); border: 1px solid rgba(255, 255, 255, 0.08); border-radius: 4px; overflow: hidden; }
   .spec-item { padding: 2px 8px; border-right: 1px solid rgba(255, 255, 255, 0.08); }
   .spec-item:last-child { border-right: none; }
@@ -1586,15 +1592,15 @@
   .filter-btn { appearance: none; display: inline-flex; align-items: center; height: 28px; border: 1px solid transparent; background: transparent; color: #9ea5b1; font-size: 12px; font-weight: 500; padding: 0 8px; border-radius: 3px; cursor: pointer; white-space: nowrap; transition: background 0.12s ease, color 0.12s ease, border-color 0.12s ease; }
   .filter-btn:hover { color: #eeece6; background: rgba(255, 255, 255, 0.05); }
   .filter-btn.is-active { color: #eeece6; background: #22262e; border-color: rgba(255, 255, 255, 0.18); }
-  .review-search { height: 28px; width: 140px; background: #14161a; border: 1px solid rgba(255, 255, 255, 0.14); border-radius: 3px; color: #eeece6; font-size: 12px; padding: 0 8px; outline: none; }
+  .review-search { height: 28px; width: 140px; background: #14161a; border: 1px solid rgba(255, 255, 255, 0.095); border-radius: 3px; color: #eeece6; font-size: 12px; padding: 0 8px; outline: none; }
   .review-search::placeholder { color: #8b93a2; opacity: 1; }
   .review-search:focus { border-color: rgba(46, 184, 166, 0.6); }
-  .review-select { height: 28px; max-width: 112px; border: 1px solid rgba(255, 255, 255, 0.14); border-radius: 3px; color: #cfd3da; font-size: 12px; padding: 0 22px 0 7px; cursor: pointer; outline: none; text-overflow: ellipsis; }
+  .review-select { height: 28px; max-width: 112px; border: 1px solid rgba(255, 255, 255, 0.095); border-radius: 3px; color: #cfd3da; font-size: 12px; padding: 0 22px 0 7px; cursor: pointer; outline: none; text-overflow: ellipsis; }
   .review-select:hover, .review-select:focus { border-color: rgba(46, 184, 166, 0.55); }
   .toolbar-right { display: inline-flex; flex-wrap: nowrap; align-items: center; gap: 8px; margin-left: auto; flex-shrink: 0; }
   .author-field { display: inline-flex; align-items: center; gap: 6px; font-size: 11.5px; color: #9ea5b1; }
   .author-label { white-space: nowrap; }
-  .author-input { height: 28px; width: 148px; background: #14161a; border: 1px solid rgba(255, 255, 255, 0.14); border-radius: 3px; color: #eeece6; font-size: 12px; padding: 0 8px; outline: none; }
+  .author-input { height: 28px; width: 148px; background: #14161a; border: 1px solid rgba(255, 255, 255, 0.095); border-radius: 3px; color: #eeece6; font-size: 12px; padding: 0 8px; outline: none; }
   .author-input::placeholder { color: #8b93a2; opacity: 1; }
   .author-input:focus { border-color: rgba(46, 184, 166, 0.6); }
   .triage-hint { display: inline-flex; align-items: center; gap: 3px; font-family: "Cascadia Mono", Consolas, monospace; font-size: 10.5px; color: #8b93a2; white-space: nowrap; }
@@ -1608,7 +1614,7 @@
   .general.is-empty:not(.has-general-replies):not(.is-composing) { padding: 8px 14px; background: rgba(255, 255, 255, 0.02); }
   .general-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
   .general h2 { margin: 0; font-size: 12.5px; color: #a9b0bc; font-weight: 600; }
-  .general-text { margin: 6px 0 0; white-space: pre-wrap; }
+  .general-text { margin: 6px 0 0; white-space: pre-wrap; max-width: 70ch; }
   .general-replies { margin-top: 8px; }
   .note { background: #1a1d22; border: 1px solid rgba(255, 255, 255, 0.08); border-radius: 4px; padding: 14px 16px; margin-bottom: 14px; break-inside: avoid; transition: border-color 0.12s ease, box-shadow 0.12s ease, opacity 0.12s ease; }
   .note.is-hidden { display: none; }
@@ -1642,7 +1648,7 @@
   .tag-praise { color: #73d698; background: rgba(78, 194, 122, 0.14); border-color: rgba(78, 194, 122, 0.3); }
   .status-select { border: 1px solid rgba(255, 255, 255, 0.12); border-radius: 3px; color: #cfd3da; font-size: 11.5px; padding: 0 22px 0 7px; height: 22px; cursor: pointer; outline: none; }
   .status-select:hover, .status-select:focus { border-color: rgba(46, 184, 166, 0.55); }
-  .note-text { margin: 0; white-space: pre-wrap; }
+  .note-text { margin: 0; white-space: pre-wrap; max-width: 70ch; }
   .draw-meta { margin-top: 6px; font-size: 12px; color: #9ea5b1; }
   .replies { margin-top: 10px; padding-left: 12px; border-left: 2px solid rgba(255, 255, 255, 0.14); font-size: 13px; color: #cfd3da; }
   .replies:empty { display: none; }
@@ -1675,10 +1681,10 @@
   .frame-fig img { display: block; width: 100%; height: auto; cursor: zoom-in; }
   .note-media.is-single .frame-fig { width: 100%; max-width: 100%; margin: 0; }
   .note-media.is-single .frame-fig img,
-  .note-split .frame-box img { max-height: 205px; width: 100%; margin: 0 auto; display: block; object-fit: contain; background: #08090c; }
+  .note-split .frame-box img { max-height: 180px; width: 100%; margin: 0 auto; display: block; object-fit: contain; background: #08090c; }
   @media (min-width: 720px) {
-    .note-split { display: grid; grid-template-columns: minmax(280px, 340px) minmax(0, 1fr); gap: 14px; align-items: start; margin-top: 10px; }
-    .note-split .note-media.is-single .frame-fig { width: 100%; max-width: 340px; margin: 0; }
+    .note-split { display: grid; grid-template-columns: minmax(250px, 285px) minmax(0, 1fr); gap: 14px; align-items: start; margin-top: 10px; }
+    .note-split .note-media.is-single .frame-fig { width: 100%; max-width: 285px; margin: 0; }
   }
   .frame-fig figcaption { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 6px 10px; font-size: 11.5px; color: #9ea5b1; background: #14161a; border-top: 1px solid rgba(255, 255, 255, 0.08); }
   .img-toggle { border: 1px solid rgba(255, 255, 255, 0.14); background: #22262e; color: #eeece6; border-radius: 3px; padding: 2px 8px; font-size: 11px; cursor: pointer; }
@@ -1699,7 +1705,7 @@
     :root { color-scheme: light; }
     body { background: #fff; color: #111; padding: 12px; }
     header.top { border-bottom-color: #ccc; }
-    .review-toolbar, .review-lightbox, .img-toggle, .btn-reply-toggle, .reply-form, .reply-controls, .reply-edit-form, .status-select, .btn-download-json, .triage-hint, .download-hint { display: none !important; }
+    .review-toolbar, .review-lightbox, .img-toggle, .btn-reply-toggle, .reply-form, .reply-controls, .reply-edit-form, .status-select, .btn-download-json, .triage-hint, .kb-legend, .download-hint { display: none !important; }
     .general.is-empty:not(.has-general-replies) { display: none !important; }
     .note, .general, .frame-fig, .frame-fig figcaption { background: #fff; border-color: #ccc; color: #111; }
     .note.is-hidden { display: none !important; }
@@ -1732,11 +1738,6 @@
       <span class="spec-strip">${specItems.map((s) => `<span class="spec-item">${escapeHtml(s)}</span>`).join('')}</span>
       <span>${escapeHtml(buildSummaryLine(notes, simple))}</span>
       <span>Exported ${escapeHtml(formatExportTimestampShort(exportedAt))}</span>
-      ${
-        notes.length
-          ? '<span class="triage-hint" title="Keyboard triage: J/K or ↑/↓ navigate · Space done · Enter zoom · S skip · R reply · Y copy TC · Esc close"><kbd>J</kbd>/<kbd>K</kbd> or <kbd>↑</kbd>/<kbd>↓</kbd> nav · <kbd>Space</kbd> done · <kbd>Enter</kbd> zoom</span>'
-          : ''
-      }
     </div>
     <div id="download-hint" class="download-hint" hidden>Downloads a small reply file — email or drop it back into Cutmark</div>
   </header>
@@ -1760,7 +1761,8 @@
         <input id="editor-author-input" class="author-input" type="text" value="" placeholder="Your name (optional)" maxlength="40" aria-label="Reviewer name for replies">
       </label>
     </div>
-  </div>`
+  </div>
+  <div class="kb-legend" title="Keyboard triage: J/K or ↑/↓ navigate · Space done · Enter zoom · S skip · R reply · Y copy TC · Esc close"><span class="triage-hint"><kbd>J</kbd>/<kbd>K</kbd> or <kbd>↑</kbd>/<kbd>↓</kbd> nav · <kbd>Space</kbd> done · <kbd>Enter</kbd> zoom</span></div>`
       : ''
   }
   <section id="general-section" class="general${hasGeneralText ? '' : ' is-empty'}">
@@ -1841,9 +1843,79 @@
     return st === 'resolved' || st === 'skipped' ? st : 'open';
   }
 
+  function getEnteredAuthorName() {
+    return authorInput && typeof authorInput.value === 'string' ? authorInput.value.trim().slice(0, 40) : '';
+  }
+
   function getEditorAuthor() {
-    var val = authorInput && typeof authorInput.value === 'string' ? authorInput.value.trim() : '';
-    return val || 'Reviewer';
+    return getEnteredAuthorName() || 'Reviewer';
+  }
+
+  function applyRetroactiveAuthorName() {
+    var entered = getEnteredAuthorName();
+    var resolved = entered || 'Reviewer';
+    var changed = false;
+
+    for (var i = 0; i < generalReplies.length; i++) {
+      var gItem = generalReplies[i];
+      if (!gItem) continue;
+      if (gItem.isDefaultAuthor || (!hasOwn.call(gItem, 'isDefaultAuthor') && (!gItem.author || gItem.author === 'Reviewer'))) {
+        if (entered && !hasOwn.call(gItem, 'isDefaultAuthor')) {
+          gItem.isDefaultAuthor = true;
+        }
+        if (gItem.author !== resolved) {
+          gItem.author = resolved;
+          changed = true;
+        }
+      }
+    }
+    if (generalRepliesEl) {
+      var gRows = generalRepliesEl.querySelectorAll('.reply.is-general-reply');
+      for (var gi = 0; gi < gRows.length; gi++) {
+        var gIdx = parseInt(gRows[gi].getAttribute('data-general-reply-index'), 10);
+        if (generalReplies[gIdx] && generalReplies[gIdx].isDefaultAuthor) {
+          var gAuthorEl = gRows[gi].querySelector('.reply-author');
+          if (gAuthorEl) gAuthorEl.textContent = resolved + ':';
+        }
+      }
+    }
+
+    for (var noteId in repliesMap) {
+      if (!hasOwn.call(repliesMap, noteId) || !Array.isArray(repliesMap[noteId])) continue;
+      var list = repliesMap[noteId];
+      var noteChanged = false;
+      for (var j = 0; j < list.length; j++) {
+        var item = list[j];
+        if (!item) continue;
+        if (item.isDefaultAuthor || (!hasOwn.call(item, 'isDefaultAuthor') && (!item.author || item.author === 'Reviewer'))) {
+          if (entered && !hasOwn.call(item, 'isDefaultAuthor')) {
+            item.isDefaultAuthor = true;
+          }
+          if (item.author !== resolved) {
+            item.author = resolved;
+            changed = true;
+            noteChanged = true;
+          }
+        }
+      }
+      if (noteChanged) {
+        var replyRows = document.querySelectorAll('.reply.is-editor-reply[data-note-id]');
+        for (var ri = 0; ri < replyRows.length; ri++) {
+          if (replyRows[ri].getAttribute('data-note-id') !== noteId) continue;
+          var rIdx = parseInt(replyRows[ri].getAttribute('data-reply-index'), 10);
+          if (list[rIdx] && list[rIdx].isDefaultAuthor) {
+            var authorEl = replyRows[ri].querySelector('.reply-author');
+            if (authorEl) authorEl.textContent = resolved + ':';
+          }
+        }
+      }
+    }
+
+    if (changed) {
+      markUnsaved();
+      saveState();
+      syncHasEditsUi();
+    }
   }
 
   function loadAuthorPref() {
@@ -2008,6 +2080,7 @@
       var body = document.createElement('span');
       body.className = 'reply-body';
       var strong = document.createElement('strong');
+      strong.className = 'reply-author';
       strong.textContent = (item.author || 'Reviewer') + ':';
       body.appendChild(strong);
       body.appendChild(document.createTextNode(' ' + String(item.text)));
@@ -2068,6 +2141,7 @@
       var body = document.createElement('span');
       body.className = 'reply-body';
       var strong = document.createElement('strong');
+      strong.className = 'reply-author';
       strong.textContent = (item.author || 'Reviewer') + ':';
       body.appendChild(strong);
       body.appendChild(document.createTextNode(' ' + String(item.text)));
@@ -2538,8 +2612,12 @@
   });
 
   if (authorInput) {
-    authorInput.addEventListener('input', saveAuthorPref);
-    authorInput.addEventListener('change', saveAuthorPref);
+    var handleAuthorChange = function () {
+      saveAuthorPref();
+      applyRetroactiveAuthorName();
+    };
+    authorInput.addEventListener('input', handleAuthorChange);
+    authorInput.addEventListener('change', handleAuthorChange);
   }
   if (searchInput) {
     searchInput.addEventListener('input', function () {
@@ -2824,8 +2902,10 @@
       if (!generalReplyInput) return;
       var genText = generalReplyInput.value.trim();
       if (!genText) return;
+      var enteredGenAuthor = getEnteredAuthorName();
       generalReplies.push({
-        author: getEditorAuthor(),
+        author: enteredGenAuthor || 'Reviewer',
+        isDefaultAuthor: !enteredGenAuthor,
         text: genText,
         createdAt: new Date().toISOString()
       });
@@ -2871,8 +2951,10 @@
     if (!hasOwn.call(repliesMap, id) || !Array.isArray(repliesMap[id])) {
       repliesMap[id] = [];
     }
+    var enteredNoteAuthor = getEnteredAuthorName();
     repliesMap[id].push({
-      author: getEditorAuthor(),
+      author: enteredNoteAuthor || 'Reviewer',
+      isDefaultAuthor: !enteredNoteAuthor,
       text: text,
       createdAt: new Date().toISOString()
     });
@@ -3137,6 +3219,7 @@
       this.onGetExportContext = opts.onGetExportContext;
       this.onClose = opts.onClose || (() => {});
       this.onTimecodePrefsChange = opts.onTimecodePrefsChange || null;
+      this.onReviewerNameChange = opts.onReviewerNameChange || null;
       this.onExportComplete = opts.onExportComplete || null;
       this.uiMode = 'easy';
       this._exporting = false;
@@ -3179,6 +3262,65 @@
       );
     }
 
+    _getDirectTcToggleBtn() {
+      return (
+        this.el.btnDirectTcToggle ||
+        (typeof document !== 'undefined' && typeof document.getElementById === 'function'
+          ? document.getElementById('btn-direct-tc-toggle')
+          : null)
+      );
+    }
+
+    _getReviewerNameInput() {
+      return (
+        this.el.reviewerNameInput ||
+        (typeof document !== 'undefined' && typeof document.getElementById === 'function'
+          ? document.getElementById('export-reviewer-name')
+          : null)
+      );
+    }
+
+    _isCustomizeExpanded() {
+      const body =
+        this.el.customizeBody ||
+        (typeof document !== 'undefined' && typeof document.getElementById === 'function'
+          ? document.getElementById('export-customize-body')
+          : null);
+      if (body && body.classList) {
+        return !body.classList.contains('hidden');
+      }
+      const detailsEl = this._getAdvancedDetails();
+      if (detailsEl && 'open' in detailsEl) {
+        return Boolean(detailsEl.open);
+      }
+      return false;
+    }
+
+    _syncDirectMarkerTcVisibility() {
+      const expanded = this._isCustomizeExpanded();
+      const tcBtn = this._getDirectMarkerTcBtn();
+      if (tcBtn && tcBtn.classList) {
+        tcBtn.classList.toggle('hidden', expanded);
+      }
+      const tcToggle = this._getDirectTcToggleBtn();
+      if (tcToggle && tcToggle.classList) {
+        tcToggle.classList.toggle('hidden', expanded);
+      }
+    }
+
+    _toggleDirectStartTc() {
+      const ctx = this.onGetExportContext ? this.onGetExportContext() : null;
+      const fps = (ctx && ctx.meta && ctx.meta.fps) || 30;
+      const tc = this._getEffectiveTimecodeSettings(fps);
+      const isOneHour = normalizeStartTcSeparator(tc.startTc, false) === '01:00:00:00';
+      const nextTc = normalizeStartTcSeparator(isOneHour ? '00:00:00:00' : '01:00:00:00', tc.dropFrame);
+      this._normalizeStartTcInputsForDropFrame(tc.dropFrame);
+      this._syncStartTcUi(nextTc);
+      this._saveExportPrefs();
+      this._notifyTimecodePrefsChange();
+      this._syncDirectMarkerTcBtn(fps);
+    }
+
     _getAdvancedDetails() {
       if (this.el.advancedDetails) return this.el.advancedDetails;
       if (this.el.customizeBody && typeof this.el.customizeBody.closest === 'function') {
@@ -3197,7 +3339,9 @@
 
     _syncDirectMarkerTcBtn(fps) {
       const btn = this._getDirectMarkerTcBtn();
-      if (!btn) return;
+      const toggleBtn = this._getDirectTcToggleBtn();
+      this._syncDirectMarkerTcVisibility();
+      if (!btn && !toggleBtn) return;
       const effectiveFps =
         Number(fps) > 0
           ? Number(fps)
@@ -3206,7 +3350,18 @@
               return (ctx && ctx.meta && ctx.meta.fps) || 30;
             })();
       const tc = this._getEffectiveTimecodeSettings(effectiveFps);
-      btn.textContent = `Start ${tc.startTc}${tc.dropFrame ? ' DF' : ''} · Change`;
+      if (btn) {
+        btn.textContent = `Start ${tc.startTc}${tc.dropFrame ? ' DF' : ''} · Change`;
+      }
+      if (toggleBtn) {
+        const isOneHour = normalizeStartTcSeparator(tc.startTc, false) === '01:00:00:00';
+        const nextTarget = normalizeStartTcSeparator(isOneHour ? '00:00:00:00' : '01:00:00:00', tc.dropFrame);
+        if (toggleBtn.classList) toggleBtn.classList.toggle('is-active', isOneHour);
+        if (typeof toggleBtn.setAttribute === 'function') {
+          toggleBtn.setAttribute('aria-pressed', String(isOneHour));
+        }
+        toggleBtn.title = `Toggle start TC to ${nextTarget}`;
+      }
     }
 
     _openCustomizeAndFocusStartTc() {
@@ -3220,6 +3375,7 @@
       if (this.el.btnCustomizeToggle && typeof this.el.btnCustomizeToggle.setAttribute === 'function') {
         this.el.btnCustomizeToggle.setAttribute('aria-expanded', 'true');
       }
+      this._syncDirectMarkerTcVisibility();
       const customVisible = Boolean(
         this.el.startTcCustomInput &&
           this.el.startTcCustomInput.classList &&
@@ -3304,6 +3460,16 @@
           : null);
       if (copyMdBtn && copyMdBtn.classList) {
         copyMdBtn.classList.toggle('hidden', isEasy);
+      }
+
+      const standaloneHtmlBtn =
+        this.el.btnDownloadStandaloneHtml ||
+        (typeof document !== 'undefined' && typeof document.getElementById === 'function'
+          ? document.getElementById('btn-export-standalone-html')
+          : null);
+      if (standaloneHtmlBtn && standaloneHtmlBtn.classList) {
+        standaloneHtmlBtn.classList.toggle('btn-bone', isEasy);
+        standaloneHtmlBtn.classList.toggle('btn-secondary', !isEasy);
       }
 
       this._syncDirectMarkerTcBtn();
@@ -3547,6 +3713,10 @@
       this._syncStartTcUi(preferredStartTc);
 
       this.el.roundTitle.value = ctx.roundTitle || '';
+      const reviewerInput = this._getReviewerNameInput();
+      if (reviewerInput) {
+        reviewerInput.value = typeof ctx.reviewerName === 'string' ? ctx.reviewerName : '';
+      }
       if (this.el.chkIncludeUnredactedClean) {
         this.el.chkIncludeUnredactedClean.checked = false;
       }
@@ -4594,7 +4764,27 @@
         this.el.btnCustomizeToggle.addEventListener('click', () => {
           const hidden = this.el.customizeBody.classList.toggle('hidden');
           this.el.btnCustomizeToggle.setAttribute('aria-expanded', String(!hidden));
+          this._syncDirectMarkerTcVisibility();
         });
+      }
+      const advDetails = this._getAdvancedDetails();
+      if (advDetails && advDetails.tagName === 'DETAILS') {
+        advDetails.addEventListener('toggle', () => this._syncDirectMarkerTcVisibility());
+      }
+      const reviewerInput = this._getReviewerNameInput();
+      const handleReviewerNameChange = (inp) => {
+        if (!inp) return;
+        const val = typeof inp.value === 'string' ? inp.value.trim() : '';
+        const ctx = this.onGetExportContext ? this.onGetExportContext() : null;
+        const cb =
+          (ctx && typeof ctx.onReviewerNameChange === 'function' && ctx.onReviewerNameChange) ||
+          (typeof this.onReviewerNameChange === 'function' && this.onReviewerNameChange) ||
+          null;
+        if (cb) cb(val);
+      };
+      if (reviewerInput) {
+        reviewerInput.addEventListener('input', () => handleReviewerNameChange(reviewerInput));
+        reviewerInput.addEventListener('change', () => handleReviewerNameChange(reviewerInput));
       }
       if (this.el.chkMarkdown) this.el.chkMarkdown.addEventListener('change', refreshCustomOption);
       if (this.el.chkText) this.el.chkText.addEventListener('change', refreshCustomOption);
@@ -4637,12 +4827,22 @@
       if (directTcBtn) {
         directTcBtn.addEventListener('click', () => this._openCustomizeAndFocusStartTc());
       }
+      const directTcToggleBtn = this._getDirectTcToggleBtn();
+      if (directTcToggleBtn) {
+        directTcToggleBtn.addEventListener('click', () => this._toggleDirectStartTc());
+      }
       if (this.el.backdrop) {
         this.el.backdrop.addEventListener('click', (e) => {
           const tcTrigger =
             e.target && typeof e.target.closest === 'function' ? e.target.closest('#btn-direct-marker-tc') : null;
           if (tcTrigger && tcTrigger !== directTcBtn) {
             this._openCustomizeAndFocusStartTc();
+            return;
+          }
+          const tcToggleTrigger =
+            e.target && typeof e.target.closest === 'function' ? e.target.closest('#btn-direct-tc-toggle') : null;
+          if (tcToggleTrigger && tcToggleTrigger !== directTcToggleBtn) {
+            this._toggleDirectStartTc();
             return;
           }
           const btn =

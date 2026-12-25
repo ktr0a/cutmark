@@ -4,7 +4,7 @@
 
   const Cutmark = (global.Cutmark = global.Cutmark || {});
 
-  Cutmark.VERSION = '11.0.0';
+  Cutmark.VERSION = '12.0.0';
 
   Cutmark.PRIORITIES = [
     { id: 'must', label: 'Must', color: '#e05252', shortcut: '1' },
@@ -314,7 +314,7 @@
       return d.toLocaleString([], {
         month: 'short',
         day: 'numeric',
-        hour: '2-digit',
+        hour: 'numeric',
         minute: '2-digit',
       });
     } catch {
@@ -456,12 +456,12 @@
   }
 
   const STEM_SUFFIX_RE =
-    /(?:[-_ .]+(?:(?:19|20)\d{2}(?:[-_.]?\d{2}[-_.]?\d{2})|(?:cut|v|ver|version|rev|revision|draft|edit|pass|export|final|render|master|web|h\.?264|h\.?265|hevc|prores(?:422|4444)?|dnxhr|1080p|2160p|720p|4k)(?:[-_ .]*\d+)?)|(?:cut|v|ver|version|rev|revision|draft|edit|pass|export|final)\d+)$/i;
+    /(?:[-_ .]+(?:(?:19|20)\d{2}(?:[-_.]?\d{2}[-_.]?\d{2})|(?:cut|v|ver|version|rev|revision|draft|edit|pass)(?:[-_ .]*\d+[a-z]?)?|(?:export|final|render|master|web|rough|fine|pic[-_ .]?lock|lock|client|graded|color|audio|wip|fixed|new|h\.?264|h\.?265|hevc|prores(?:422|4444)?|dnxhr|1080p|2160p|720p|4k)(?:[-_ .]*\d+)?)|(?:cut|v|ver|version|rev|revision|draft|edit|pass|export|final)\d+[a-z]?)$/i;
 
   function normalizeVideoStem(videoName) {
     if (typeof videoName !== 'string') return '';
     let stem = videoName.trim().replace(/\.[^.]+$/, '');
-    for (let pass = 0; pass < 3; pass++) {
+    for (let pass = 0; pass < 4; pass++) {
       const next = stem.replace(STEM_SUFFIX_RE, '');
       if (next === stem) break;
       const cleanedNext = next.replace(/[-_ .]+$/, '');
@@ -970,6 +970,9 @@
 
     // On QuotaExceededError, verify evictable headroom before touching prior sessions
     if (!ok) {
+      if (serialized.length > 5200000) {
+        return false;
+      }
       const existing = listSavedSessions();
       const evictable = existing.filter((item) => item && item.fingerprint && item.fingerprint !== fingerprint);
       let currentChars = 0;
@@ -983,12 +986,25 @@
         try {
           totalEvictableChars +=
             (localStorage.getItem(SESSION_PREFIX + e.fingerprint) || '').length +
+            (localStorage.getItem(PLAYHEAD_PREFIX + e.fingerprint) || '').length +
             (localStorage.getItem(VIEW_PREFS_PREFIX + e.fingerprint) || '').length;
         } catch {
           // ignore
         }
       }
-      if (totalEvictableChars + currentChars + 8192 < serialized.length) {
+      let totalUsedChars = 0;
+      try {
+        for (let i = 0; i < localStorage.length; i++) {
+          const k = localStorage.key(i);
+          if (k !== null && k !== undefined) {
+            totalUsedChars += k.length + (localStorage.getItem(k) || '').length;
+          }
+        }
+      } catch {
+        // ignore
+      }
+      const estimatedFreeChars = Math.max(8192, 5000000 - totalUsedChars);
+      if (totalEvictableChars + currentChars + estimatedFreeChars < serialized.length) {
         return false;
       }
 

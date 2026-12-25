@@ -189,7 +189,9 @@
               <button id="safe-zone-chip-cycle" class="safe-zone-chip-cycle" type="button" title="Click to cycle safe-zone guides">
                 <span id="safe-zone-chip-label"></span>
               </button>
-              <button id="safe-zone-chip-close" class="safe-zone-chip-close" type="button" title="Turn off safe-zone guide" aria-label="Turn off safe-zone guide">×</button>
+              <button id="safe-zone-chip-close" class="safe-zone-chip-close" type="button" title="Turn off safe-zone guide" aria-label="Turn off safe-zone guide">
+                <svg viewBox="0 0 12 12" width="10" height="10" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><line x1="2.5" y1="2.5" x2="9.5" y2="9.5"/><line x1="9.5" y1="2.5" x2="2.5" y2="9.5"/></svg>
+              </button>
             </div>
 
             <div id="player-hud" class="player-hud hidden" aria-live="polite"></div>
@@ -638,9 +640,15 @@
       </div>
 
       <div class="modal-body">
-        <div class="field-block">
-          <label class="field-label" for="export-round-title">Revision label (optional)</label>
-          <input id="export-round-title" class="modal-input" type="text" placeholder="e.g. Cut 2 — pacing and audio pass">
+        <div class="export-meta-grid">
+          <div class="field-block">
+            <label class="field-label" for="export-round-title">Revision label (optional)</label>
+            <input id="export-round-title" class="modal-input" type="text" placeholder="e.g. Cut 2 — pacing &amp; audio">
+          </div>
+          <div class="field-block">
+            <label class="field-label" for="export-reviewer-name">Your name (optional)</label>
+            <input id="export-reviewer-name" class="modal-input" type="text" maxlength="32" placeholder="e.g. Alex">
+          </div>
         </div>
 
         <div id="export-scope-block" class="field-block hidden">
@@ -717,11 +725,11 @@
               <div class="customize-opts-sep">
                 <label class="check-item check-item-plain">
                   <input id="chk-export-fullres" class="studio-check" type="checkbox">
-                  <span>Full native resolution (default caps at 1920px edge)</span>
+                  <span>Full native resolution (default 1920px)</span>
                 </label>
                 <label class="check-item check-item-plain">
                   <input id="chk-export-unredacted-clean" class="studio-check" type="checkbox">
-                  <span>Include unredacted clean frames (default keeps Blur / Blackout applied)</span>
+                  <span>Include unredacted clean frames</span>
                 </label>
               </div>
             </div>
@@ -770,6 +778,7 @@
               <span>Marker only</span>
             </span>
             <button id="btn-direct-marker-tc" class="direct-tc-btn" type="button" title="Change timeline start timecode for NLE marker exports">Start 00:00:00:00 · Change</button>
+            <button id="btn-direct-tc-toggle" class="direct-tc-toggle" type="button" title="Toggle Start TC between 00:00:00:00 and 01:00:00:00 (Resolve/Premiere default)">01:00</button>
           </div>
           <div class="direct-export-btns">
             <button id="btn-export-direct-edl" class="btn btn-xs btn-secondary" type="button" title="Download DaVinci Resolve EDL markers without zipping">.edl</button>
@@ -948,10 +957,10 @@
         <div class="shortcut-section">
           <h3>Playback and timeline</h3>
           <dl class="shortcut-list">
-            <div><dt><kbd>Space</kbd> / <kbd>K</kbd></dt><dd>Play or pause</dd></div>
+            <div><dt><kbd>Space</kbd> / <kbd>K</kbd></dt><dd>Play/pause (<kbd>K</kbd> stops cleanly)</dd></div>
             <div><dt><kbd>Shift</kbd>+<kbd>Space</kbd></dt><dd>Play active note context</dd></div>
             <div><dt><kbd>J</kbd> / <kbd>L</kbd></dt><dd>Shuttle reverse or forward (up to 8×)</dd></div>
-            <div><dt><kbd>K</kbd>+<kbd>J</kbd> / <kbd>K</kbd>+<kbd>L</kbd></dt><dd>Slow-jog 0.5× reverse or forward</dd></div>
+            <div><dt><kbd>K</kbd>+<kbd>J</kbd> / <kbd>K</kbd>+<kbd>L</kbd></dt><dd>Hold 0.5× slow-jog; tap for 1 frame</dd></div>
             <div><dt><kbd>[</kbd> / <kbd>]</kbd></dt><dd>Decrease or increase speed</dd></div>
             <div><dt><kbd>←</kbd> / <kbd>→</kbd></dt><dd>Step 1 frame</dd></div>
             <div><dt><kbd>Shift</kbd>+<kbd>←</kbd> / <kbd>→</kbd></dt><dd>Step 10 frames</dd></div>

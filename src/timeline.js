@@ -750,7 +750,7 @@
       pctx.fillStyle = COLOR_WAVE_PLAYED;
 
       const midY = h / 2;
-      const halfAmp = Math.max(1, h / 2 - 4);
+      const halfAmp = Math.max(1, h / 2 - 3);
       const perSec = this.waveformPerSecond;
       const rate = this._exactFps();
       const stepPx = 2;
@@ -831,10 +831,11 @@
 
     _getPointMarkerY(pointTop, pointH) {
       const canvasH = pointTop + pointH;
-      const bottomPad = this.zoom > 1.001 ? 7 : 4;
+      const bottomPad = this.zoom > 1.001 ? 9 : 8;
+      // Cluster pills are 13px tall (half-height 6.5px); keep >= 8–9px clearance from bottom/minimap hairline
       const maxMidY = canvasH - bottomPad - 6.5;
       const minMidY = Math.min(pointTop + 7, maxMidY);
-      const frac = this.zoom > 1.001 ? 0.40 : 0.46;
+      const frac = this.zoom > 1.001 ? 0.36 : 0.40;
       return clamp(Math.round(pointTop + pointH * frac), minMidY, maxMidY);
     }
 
@@ -870,14 +871,14 @@
       ctx.fillStyle = COLOR_CANVAS_BG;
       ctx.fillRect(0, 0, w, h);
 
-      const markerBottomPad = this.zoom > 1.001 ? 7 : 4;
+      const markerBottomPad = this.zoom > 1.001 ? 9 : 8;
       const waveTop = rulerH;
       const markerAreaH = rangeTrackH + MARKERS_H + markerBottomPad;
-      const rangeTrackTop = Math.max(waveTop + 14, h - markerAreaH);
+      const rangeTrackTop = Math.max(waveTop + 12, h - markerAreaH);
       const pointTrackTop = rangeTrackTop + rangeTrackH;
       const pointH = h - pointTrackTop;
       const pointMidY = this._getPointMarkerY(pointTrackTop, pointH);
-      const waveH = Math.max(12, rangeTrackTop - waveTop);
+      const waveH = Math.max(10, rangeTrackTop - waveTop);
 
       this._drawRuler(ctx, w, rulerH);
       this._drawWaveform(ctx, w, waveTop, waveH);
@@ -1277,7 +1278,7 @@
       // Direct fallback if offscreen canvases are unavailable
       const perSec = this.waveformPerSecond;
       const rate = this._exactFps();
-      const halfAmp = Math.max(1, h / 2 - 4);
+      const halfAmp = Math.max(1, h / 2 - 3);
       const stepPx = 2;
       const barW = Math.max(1, stepPx - 0.5);
       const xStart = TRACK_PAD_X;
@@ -1672,21 +1673,49 @@
       return null;
     }
 
-    _hitTestMarkerHit(x, y) {
+    _hitTestMarkerHit(x, y, opts) {
+      const isTouch =
+        typeof opts === 'boolean'
+          ? opts
+          : typeof opts === 'string'
+            ? opts === 'touch'
+            : Boolean(opts && (opts.isTouch || opts.pointerType === 'touch'));
+
       // Point markers always win over range bars
       for (let i = this._pointHits.length - 1; i >= 0; i--) {
         const m = this._pointHits[i];
         if (x >= m.x0 && x <= m.x1 && y >= m.y0 && y <= m.y1) return m;
       }
+
+      if (!isTouch) {
+        for (let i = this._rangeHits.length - 1; i >= 0; i--) {
+          const m = this._rangeHits[i];
+          if (x >= m.x1 - 5 && x <= m.x2 + 5 && y >= m.y0 && y <= m.y1) return m;
+        }
+        return null;
+      }
+
+      // Generous ±12px vertical tolerance for touch taps on 4px range bars; pick nearest lane
+      const touchYPad = 12;
+      let bestRange = null;
+      let bestDist = Infinity;
       for (let i = this._rangeHits.length - 1; i >= 0; i--) {
         const m = this._rangeHits[i];
-        if (x >= m.x1 - 5 && x <= m.x2 + 5 && y >= m.y0 && y <= m.y1) return m;
+        const y0 = (Number.isFinite(m.barY) ? m.barY : m.y0) - touchYPad;
+        const y1 = (Number.isFinite(m.barY) && Number.isFinite(m.barH) ? m.barY + m.barH : m.y1) + touchYPad;
+        if (x >= m.x1 - 5 && x <= m.x2 + 5 && y >= y0 && y <= y1) {
+          const dist = Math.abs(y - m.cy);
+          if (dist < bestDist) {
+            bestDist = dist;
+            bestRange = m;
+          }
+        }
       }
-      return null;
+      return bestRange;
     }
 
-    _hitTestMarker(x, y) {
-      const hit = this._hitTestMarkerHit(x, y);
+    _hitTestMarker(x, y, opts) {
+      const hit = this._hitTestMarkerHit(x, y, opts);
       return hit ? hit.notes : null;
     }
 
@@ -1823,6 +1852,11 @@
       const bottom = Math.min(Math.max(8, winH - (anchorTop - 8)), maxBottom);
       const caretX = Math.round(clamp(anchorClientX - popLeft, 18, Math.max(18, popW - 18)));
 
+      const isTransportAnchored = Boolean(this.hoverAnchorEl && this.hoverAnchorEl !== this.viewportEl);
+      if (pop.classList) {
+        pop.classList.toggle('is-transport-anchored', isTransportAnchored);
+      }
+
       pop.style.left = `${Math.round(popLeft)}px`;
       pop.style.top = 'auto';
       pop.style.bottom = `${Math.round(bottom)}px`;
@@ -1839,6 +1873,9 @@
       this._clusterFocusables = [];
       if (this.clusterPopoverEl) {
         this.clusterPopoverEl.classList.add('hidden');
+        if (this.clusterPopoverEl.classList) {
+          this.clusterPopoverEl.classList.remove('is-transport-anchored');
+        }
       }
       this.requestRender();
     }
@@ -1960,11 +1997,11 @@
       this.hoverEl.style.bottom = `${Math.round(bottom)}px`;
     }
 
-    _updateHover(clientX, relX, relY) {
+    _updateHover(clientX, relX, relY, isTouch = false) {
       if (!this.loaded || !this.hoverEl || this._dragMode || this._clusterOpen) return;
       this._lastClientX = clientX;
       const frame = this.xToFrame(relX);
-      const hitNotes = this._hitTestMarker(relX, relY);
+      const hitNotes = this._hitTestMarker(relX, relY, { isTouch });
 
       if (this.hoverTcEl) this.hoverTcEl.textContent = this._fmtTc(frame);
       if (this.hoverFrameEl) this.hoverFrameEl.textContent = `#${frame}`;
@@ -2171,7 +2208,7 @@
         }
 
         // 3. Direct click / drag-to-retime on a note marker or cluster
-        const hit = this._hitTestMarkerHit(relX, relY);
+        const hit = this._hitTestMarkerHit(relX, relY, { isTouch: e.pointerType === 'touch' });
         if (hit && hit.notes && hit.notes.length) {
           const hitNotes = hit.notes;
           if (hitNotes.length > 1 && this.clusterPopoverEl) {
@@ -2421,7 +2458,7 @@
           } else {
             vp.style.cursor = 'pointer';
           }
-          this._updateHover(e.clientX, relX, relY);
+          this._updateHover(e.clientX, relX, relY, e.pointerType === 'touch');
         }
 
         this.requestRender();

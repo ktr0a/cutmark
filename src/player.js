@@ -11,6 +11,7 @@
   const STANDARD_RATES = [23.976, 24, 25, 29.97, 30, 50, 59.94, 60];
   const SMPTE_4PART_RE = /^(\d{1,2}):(\d{1,2}):(\d{1,2})([:;.])(\d{1,2})$/;
   const SMPTE_3PART_RE = /^(\d{1,2}):(\d{1,2}):(\d{1,2})$/;
+  const SHORT_DF_TC_RE = /^(\d{1,2}):(\d{1,2})([.;])(\d{1,2})$/;
 
   function _exactRate(fps) {
     if (Cutmark.utils && typeof Cutmark.utils.exactFps === 'function') {
@@ -368,6 +369,7 @@
       this._bindVideoEvents();
       this._bindControlEvents();
       this._bindResizeObserver();
+      this._syncVolumeUi();
     }
 
     get maxFrame() {
@@ -496,6 +498,28 @@
             ? utils.parseStartTcToFrames(smpteStr, this.fps, dfArg)
             : parseFallbackStartTcToFrames(smpteStr, this.fps, dfArg);
         return resolveRelative(absFrames);
+      }
+
+      const mShort = str.match(SHORT_DF_TC_RE);
+      if (mShort && this.dropFrame) {
+        const utils = Cutmark.utils;
+        const dfInfo =
+          utils && typeof utils.getDropFrameInfo === 'function'
+            ? utils.getDropFrameInfo(this.fps)
+            : getDropFrameInfo(this.fps);
+        if (dfInfo && dfInfo.supported) {
+          const totalMins = parseInt(mShort[1], 10);
+          const hh = String(Math.floor(totalMins / 60) % 24).padStart(2, '0');
+          const mm = String(totalMins % 60).padStart(2, '0');
+          const ss = mShort[2].padStart(2, '0');
+          const ff = mShort[4].padStart(2, '0');
+          const smpteStr = `${hh}:${mm}:${ss};${ff}`;
+          const frames =
+            utils && typeof utils.parseStartTcToFrames === 'function'
+              ? utils.parseStartTcToFrames(smpteStr, this.fps, true)
+              : parseFallbackStartTcToFrames(smpteStr, this.fps, true);
+          return clamp(Math.round(frames), 0, this.maxFrame);
+        }
       }
 
       return parseTimecode(str, this.fps, this.maxFrame);
@@ -1431,6 +1455,21 @@
       if (iconPause) iconPause.classList.toggle('hidden', !playing);
     }
 
+    _syncVolumeUi(overrideMuted) {
+      const slider = this.controls && this.controls.volSlider;
+      if (!slider || !slider.style || typeof slider.style.setProperty !== 'function') return;
+      const rawVol =
+        this.videoEl && Number.isFinite(this.videoEl.volume)
+          ? this.videoEl.volume
+          : Number(slider.value);
+      const vol = Number.isFinite(rawVol) ? clamp(rawVol, 0, 1) : 1;
+      const muted =
+        typeof overrideMuted === 'boolean'
+          ? overrideMuted
+          : Boolean(this.videoEl && this.videoEl.muted) || vol === 0;
+      slider.style.setProperty('--vol-pct', `${Math.round((muted ? 0 : vol) * 100)}%`);
+    }
+
     syncMuteUi(overrideMuted) {
       this._syncMuteUi(overrideMuted);
     }
@@ -1440,6 +1479,7 @@
         typeof overrideMuted === 'boolean'
           ? overrideMuted
           : this.videoEl.muted || this.videoEl.volume === 0;
+      this._syncVolumeUi(muted);
       const btn = this.controls && this.controls.btnMute;
       if (!btn) return;
       const iconVol = btn.querySelector('.icon-vol');
@@ -1454,6 +1494,11 @@
       const { btnIn, btnOut, btnClearRange, btnLoop, rangeReadout } = this.controls;
       const hasAny = this.inFrame !== null || this.outFrame !== null;
       const hasBoth = this._hasValidRange();
+      const transportBar =
+        btnIn && typeof btnIn.closest === 'function' ? btnIn.closest('.transport-bar') : null;
+      if (transportBar && transportBar.classList) {
+        transportBar.classList.toggle('has-range', hasAny);
+      }
       btnIn.classList.toggle('is-active', this.inFrame !== null);
       btnOut.classList.toggle('is-active', this.outFrame !== null);
       btnClearRange.classList.toggle('hidden', !hasAny);
