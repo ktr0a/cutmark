@@ -178,16 +178,35 @@
     return false;
   }
 
+  function drawRoundedRectPath(ctx, x, y, width, height, radius) {
+    const r = Math.max(0, Math.min(radius, width * 0.5, height * 0.5));
+    ctx.beginPath();
+    ctx.moveTo(x + r, y);
+    ctx.lineTo(x + width - r, y);
+    ctx.quadraticCurveTo(x + width, y, x + width, y + r);
+    ctx.lineTo(x + width, y + height - r);
+    ctx.quadraticCurveTo(x + width, y + height, x + width - r, y + height);
+    ctx.lineTo(x + r, y + height);
+    ctx.quadraticCurveTo(x, y + height, x, y + height - r);
+    ctx.lineTo(x, y + r);
+    ctx.quadraticCurveTo(x, y, x + r, y);
+    ctx.closePath();
+  }
+
   function getTextLayout(ctx, stroke, w, h) {
     const str = typeof stroke.text === 'string' ? stroke.text : '';
     const p0 = stroke.points[0];
-    const pad = 4;
+    const margin = 4;
     const relWidth = Number(stroke.width) > 0 ? Number(stroke.width) : 0.006;
     const fontSize = Math.max(12, textFontScale(relWidth) * h);
     const font = `600 ${fontSize}px "Bahnschrift", "DIN Alternate", system-ui, sans-serif`;
     const lines = str.split('\n');
-    const lineH = fontSize * 1.2;
-    const maxAvailW = Math.max(1, w - pad * 2);
+    const lineH = fontSize * 1.25;
+    const padX = fontSize * 0.38;
+    const padY = fontSize * 0.24;
+    const radius = Math.max(4, fontSize * 0.28);
+    const maxPillW = Math.max(1, w - margin * 2);
+    const maxAvailW = Math.max(1, maxPillW - padX * 2);
     let maxLineW = 0;
 
     if (ctx && typeof ctx.measureText === 'function') {
@@ -211,12 +230,34 @@
 
     const blockW = Math.min(maxLineW, maxAvailW);
     const blockH = Math.max(lineH, lines.length * lineH);
-    const maxX = Math.max(pad, w - pad - blockW);
-    const maxY = Math.max(pad, h - pad - blockH);
-    const x = Math.min(maxX, Math.max(pad, p0[0] * w));
-    const y = Math.min(maxY, Math.max(pad, p0[1] * h));
+    const pillW = Math.min(maxPillW, blockW + padX * 2);
+    const pillH = Math.min(Math.max(1, h - margin * 2), blockH + padY * 2);
+    const maxPillX = Math.max(margin, w - margin - pillW);
+    const maxPillY = Math.max(margin, h - margin - pillH);
+    const pillX = Math.min(maxPillX, Math.max(margin, p0[0] * w));
+    const pillY = Math.min(maxPillY, Math.max(margin, p0[1] * h));
+    const x = pillX + padX;
+    const y = pillY + padY;
 
-    return { x, y, width: blockW, height: blockH, fontSize, font, lines, lineH, maxAvailW, maxLineW };
+    return {
+      x,
+      y,
+      width: blockW,
+      height: blockH,
+      pillX,
+      pillY,
+      pillW,
+      pillH,
+      padX,
+      padY,
+      radius,
+      fontSize,
+      font,
+      lines,
+      lineH,
+      maxAvailW,
+      maxLineW,
+    };
   }
 
   function cloneStroke(s) {
@@ -322,6 +363,9 @@
       this._redoStack = [];
       this._selectedIndex = -1;
       this._dragState = null;
+      this._hoverHandleCursor = null;
+      this._lastDrawClient = null;
+      this._measureCtx = null;
       this._editingTextIndex = -1;
       this._activeStroke = null;
       this._pointerId = null;
@@ -410,11 +454,28 @@
 
     setColor(css) {
       if (typeof css !== 'string' || !css.trim()) return;
-      this._color = css.trim();
+      const nextColor = css.trim();
+      this._color = nextColor;
       this._savePrefs();
       if (this._textInput) {
         this._textInput.style.color = this._color;
         this._textInput.dataset.color = this._color;
+      }
+      if (
+        this._enabled &&
+        this._selectedIndex >= 0 &&
+        this._selectedIndex !== this._editingTextIndex &&
+        this._strokes[this._selectedIndex]
+      ) {
+        const stroke = this._strokes[this._selectedIndex];
+        if (stroke.color !== nextColor) {
+          this._pushUndoSnapshot();
+          stroke.color = nextColor;
+          this._redraw();
+          this._syncToolbar();
+          this._emitChange();
+          return;
+        }
       }
       this._syncToolbar();
     }
@@ -428,7 +489,40 @@
         this._textInput.dataset.width = String(this._width);
         this._positionTextInput();
       }
+      if (
+        this._enabled &&
+        this._selectedIndex >= 0 &&
+        this._selectedIndex !== this._editingTextIndex &&
+        this._strokes[this._selectedIndex]
+      ) {
+        const stroke = this._strokes[this._selectedIndex];
+        if (Math.abs((Number(stroke.width) || 0) - v) > 1e-6) {
+          this._pushUndoSnapshot();
+          stroke.width = v;
+          this._redraw();
+          this._syncToolbar();
+          this._emitChange();
+          return;
+        }
+      }
       this._syncToolbar();
+    }
+
+    hasSelection() {
+      return this._selectedIndex >= 0 && this._selectedIndex < this._strokes.length;
+    }
+
+    clearSelection() {
+      if (this._selectedIndex === -1) return;
+      this._selectedIndex = -1;
+      this._hoverHandleCursor = null;
+      this._updateCanvasClasses();
+      this._redraw();
+      this._syncToolbar();
+    }
+
+    isEditingText() {
+      return Boolean(this._textInput);
     }
 
     getStrokes() {
@@ -479,6 +573,8 @@
     }
 
     redo() {
+      this._finishTextInput(false);
+      this._cancelActiveStroke();
       if (this._redoStack.length === 0) return;
       this._undoStack.push(cloneStrokes(this._strokes));
       this._strokes = this._redoStack.pop();
@@ -619,6 +715,37 @@
       return bar;
     }
 
+    static computeBounds(strokes) {
+      if (!Array.isArray(strokes) || strokes.length === 0) return null;
+      let minX = Infinity;
+      let minY = Infinity;
+      let maxX = -Infinity;
+      let maxY = -Infinity;
+      let found = false;
+      for (const stroke of strokes) {
+        if (!stroke || !Array.isArray(stroke.points)) continue;
+        for (const p of stroke.points) {
+          if (!Array.isArray(p) || p.length < 2) continue;
+          const nx = Number(p[0]);
+          const ny = Number(p[1]);
+          if (!Number.isFinite(nx) || !Number.isFinite(ny)) continue;
+          const cx = clamp01(nx);
+          const cy = clamp01(ny);
+          if (cx < minX) minX = cx;
+          if (cy < minY) minY = cy;
+          if (cx > maxX) maxX = cx;
+          if (cy > maxY) maxY = cy;
+          found = true;
+        }
+      }
+      if (!found) return null;
+      const x = round4(clamp01(minX));
+      const y = round4(clamp01(minY));
+      const x2 = round4(clamp01(maxX));
+      const y2 = round4(clamp01(maxY));
+      return [x, y, round4(clamp01(x2 - x)), round4(clamp01(y2 - y))];
+    }
+
     static render(ctx, strokes, w, h) {
       if (!ctx || !Array.isArray(strokes) || w <= 0 || h <= 0) return;
       ctx.save();
@@ -702,21 +829,28 @@
           if (str.length > 0) {
             const layout = getTextLayout(ctx, stroke, w, h);
             ctx.shadowBlur = 0;
+            ctx.shadowColor = 'transparent';
+            drawRoundedRectPath(ctx, layout.pillX, layout.pillY, layout.pillW, layout.pillH, layout.radius);
+            ctx.fillStyle = 'rgba(11, 13, 17, 0.78)';
+            ctx.fill();
+            ctx.lineWidth = 1;
+            ctx.strokeStyle = 'rgba(255, 255, 255, 0.14)';
+            ctx.stroke();
+
             ctx.font = layout.font;
             ctx.textBaseline = 'top';
             ctx.textAlign = 'left';
-            ctx.strokeStyle = 'rgba(10, 11, 13, 0.9)';
-            ctx.lineWidth = Math.max(2.5, layout.fontSize * 0.14);
-            ctx.lineJoin = 'round';
+            ctx.shadowColor = 'rgba(0, 0, 0, 0.72)';
+            ctx.shadowBlur = Math.max(1.5, layout.fontSize * 0.12);
+            ctx.shadowOffsetX = 0;
+            ctx.shadowOffsetY = 1;
             ctx.fillStyle = color;
 
             for (let i = 0; i < layout.lines.length; i++) {
               const ly = layout.y + i * layout.lineH;
               if (layout.maxLineW > layout.maxAvailW) {
-                ctx.strokeText(layout.lines[i], layout.x, ly, layout.maxAvailW);
                 ctx.fillText(layout.lines[i], layout.x, ly, layout.maxAvailW);
               } else {
-                ctx.strokeText(layout.lines[i], layout.x, ly);
                 ctx.fillText(layout.lines[i], layout.x, ly);
               }
             }
@@ -761,7 +895,16 @@
       this._canvas.classList.toggle('an-tool-text', this._tool === 'text');
       this._canvas.classList.toggle('an-tool-select', this._tool === 'select');
       this._canvas.classList.toggle('an-dragging', Boolean(this._dragState));
-      if (!this._enabled || this._tool !== 'select') {
+      const activeHandleCursor =
+        this._enabled && this._tool === 'select'
+          ? (this._dragState && this._dragState.mode === 'handle'
+              ? this._dragState.cursorClass
+              : this._hoverHandleCursor)
+          : null;
+      this._canvas.classList.toggle('an-handle-nwse', activeHandleCursor === 'an-handle-nwse');
+      this._canvas.classList.toggle('an-handle-nesw', activeHandleCursor === 'an-handle-nesw');
+      this._canvas.classList.toggle('an-handle-move', activeHandleCursor === 'an-handle-move');
+      if (!this._enabled || this._tool !== 'select' || activeHandleCursor) {
         this._canvas.classList.remove('an-hover-stroke');
       }
     }
@@ -774,14 +917,28 @@
         btn.classList.toggle('an-btn-active', active);
         btn.setAttribute('aria-pressed', String(active));
       }
-      const currentCol = this._color.toLowerCase();
+      const selectedStroke =
+        this._enabled &&
+        this._selectedIndex >= 0 &&
+        this._selectedIndex < this._strokes.length
+          ? this._strokes[this._selectedIndex]
+          : null;
+      const displayColor =
+        selectedStroke && typeof selectedStroke.color === 'string' && selectedStroke.color.trim()
+          ? selectedStroke.color.trim()
+          : this._color;
+      const displayWidth =
+        selectedStroke && Number(selectedStroke.width) > 0
+          ? Number(selectedStroke.width)
+          : this._width;
+      const currentCol = displayColor.toLowerCase();
       for (const [css, btn] of colorButtons) {
         const active = css === currentCol;
         btn.classList.toggle('an-swatch-active', active);
         btn.setAttribute('aria-pressed', String(active));
       }
       for (const item of widthButtons) {
-        const active = Math.abs(item.rel - this._width) < 1e-6;
+        const active = Math.abs(item.rel - displayWidth) < 1e-6;
         item.btn.classList.toggle('an-btn-active', active);
         item.btn.setAttribute('aria-pressed', String(active));
       }
@@ -859,7 +1016,7 @@
       }
       if (tool === 'text') {
         const layout = getTextLayout(this._ctx, stroke, w, h);
-        return { x: layout.x, y: layout.y, width: layout.width, height: layout.height };
+        return { x: layout.pillX, y: layout.pillY, width: layout.pillW, height: layout.pillH };
       }
       let minX = Infinity;
       let minY = Infinity;
@@ -884,6 +1041,102 @@
       };
     }
 
+    _getHandlesForStroke(stroke, w, h) {
+      if (!stroke || !Array.isArray(stroke.points) || stroke.points.length < 2) return [];
+      const p0 = stroke.points[0];
+      const p1 = stroke.points[stroke.points.length - 1];
+      if (stroke.tool === 'arrow') {
+        return [
+          { id: 'start', shape: 'circle', x: p0[0] * w, y: p0[1] * h, cursorClass: 'an-handle-move' },
+          { id: 'end', shape: 'circle', x: p1[0] * w, y: p1[1] * h, cursorClass: 'an-handle-move' },
+        ];
+      }
+      if (stroke.tool === 'rect' || stroke.tool === 'ellipse') {
+        const minX = Math.min(p0[0], p1[0]) * w;
+        const maxX = Math.max(p0[0], p1[0]) * w;
+        const minY = Math.min(p0[1], p1[1]) * h;
+        const maxY = Math.max(p0[1], p1[1]) * h;
+        return [
+          { id: 'nw', shape: 'square', x: minX, y: minY, cursorClass: 'an-handle-nwse' },
+          { id: 'ne', shape: 'square', x: maxX, y: minY, cursorClass: 'an-handle-nesw' },
+          { id: 'sw', shape: 'square', x: minX, y: maxY, cursorClass: 'an-handle-nesw' },
+          { id: 'se', shape: 'square', x: maxX, y: maxY, cursorClass: 'an-handle-nwse' },
+        ];
+      }
+      return [];
+    }
+
+    _hitTestHandle(cssX, cssY) {
+      if (
+        !this._enabled ||
+        this._selectedIndex < 0 ||
+        this._selectedIndex >= this._strokes.length ||
+        this._selectedIndex === this._editingTextIndex ||
+        this._cssW <= 0 ||
+        this._cssH <= 0
+      ) {
+        return null;
+      }
+      const handles = this._getHandlesForStroke(this._strokes[this._selectedIndex], this._cssW, this._cssH);
+      let best = null;
+      let bestDist = 11;
+      for (const h of handles) {
+        const d = Math.hypot(cssX - h.x, cssY - h.y);
+        if (d <= bestDist) {
+          bestDist = d;
+          best = h;
+        }
+      }
+      return best;
+    }
+
+    _constrainPoint(tool, anchorNorm, ptNorm) {
+      const w = this._cssW > 0 ? this._cssW : 1;
+      const h = this._cssH > 0 ? this._cssH : 1;
+      const ax = clamp01(anchorNorm[0]);
+      const ay = clamp01(anchorNorm[1]);
+      const axPx = ax * w;
+      const ayPx = ay * h;
+      const pxPx = clamp01(ptNorm[0]) * w;
+      const pyPx = clamp01(ptNorm[1]) * h;
+      const dx = pxPx - axPx;
+      const dy = pyPx - ayPx;
+
+      if (tool === 'arrow') {
+        const len = Math.hypot(dx, dy);
+        if (len < 1e-6) return [round4(ax), round4(ay)];
+        const angle = Math.atan2(dy, dx);
+        const snapped = Math.round(angle / (Math.PI / 4)) * (Math.PI / 4);
+        const ux = Math.cos(snapped);
+        const uy = Math.sin(snapped);
+        let maxLen = len;
+        if (ux > 1e-9) maxLen = Math.min(maxLen, (w - axPx) / ux);
+        else if (ux < -1e-9) maxLen = Math.min(maxLen, -axPx / ux);
+        if (uy > 1e-9) maxLen = Math.min(maxLen, (h - ayPx) / uy);
+        else if (uy < -1e-9) maxLen = Math.min(maxLen, -ayPx / uy);
+        maxLen = Math.max(0, maxLen);
+        return [
+          round4(clamp01((axPx + maxLen * ux) / w)),
+          round4(clamp01((ayPx + maxLen * uy) / h)),
+        ];
+      }
+
+      if (tool === 'rect' || tool === 'ellipse') {
+        const side = Math.max(Math.abs(dx), Math.abs(dy));
+        const sx = dx < 0 ? -1 : 1;
+        const sy = dy < 0 ? -1 : 1;
+        const maxXDist = sx > 0 ? w - axPx : axPx;
+        const maxYDist = sy > 0 ? h - ayPx : ayPx;
+        const clampedSide = Math.max(0, Math.min(side, maxXDist, maxYDist));
+        return [
+          round4(clamp01((axPx + sx * clampedSide) / w)),
+          round4(clamp01((ayPx + sy * clampedSide) / h)),
+        ];
+      }
+
+      return [round4(clamp01(ptNorm[0])), round4(clamp01(ptNorm[1]))];
+    }
+
     _drawSelectionBox(ctx, stroke, w, h) {
       const box = this._getStrokeBounds(stroke, w, h);
       if (!box) return;
@@ -903,6 +1156,28 @@
       ctx.lineWidth = 1.5;
       ctx.strokeStyle = 'rgba(238, 236, 230, 0.85)';
       ctx.strokeRect(bx, by, bw, bh);
+
+      const handles = this._getHandlesForStroke(stroke, w, h);
+      if (handles.length > 0) {
+        if (typeof ctx.setLineDash === 'function') {
+          ctx.setLineDash([]);
+        }
+        ctx.fillStyle = '#eeece6';
+        ctx.strokeStyle = '#101113';
+        ctx.lineWidth = 1.5;
+        for (const handle of handles) {
+          if (handle.shape === 'circle') {
+            ctx.beginPath();
+            ctx.arc(handle.x, handle.y, 4.5, 0, Math.PI * 2);
+            ctx.fill();
+            ctx.stroke();
+          } else {
+            drawRoundedRectPath(ctx, handle.x - 3.5, handle.y - 3.5, 7, 7, 1.5);
+            ctx.fill();
+            ctx.stroke();
+          }
+        }
+      }
       ctx.restore();
     }
 
@@ -924,23 +1199,62 @@
         } else if (tool === 'text') {
           const layout = getTextLayout(this._ctx, s, w, h);
           if (
-            cssX >= layout.x - 8 &&
-            cssX <= layout.x + layout.width + 8 &&
-            cssY >= layout.y - 8 &&
-            cssY <= layout.y + layout.height + 8
+            cssX >= layout.pillX - 6 &&
+            cssX <= layout.pillX + layout.pillW + 6 &&
+            cssY >= layout.pillY - 6 &&
+            cssY <= layout.pillY + layout.pillH + 6
           ) {
             return i;
           }
-        } else if (tool === 'rect' || tool === 'ellipse') {
+        } else if (tool === 'rect') {
           const p0 = s.points[0];
           const p1 = s.points[s.points.length - 1];
           const x0 = Math.min(p0[0], p1[0]) * w;
           const x1 = Math.max(p0[0], p1[0]) * w;
           const y0 = Math.min(p0[1], p1[1]) * h;
           const y1 = Math.max(p0[1], p1[1]) * h;
-          if (cssX >= x0 - 8 && cssX <= x1 + 8 && cssY >= y0 - 8 && cssY <= y1 + 8) {
+          const tol = Math.max(11, lw + 6);
+          if (cssX < x0 - tol || cssX > x1 + tol || cssY < y0 - tol || cssY > y1 + tol) continue;
+          const pt = [cssX, cssY];
+          if (
+            perpDistance(pt, [x0, y0], [x1, y0]) <= tol ||
+            perpDistance(pt, [x1, y0], [x1, y1]) <= tol ||
+            perpDistance(pt, [x1, y1], [x0, y1]) <= tol ||
+            perpDistance(pt, [x0, y1], [x0, y0]) <= tol
+          ) {
             return i;
           }
+        } else if (tool === 'ellipse') {
+          const p0 = s.points[0];
+          const p1 = s.points[s.points.length - 1];
+          const cx = ((p0[0] + p1[0]) * 0.5) * w;
+          const cy = ((p0[1] + p1[1]) * 0.5) * h;
+          const rx = Math.abs(p1[0] - p0[0]) * 0.5 * w;
+          const ry = Math.abs(p1[1] - p0[1]) * 0.5 * h;
+          const tol = Math.max(11, lw + 6);
+          if (rx < 1 && ry < 1) {
+            if (Math.hypot(cssX - cx, cssY - cy) <= tol) return i;
+            continue;
+          }
+          if (rx < 1) {
+            if (perpDistance([cssX, cssY], [cx, cy - ry], [cx, cy + ry]) <= tol) return i;
+            continue;
+          }
+          if (ry < 1) {
+            if (perpDistance([cssX, cssY], [cx - rx, cy], [cx + rx, cy]) <= tol) return i;
+            continue;
+          }
+          const dx = cssX - cx;
+          const dy = cssY - cy;
+          if (Math.abs(dx) > rx + tol || Math.abs(dy) > ry + tol) continue;
+          const normR = Math.hypot(dx / rx, dy / ry);
+          if (normR < 1e-4) {
+            if (Math.min(rx, ry) <= tol) return i;
+            continue;
+          }
+          const gradMag = Math.hypot(dx / (rx * rx), dy / (ry * ry)) / normR;
+          const distPx = gradMag > 0 ? Math.abs(normR - 1) / gradMag : Infinity;
+          if (distPx <= tol) return i;
         } else if (tool === 'arrow') {
           const p0 = s.points[0];
           const p1 = s.points[s.points.length - 1];
@@ -1018,13 +1332,31 @@
       if (this._tool === 'select') {
         this._finishTextInput(true);
         const [cssX, cssY] = this._eventToCss(e);
-        const hit = this._hitTestStroke(cssX, cssY);
-        if (hit >= 0) {
+        const handle = this._hitTestHandle(cssX, cssY);
+        if (handle) {
           e.preventDefault();
-          this._selectedIndex = hit;
-          const origPoints = this._strokes[hit].points.map((p) => [p[0], p[1]]);
+          const stroke = this._strokes[this._selectedIndex];
+          const origPoints = stroke.points.map((p) => [p[0], p[1]]);
+          let anchor;
+          if (stroke.tool === 'arrow') {
+            anchor = handle.id === 'start' ? origPoints[origPoints.length - 1] : origPoints[0];
+          } else {
+            const minNx = Math.min(origPoints[0][0], origPoints[origPoints.length - 1][0]);
+            const maxNx = Math.max(origPoints[0][0], origPoints[origPoints.length - 1][0]);
+            const minNy = Math.min(origPoints[0][1], origPoints[origPoints.length - 1][1]);
+            const maxNy = Math.max(origPoints[0][1], origPoints[origPoints.length - 1][1]);
+            if (handle.id === 'nw') anchor = [maxNx, maxNy];
+            else if (handle.id === 'ne') anchor = [minNx, maxNy];
+            else if (handle.id === 'sw') anchor = [maxNx, minNy];
+            else anchor = [minNx, minNy];
+          }
           this._dragState = {
-            index: hit,
+            mode: 'handle',
+            index: this._selectedIndex,
+            handleId: handle.id,
+            cursorClass: handle.cursorClass,
+            tool: stroke.tool,
+            anchor: [anchor[0], anchor[1]],
             startCssX: cssX,
             startCssY: cssY,
             origPoints,
@@ -1039,9 +1371,51 @@
           }
           this._updateCanvasClasses();
           this._redraw();
+          return;
+        }
+        const hit = this._hitTestStroke(cssX, cssY);
+        if (hit >= 0) {
+          e.preventDefault();
+          this._selectedIndex = hit;
+          const origPoints = this._strokes[hit].points.map((p) => [p[0], p[1]]);
+          let minX = Infinity;
+          let maxX = -Infinity;
+          let minY = Infinity;
+          let maxY = -Infinity;
+          for (const p of origPoints) {
+            if (p[0] < minX) minX = p[0];
+            if (p[0] > maxX) maxX = p[0];
+            if (p[1] < minY) minY = p[1];
+            if (p[1] > maxY) maxY = p[1];
+          }
+          this._dragState = {
+            mode: 'body',
+            index: hit,
+            startCssX: cssX,
+            startCssY: cssY,
+            minX,
+            maxX,
+            minY,
+            maxY,
+            origPoints,
+            beforeSnapshot: cloneStrokes(this._strokes),
+            moved: false,
+          };
+          this._pointerId = e.pointerId;
+          try {
+            this._canvas.setPointerCapture(e.pointerId);
+          } catch {
+            // ignore
+          }
+          this._updateCanvasClasses();
+          this._redraw();
+          this._syncToolbar();
         } else if (this._selectedIndex !== -1) {
           this._selectedIndex = -1;
+          this._hoverHandleCursor = null;
+          this._updateCanvasClasses();
           this._redraw();
+          this._syncToolbar();
         }
         return;
       }
@@ -1081,6 +1455,7 @@
       }
 
       const startPt = [round4(pt[0]), round4(pt[1])];
+      this._lastDrawClient = [e.clientX, e.clientY];
       this._activeStroke = {
         tool: this._tool,
         color: this._color,
@@ -1099,14 +1474,38 @@
         if (Math.hypot(dx, dy) >= 1) {
           this._dragState.moved = true;
         }
-        const dnx = this._cssW > 0 ? dx / this._cssW : 0;
-        const dny = this._cssH > 0 ? dy / this._cssH : 0;
         const stroke = this._strokes[this._dragState.index];
         if (stroke) {
-          stroke.points = this._dragState.origPoints.map((p) => [
-            round4(clamp01(p[0] + dnx)),
-            round4(clamp01(p[1] + dny)),
-          ]);
+          if (this._dragState.mode === 'handle') {
+            const rawPt = this._eventToNorm(e);
+            const targetPt = e.shiftKey
+              ? this._constrainPoint(this._dragState.tool, this._dragState.anchor, rawPt)
+              : [round4(clamp01(rawPt[0])), round4(clamp01(rawPt[1]))];
+            const anchorPt = [round4(clamp01(this._dragState.anchor[0])), round4(clamp01(this._dragState.anchor[1]))];
+            if (this._dragState.tool === 'arrow') {
+              if (this._dragState.handleId === 'start') {
+                stroke.points = [targetPt, anchorPt];
+              } else {
+                stroke.points = [anchorPt, targetPt];
+              }
+            } else {
+              stroke.points = [anchorPt, targetPt];
+              const prod = (targetPt[0] - anchorPt[0]) * (targetPt[1] - anchorPt[1]);
+              if (prod !== 0) {
+                this._dragState.cursorClass = prod > 0 ? 'an-handle-nwse' : 'an-handle-nesw';
+                this._updateCanvasClasses();
+              }
+            }
+          } else {
+            const rawDnx = this._cssW > 0 ? dx / this._cssW : 0;
+            const rawDny = this._cssH > 0 ? dy / this._cssH : 0;
+            const dnx = Math.max(-this._dragState.minX, Math.min(1 - this._dragState.maxX, rawDnx));
+            const dny = Math.max(-this._dragState.minY, Math.min(1 - this._dragState.maxY, rawDny));
+            stroke.points = this._dragState.origPoints.map((p) => [
+              round4(clamp01(p[0] + dnx)),
+              round4(clamp01(p[1] + dny)),
+            ]);
+          }
         }
         this._redraw();
         return;
@@ -1114,13 +1513,24 @@
 
       if (this._enabled && this._tool === 'select' && !this._activeStroke) {
         const [cssX, cssY] = this._eventToCss(e);
-        const over = this._hitTestStroke(cssX, cssY) >= 0;
-        this._canvas.classList.toggle('an-hover-stroke', over);
+        const handle = this._hitTestHandle(cssX, cssY);
+        const nextCursor = handle ? handle.cursorClass : null;
+        if (nextCursor !== this._hoverHandleCursor) {
+          this._hoverHandleCursor = nextCursor;
+          this._updateCanvasClasses();
+        }
+        if (handle) {
+          this._canvas.classList.remove('an-hover-stroke');
+        } else {
+          const over = this._hitTestStroke(cssX, cssY) >= 0;
+          this._canvas.classList.toggle('an-hover-stroke', over);
+        }
         return;
       }
 
       if (!this._activeStroke || e.pointerId !== this._pointerId) return;
       e.preventDefault();
+      this._lastDrawClient = [e.clientX, e.clientY];
       const pt = this._eventToNorm(e);
       if (this._activeStroke.tool === 'pen') {
         const pts = this._activeStroke.points;
@@ -1130,7 +1540,10 @@
           this._redraw();
         }
       } else {
-        this._activeStroke.points[1] = [round4(pt[0]), round4(pt[1])];
+        const endPt = e.shiftKey
+          ? this._constrainPoint(this._activeStroke.tool, this._activeStroke.points[0], pt)
+          : [round4(pt[0]), round4(pt[1])];
+        this._activeStroke.points[1] = endPt;
         this._redraw();
       }
     }
@@ -1168,7 +1581,9 @@
       e.preventDefault();
       const pt = this._eventToNorm(e);
       const stroke = this._activeStroke;
+      const lastClient = this._lastDrawClient;
       this._activeStroke = null;
+      this._lastDrawClient = null;
       this._pointerId = null;
       try {
         if (this._canvas.hasPointerCapture(e.pointerId)) {
@@ -1190,7 +1605,18 @@
         this._syncToolbar();
         this._emitChange();
       } else {
-        stroke.points[1] = [round4(pt[0]), round4(pt[1])];
+        const sameAsLastMove =
+          lastClient &&
+          Number.isFinite(e.clientX) &&
+          Number.isFinite(e.clientY) &&
+          e.clientX === lastClient[0] &&
+          e.clientY === lastClient[1] &&
+          (stroke.points[1][0] !== stroke.points[0][0] || stroke.points[1][1] !== stroke.points[0][1]);
+        if (!sameAsLastMove) {
+          stroke.points[1] = e.shiftKey
+            ? this._constrainPoint(stroke.tool, stroke.points[0], pt)
+            : [round4(pt[0]), round4(pt[1])];
+        }
         const dx = stroke.points[1][0] - stroke.points[0][0];
         const dy = stroke.points[1][1] - stroke.points[0][1];
         if (Math.hypot(dx, dy) >= 0.004) {
@@ -1211,7 +1637,7 @@
     }
 
     _handleDblClick(e) {
-      if (!this._enabled) return;
+      if (!this._enabled || this._tool !== 'select') return;
       this._syncSize();
       const [cssX, cssY] = this._eventToCss(e);
       const hit = this._hitTestStroke(cssX, cssY);
@@ -1226,14 +1652,42 @@
     }
 
     _cancelActiveStroke() {
+      if (this._pointerId !== null) {
+        try {
+          if (
+            typeof this._canvas.hasPointerCapture === 'function' &&
+            this._canvas.hasPointerCapture(this._pointerId)
+          ) {
+            this._canvas.releasePointerCapture(this._pointerId);
+          } else if (typeof this._canvas.releasePointerCapture === 'function') {
+            this._canvas.releasePointerCapture(this._pointerId);
+          }
+        } catch {
+          // ignore
+        }
+      }
       if (this._dragState) {
         this._strokes = this._dragState.beforeSnapshot;
         this._dragState = null;
       }
       this._activeStroke = null;
+      this._lastDrawClient = null;
       this._pointerId = null;
+      this._hoverHandleCursor = null;
       this._updateCanvasClasses();
       this._redraw();
+    }
+
+    _getMeasureCtx() {
+      if (!this._measureCtx) {
+        try {
+          const c = document.createElement('canvas');
+          this._measureCtx = c.getContext('2d');
+        } catch {
+          this._measureCtx = null;
+        }
+      }
+      return this._measureCtx || this._ctx;
     }
 
     _openTextInput(normPt, editIndex = -1) {
@@ -1247,10 +1701,10 @@
       const strokeColor = existing ? existing.color : this._color;
       const strokeWidth = existing ? existing.width : this._width;
 
-      const input = document.createElement('input');
-      input.type = 'text';
+      const input = document.createElement('textarea');
+      input.rows = 1;
       input.className = 'an-text-input';
-      input.placeholder = 'Label text, press Enter';
+      input.placeholder = 'Label…';
       if (existing) {
         input.value = typeof existing.text === 'string' ? existing.text : '';
       }
@@ -1276,7 +1730,7 @@
         if (isEdit && this._editingTextIndex === editIndex) {
           this._editingTextIndex = -1;
         }
-        const value = input.value.trim();
+        const value = input.value.replace(/\r\n?/g, '\n').trim();
         if (input.parentNode) input.parentNode.removeChild(input);
 
         if (isEdit) {
@@ -1341,10 +1795,11 @@
       };
 
       input._finish = finish;
+      input.addEventListener('input', () => this._positionTextInput());
       input.addEventListener('keydown', (ev) => {
         ev.stopPropagation();
         if (ev.isComposing || ev.keyCode === 229) return;
-        if (ev.key === 'Enter') {
+        if (ev.key === 'Enter' && !ev.shiftKey) {
           ev.preventDefault();
           finish(true);
         } else if (ev.key === 'Escape') {
@@ -1380,17 +1835,49 @@
       const pad = 4;
       const widthRel = Number(input.dataset.width) > 0 ? Number(input.dataset.width) : this._width;
       const fontSize = Math.round(Math.max(12, textFontScale(widthRel) * this._cssH));
-      const minBoxW = Math.min(110, Math.max(0, this._cssW - pad * 2));
-      const maxLeft = Math.max(pad, this._cssW - minBoxW - pad);
+      const font = `600 ${fontSize}px "Bahnschrift", "DIN Alternate", system-ui, sans-serif`;
+      const lineHeight = Math.ceil(fontSize * 1.25);
+      const val = typeof input.value === 'string' ? input.value.replace(/\r\n?/g, '\n') : '';
+      const lines = val.length > 0 ? val.split('\n') : [''];
+
+      const measureCtx = this._getMeasureCtx();
+      let maxLineW = 0;
+      if (measureCtx && typeof measureCtx.measureText === 'function') {
+        measureCtx.save();
+        measureCtx.font = font;
+        for (let i = 0; i < lines.length; i++) {
+          const metrics = measureCtx.measureText(lines[i]);
+          if (metrics && Number.isFinite(metrics.width) && metrics.width > maxLineW) {
+            maxLineW = metrics.width;
+          }
+        }
+        measureCtx.restore();
+      } else {
+        for (let i = 0; i < lines.length; i++) {
+          const est = lines[i].length * fontSize * 0.6;
+          if (est > maxLineW) maxLineW = est;
+        }
+      }
+
+      const maxAvailW = Math.max(1, this._cssW - pad * 2);
+      const minBoxW = Math.min(68, maxAvailW);
+      const boxW = Math.min(maxAvailW, Math.max(minBoxW, Math.ceil(maxLineW) + 16));
+      const padY = 8;
+      const maxAvailH = Math.max(lineHeight + padY, this._cssH - pad * 2);
+      const boxH = Math.min(maxAvailH, lines.length * lineHeight + padY);
+
+      const maxLeft = Math.max(pad, this._cssW - boxW - pad);
       const left = Math.min(maxLeft, Math.max(pad, Math.round(rawNx * this._cssW)));
-      const boxH = Math.ceil(fontSize * 1.2) + 6;
       const maxTop = Math.max(pad, this._cssH - boxH - pad);
       const top = Math.min(maxTop, Math.max(pad, Math.round(rawNy * this._cssH)));
 
       input.style.fontSize = `${fontSize}px`;
+      input.style.lineHeight = `${lineHeight}px`;
+      input.style.width = `${boxW}px`;
+      input.style.height = `${boxH}px`;
       input.style.left = `${left}px`;
       input.style.top = `${top}px`;
-      input.style.maxWidth = `${Math.max(minBoxW, this._cssW - left - pad)}px`;
+      input.style.maxWidth = `${maxAvailW}px`;
 
       input.dataset.nx = String(round4(clamp01(left / this._cssW)));
       input.dataset.ny = String(round4(clamp01(top / this._cssH)));
@@ -1438,7 +1925,7 @@
         this._emitChange();
         return;
       }
-      if (!e.ctrlKey && !e.metaKey && !e.altKey && typeof e.key === 'string' && e.key.length === 1) {
+      if (!e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey && typeof e.key === 'string' && e.key.length === 1) {
         const toolId = TOOL_SHORTCUTS.get(e.key.toLowerCase());
         if (toolId) {
           e.preventDefault();

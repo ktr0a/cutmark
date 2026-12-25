@@ -69,6 +69,7 @@
       this.onSelectNote = opts.onSelectNote || (() => {});
       this.onZoomChange = opts.onZoomChange || (() => {});
       this.onRequestWaveform = opts.onRequestWaveform || (() => {});
+      this.isMainPlaying = typeof opts.isMainPlaying === 'function' ? opts.isMainPlaying : () => false;
 
       this.loaded = false;
       this.uiMode = 'easy';
@@ -99,6 +100,7 @@
 
       // Cluster popover state
       this._clusterOpen = false;
+      this._clusterFocusables = [];
 
       // Secondary hidden video for live offline hover preview
       this._previewVideo = document.createElement('video');
@@ -134,8 +136,10 @@
 
       // Pointer drag state: 'scrub' | 'range-paint' | 'handle-in' | 'handle-out' | null
       this._dragMode = null;
+      this._dragPointerId = null;
       this._rangeAnchorFrame = null;
       this._panningOverview = false;
+      this._overviewPointerId = null;
       this._panOffsetFrac = 0;
       this._hoverX = null;
       this._lastClientX = 0;
@@ -181,12 +185,12 @@
       this.requestRender();
     }
 
-    setVideo({ blobUrl, fps, duration, totalFrames, savedZoom = 1 }) {
+    setVideo({ blobUrl, fps, duration, totalFrames, savedZoom = 1, initialFrame = 0 }) {
       this.loaded = true;
       this.fps = fps || 30;
       this.duration = Number.isFinite(duration) && duration > 0 ? duration : 0;
       this.totalFrames = Math.max(1, totalFrames || Math.round(this.duration * this.fps) || 1);
-      this.currentFrame = 0;
+      this.currentFrame = clamp(Math.round(initialFrame || 0), 0, this.totalFrames);
       this.range = { inFrame: null, outFrame: null };
       this.waveformPeaks = null;
       this._wavePeaksVersion += 1;
@@ -194,6 +198,9 @@
       this._closeClusterPopover();
       this.viewStart = 0;
       this.zoom = clamp(Number(savedZoom) || 1, 1, this.maxZoom);
+      if (this.zoom > 1) {
+        this._ensurePlayheadVisible();
+      }
 
       this._previewReady = false;
       this._previewSeeking = false;
@@ -274,6 +281,7 @@
     }
 
     setNotes(allNotes, filteredNotes) {
+      this._closeClusterPopover();
       this.allNotes = allNotes || [];
       this.filteredIds = new Set((filteredNotes || allNotes || []).map((n) => n.id));
       this._overviewDirty = true;
@@ -422,15 +430,21 @@
     }
 
     _syncZoomUi() {
+      const isZoomed = this.zoom > 1.01;
       const label = this.zoom >= 10 ? `${Math.round(this.zoom)}×` : `${this.zoom.toFixed(1)}×`;
       if (this.zoomReadoutEl) {
         this.zoomReadoutEl.textContent = label;
       }
       if (this.overviewEl) {
-        this.overviewEl.classList.toggle('hidden', this.zoom <= 1.01);
+        this.overviewEl.classList.toggle('hidden', !isZoomed);
+      }
+      const panelEl = this.viewportEl && this.viewportEl.parentElement;
+      if (panelEl && panelEl.classList) {
+        panelEl.classList.toggle('has-overview', isZoomed);
+        panelEl.classList.toggle('is-zoomed', isZoomed);
       }
       this._syncOverviewBar();
-      if (this.zoom > 1.01) {
+      if (isZoomed) {
         this._renderOverviewTicks();
       }
     }
@@ -683,10 +697,10 @@
       const playheadVisible = playheadX !== null && playheadX >= -2 && playheadX <= w + 2;
 
       if (playheadVisible) {
-        ctx.strokeStyle = '#f2f0eb';
-        ctx.lineWidth = 1.5;
+        ctx.strokeStyle = 'rgba(242, 240, 235, 0.92)';
+        ctx.lineWidth = 1;
         ctx.beginPath();
-        ctx.moveTo(playheadX, RULER_H);
+        ctx.moveTo(playheadX, 10);
         ctx.lineTo(playheadX, h);
         ctx.stroke();
       }
@@ -748,6 +762,7 @@
         const endSec = (this.viewStart + this.viewSpan) / this.fps;
         const firstTick = Math.ceil(startSec / stepSec) * stepSec;
         const rightSafeX = this._getRulerControlsClearance(w);
+        const playheadX = this.frameToX(this.currentFrame);
 
         ctx.font = '10px "Cascadia Mono", "SF Mono", Consolas, monospace';
         ctx.textBaseline = 'top';
@@ -764,7 +779,8 @@
           ctx.lineTo(Math.round(x) + 0.5, h);
           ctx.stroke();
 
-          if (x + 36 <= w - rightSafeX) {
+          const overlapsPlayhead = x + 4 < playheadX + 8 && x + 36 > playheadX - 8;
+          if (x + 36 <= w - rightSafeX && !overlapsPlayhead) {
             ctx.fillStyle = COLOR_RULER_LABEL;
             const label =
               stepSec < 1
@@ -866,13 +882,24 @@
       }
     }
 
+    _getRangeOutVisualFrame() {
+      const { inFrame, outFrame } = this.range;
+      if (outFrame === null || outFrame === undefined) return null;
+      if (inFrame !== null && inFrame !== undefined && outFrame >= inFrame) {
+        return Math.min(this.totalFrames, outFrame + 1);
+      }
+      return outFrame;
+    }
+
     _drawRange(ctx, w, top, h) {
       const { inFrame, outFrame } = this.range;
       if (inFrame === null && outFrame === null) return;
 
+      const outVisualFrame = this._getRangeOutVisualFrame();
+
       if (inFrame !== null && outFrame !== null && outFrame >= inFrame) {
         const x0 = this.frameToX(inFrame);
-        const x1 = this.frameToX(outFrame + 1);
+        const x1 = this.frameToX(outVisualFrame);
         if (x1 >= 0 && x0 <= w) {
           const rx = Math.max(0, x0);
           const rw = Math.min(w, x1) - rx;
@@ -882,7 +909,7 @@
       }
 
       const drawBracket = (frame, isIn) => {
-        if (frame === null) return;
+        if (frame === null || frame === undefined) return;
         const x = this.frameToX(frame);
         if (x < -8 || x > w + 8) return;
         ctx.strokeStyle = '#2eb8a6';
@@ -898,7 +925,7 @@
       };
 
       drawBracket(inFrame, true);
-      drawBracket(outFrame, false);
+      drawBracket(outVisualFrame, false);
     }
 
     _drawMarkers(ctx, w, waveTop, rangeTop, rangeTrackH, pointTop, pointH, packedRanges, pointNotes) {
@@ -1008,6 +1035,8 @@
         ctx.globalAlpha = alpha;
         if (notes.length === 1) {
           const r = isActive ? 5.2 : 4.2;
+          const hasDraw = Array.isArray(rep.strokes) && rep.strokes.length > 0;
+
           if (isSingleDone) {
             // Opaque marker-lane backing masks vertical playhead line cleanly behind hollow ring
             ctx.globalAlpha = 1;
@@ -1016,19 +1045,13 @@
             ctx.arc(x, midY, r, 0, Math.PI * 2);
             ctx.fill();
 
-            ctx.globalAlpha = isActive ? 0.9 : cl.visible ? 0.48 : 0.2;
+            ctx.globalAlpha = isActive ? 0.95 : cl.visible ? 0.68 : 0.25;
             ctx.strokeStyle = color;
-            ctx.lineWidth = 1.6;
+            ctx.lineWidth = 1.5;
             ctx.beginPath();
             ctx.arc(x, midY, r - 0.5, 0, Math.PI * 2);
             ctx.stroke();
 
-            if (Array.isArray(rep.strokes) && rep.strokes.length > 0) {
-              ctx.fillStyle = color;
-              ctx.beginPath();
-              ctx.arc(x, midY, 1.3, 0, Math.PI * 2);
-              ctx.fill();
-            }
             if (isActive) {
               ctx.globalAlpha = 1;
               ctx.strokeStyle = '#f2f0eb';
@@ -1043,12 +1066,6 @@
             ctx.arc(x, midY, r, 0, Math.PI * 2);
             ctx.fill();
 
-            if (Array.isArray(rep.strokes) && rep.strokes.length > 0) {
-              ctx.fillStyle = COLOR_CANVAS_BG;
-              ctx.beginPath();
-              ctx.arc(x, midY, 1.8, 0, Math.PI * 2);
-              ctx.fill();
-            }
             if (isActive) {
               ctx.strokeStyle = '#f2f0eb';
               ctx.lineWidth = 1.5;
@@ -1057,6 +1074,33 @@
               ctx.stroke();
             }
           }
+
+          if (hasDraw) {
+            const dx = x + 4.0;
+            const dy = midY - 4.0;
+            const ds = 2.2;
+            ctx.save();
+            ctx.globalAlpha = isSingleDone
+              ? cl.visible
+                ? 0.55
+                : 0.22
+              : cl.visible
+                ? 0.95
+                : 0.28;
+            ctx.beginPath();
+            ctx.moveTo(dx, dy - ds);
+            ctx.lineTo(dx + ds, dy);
+            ctx.lineTo(dx, dy + ds);
+            ctx.lineTo(dx - ds, dy);
+            ctx.closePath();
+            ctx.strokeStyle = '#0d0e11';
+            ctx.lineWidth = 1;
+            ctx.stroke();
+            ctx.fillStyle = '#eeece6';
+            ctx.fill();
+            ctx.restore();
+          }
+
           this._pointHits.push({
             notes,
             cx: x,
@@ -1100,9 +1144,10 @@
 
     _hitTestRangeHandle(x, y) {
       if (y < RULER_H || y > RULER_H + 22) return null;
-      const { inFrame, outFrame } = this.range;
+      const { inFrame } = this.range;
+      const outVisualFrame = this._getRangeOutVisualFrame();
       if (inFrame !== null && Math.abs(x - this.frameToX(inFrame)) <= 10) return 'handle-in';
-      if (outFrame !== null && Math.abs(x - this.frameToX(outFrame)) <= 10) return 'handle-out';
+      if (outVisualFrame !== null && Math.abs(x - this.frameToX(outVisualFrame)) <= 10) return 'handle-out';
       return null;
     }
 
@@ -1124,7 +1169,7 @@
       return hit ? hit.notes : null;
     }
 
-    _openClusterPopover(hit, fallbackClientX) {
+    _openClusterPopover(hit, viaPointer = false) {
       const pop = this.clusterPopoverEl;
       if (!pop || !hit || !hit.notes || hit.notes.length < 2) return;
 
@@ -1132,6 +1177,7 @@
       const minF = sorted[0].frame;
       const maxF = sorted[sorted.length - 1].frame;
 
+      pop.tabIndex = -1;
       pop.textContent = '';
 
       const header = document.createElement('div');
@@ -1199,57 +1245,39 @@
         itemBtns.push(itemBtn);
       }
 
-      list.addEventListener('keydown', (ev) => {
-        if (ev.key !== 'ArrowDown' && ev.key !== 'ArrowUp' && ev.key !== 'Home' && ev.key !== 'End') return;
-        if (!itemBtns.length) return;
-        const activeEl = typeof document !== 'undefined' ? document.activeElement : null;
-        const idx = itemBtns.indexOf(activeEl);
-        let nextIdx = 0;
-        if (ev.key === 'ArrowDown') {
-          nextIdx = idx < 0 ? 0 : (idx + 1) % itemBtns.length;
-        } else if (ev.key === 'ArrowUp') {
-          nextIdx = idx < 0 ? itemBtns.length - 1 : (idx - 1 + itemBtns.length) % itemBtns.length;
-        } else if (ev.key === 'Home') {
-          nextIdx = 0;
-        } else if (ev.key === 'End') {
-          nextIdx = itemBtns.length - 1;
-        }
-        ev.preventDefault();
-        ev.stopPropagation();
-        if (typeof itemBtns[nextIdx].focus === 'function') {
-          itemBtns[nextIdx].focus();
-        }
-      });
-
       pop.appendChild(list);
+      this._clusterFocusables = [...itemBtns, zoomBtn];
 
       this._hideHover();
       this._clusterOpen = true;
       pop.classList.remove('hidden');
 
       const vpRect = this.viewportEl.getBoundingClientRect();
-      const anchorClientX = Number.isFinite(hit.cx) ? vpRect.left + hit.cx : fallbackClientX;
-      const anchorTop = this.hoverAnchorEl
-        ? this.hoverAnchorEl.getBoundingClientRect().top
-        : vpRect.top + (Number.isFinite(hit.y0) ? hit.y0 : 0);
-      const popW = pop.offsetWidth || 240;
+      const hitCx = Number.isFinite(hit.cx) ? hit.cx : vpRect.width / 2;
+      const anchorClientX = vpRect.left + hitCx;
+      const anchorTop = vpRect.top + 6;
+      const popW = pop.offsetWidth || 328;
       const popH = pop.offsetHeight || 180;
       const winW = typeof window !== 'undefined' ? window.innerWidth : 1024;
       const winH = typeof window !== 'undefined' ? window.innerHeight : 768;
 
-      const left = clamp(anchorClientX - popW / 2, 8, Math.max(8, winW - popW - 8));
-      const bottom = Math.max(8, Math.min(winH - anchorTop + 8, winH - popH - 8));
+      const popLeft = clamp(anchorClientX - popW / 2, 8, Math.max(8, winW - popW - 8));
+      const bottom = Math.max(8, Math.min(winH - anchorTop, winH - popH - 8));
+      const caretX = Math.round(clamp(hitCx + vpRect.left - popLeft, 16, Math.max(16, popW - 16)));
 
-      pop.style.left = `${Math.round(left)}px`;
+      pop.style.left = `${Math.round(popLeft)}px`;
       pop.style.top = 'auto';
       pop.style.bottom = `${Math.round(bottom)}px`;
+      if (pop.style && typeof pop.style.setProperty === 'function') {
+        pop.style.setProperty('--caret-x', `${caretX}px`);
+      }
 
-      const firstItem = itemBtns[0];
-      if (firstItem && typeof firstItem.focus === 'function') {
+      const focusTarget = viaPointer === true ? pop : itemBtns[0] || pop;
+      if (focusTarget && typeof focusTarget.focus === 'function') {
         try {
-          firstItem.focus({ preventScroll: true });
+          focusTarget.focus({ preventScroll: true });
         } catch {
-          firstItem.focus();
+          focusTarget.focus();
         }
       }
     }
@@ -1257,6 +1285,7 @@
     _closeClusterPopover() {
       if (!this._clusterOpen) return;
       this._clusterOpen = false;
+      this._clusterFocusables = [];
       if (this.clusterPopoverEl) {
         this.clusterPopoverEl.classList.add('hidden');
       }
@@ -1269,9 +1298,10 @@
         this._previewQueuedTime = clamped;
         return;
       }
+      const minIntervalMs = this.isMainPlaying() ? 70 : 16;
       const now = performance.now();
       const elapsed = now - this._previewLastReqAt;
-      if (elapsed < 55) {
+      if (elapsed < minIntervalMs) {
         this._previewQueuedTime = clamped;
         if (!this._previewDrainTimer) {
           this._previewDrainTimer = setTimeout(() => {
@@ -1281,7 +1311,7 @@
               this._previewQueuedTime = null;
               this._seekPreview(next);
             }
-          }, 60 - elapsed);
+          }, Math.max(1, minIntervalMs - elapsed));
         }
         return;
       }
@@ -1379,6 +1409,46 @@
     _bindEvents() {
       const vp = this.viewportEl;
 
+      if (this.clusterPopoverEl) {
+        this.clusterPopoverEl.tabIndex = -1;
+        this.clusterPopoverEl.addEventListener('keydown', (ev) => {
+          if (!this._clusterOpen) return;
+          if (ev.key === 'Escape') {
+            ev.preventDefault();
+            ev.stopPropagation();
+            this._closeClusterPopover();
+            return;
+          }
+          if (
+            ev.key !== 'ArrowDown' &&
+            ev.key !== 'ArrowUp' &&
+            ev.key !== 'Home' &&
+            ev.key !== 'End'
+          ) {
+            return;
+          }
+          const focusables = this._clusterFocusables || [];
+          if (!focusables.length) return;
+          const activeEl = typeof document !== 'undefined' ? document.activeElement : null;
+          const idx = focusables.indexOf(activeEl);
+          let nextIdx = 0;
+          if (ev.key === 'ArrowDown') {
+            nextIdx = idx < 0 ? 0 : (idx + 1) % focusables.length;
+          } else if (ev.key === 'ArrowUp') {
+            nextIdx = idx < 0 ? focusables.length - 1 : (idx - 1 + focusables.length) % focusables.length;
+          } else if (ev.key === 'Home') {
+            nextIdx = 0;
+          } else if (ev.key === 'End') {
+            nextIdx = focusables.length - 1;
+          }
+          ev.preventDefault();
+          ev.stopPropagation();
+          if (typeof focusables[nextIdx].focus === 'function') {
+            focusables[nextIdx].focus();
+          }
+        });
+      }
+
       if (typeof document !== 'undefined') {
         document.addEventListener('pointerdown', (e) => {
           if (!this._clusterOpen) return;
@@ -1426,6 +1496,7 @@
       vp.addEventListener('pointerdown', (e) => {
         if (e.target !== this.canvasEl) return;
         if (e.button !== 0 || !this.loaded) return;
+        if (this._dragMode || this._dragPointerId !== null) return;
         const rect = vp.getBoundingClientRect();
         const relX = clamp(e.clientX - rect.left, 0, rect.width);
         const relY = clamp(e.clientY - rect.top, 0, rect.height);
@@ -1436,8 +1507,13 @@
           this._closeClusterPopover();
           this._hideHover();
           this._dragMode = handle;
+          this._dragPointerId = e.pointerId;
           this._rangeAnchorFrame = handle === 'handle-in' ? this.range.outFrame : this.range.inFrame;
-          if (vp.setPointerCapture) vp.setPointerCapture(e.pointerId);
+          try {
+            if (vp.setPointerCapture) vp.setPointerCapture(e.pointerId);
+          } catch {
+            // ignore
+          }
           this.onScrubStart();
           return;
         }
@@ -1448,8 +1524,13 @@
           this._hideHover();
           const anchor = this.xToFrame(relX);
           this._dragMode = 'range-paint';
+          this._dragPointerId = e.pointerId;
           this._rangeAnchorFrame = anchor;
-          if (vp.setPointerCapture) vp.setPointerCapture(e.pointerId);
+          try {
+            if (vp.setPointerCapture) vp.setPointerCapture(e.pointerId);
+          } catch {
+            // ignore
+          }
           this.onScrubStart();
           this.onRangeDrag(anchor, anchor, true);
           this.onSeek(anchor);
@@ -1462,7 +1543,7 @@
           const hitNotes = hit.notes;
           if (hitNotes.length > 1 && this.clusterPopoverEl) {
             e.preventDefault();
-            this._openClusterPopover(hit, e.clientX);
+            this._openClusterPopover(hit, true);
             return;
           }
           this._closeClusterPopover();
@@ -1479,12 +1560,18 @@
         this._closeClusterPopover();
         this._hideHover();
         this._dragMode = 'scrub';
-        if (vp.setPointerCapture) vp.setPointerCapture(e.pointerId);
+        this._dragPointerId = e.pointerId;
+        try {
+          if (vp.setPointerCapture) vp.setPointerCapture(e.pointerId);
+        } catch {
+          // ignore
+        }
         this.onScrubStart();
         this.onSeek(this.xToFrame(relX));
       });
 
       vp.addEventListener('pointermove', (e) => {
+        if (this._dragMode && e.pointerId !== this._dragPointerId) return;
         if (e.target !== this.canvasEl && !this._dragMode) {
           this._hideHover();
           return;
@@ -1531,8 +1618,10 @@
 
       const endDrag = (e) => {
         if (!this._dragMode) return;
+        if (e.pointerId !== this._dragPointerId) return;
         const prevMode = this._dragMode;
         this._dragMode = null;
+        this._dragPointerId = null;
         this._rangeAnchorFrame = null;
         try {
           if (vp.releasePointerCapture) vp.releasePointerCapture(e.pointerId);
@@ -1622,9 +1711,15 @@
       if (ov) {
         ov.addEventListener('pointerdown', (e) => {
           if (!this.loaded || this.zoom <= 1.01) return;
+          if (this._panningOverview || this._overviewPointerId !== null) return;
           this._closeClusterPopover();
           this._panningOverview = true;
-          if (ov.setPointerCapture) ov.setPointerCapture(e.pointerId);
+          this._overviewPointerId = e.pointerId;
+          try {
+            if (ov.setPointerCapture) ov.setPointerCapture(e.pointerId);
+          } catch {
+            // ignore
+          }
           const rect = ov.getBoundingClientRect();
           const clickFrac = clamp((e.clientX - rect.left) / Math.max(1, rect.width), 0, 1);
           const winStartFrac = this.viewStart / this.totalFrames;
@@ -1645,7 +1740,7 @@
         });
 
         ov.addEventListener('pointermove', (e) => {
-          if (!this._panningOverview) return;
+          if (!this._panningOverview || e.pointerId !== this._overviewPointerId) return;
           const rect = ov.getBoundingClientRect();
           const frac = clamp((e.clientX - rect.left) / Math.max(1, rect.width), 0, 1);
           this.viewStart = clamp(
@@ -1659,8 +1754,9 @@
         });
 
         const endPan = (e) => {
-          if (!this._panningOverview) return;
+          if (!this._panningOverview || e.pointerId !== this._overviewPointerId) return;
           this._panningOverview = false;
+          this._overviewPointerId = null;
           try {
             if (ov.releasePointerCapture) ov.releasePointerCapture(e.pointerId);
           } catch {
@@ -1696,117 +1792,6 @@
     }
   }
 
-  /**
-   * Decode audio track from a local video File using Web Audio API.
-   * Caps maximum buffer decoding to 300 MB and 30 minutes to avoid browser OOM crashes.
-   */
-  const MAX_DECODE_BYTES = 300 * 1024 * 1024;
-  const MAX_DECODE_DURATION_SEC = 1800;
-
-  let activeAudioCtx = null;
-  let activeDecodeSeq = 0;
-
-  function abortWaveformDecode() {
-    activeDecodeSeq += 1;
-    const ctx = activeAudioCtx;
-    activeAudioCtx = null;
-    if (ctx && typeof ctx.close === 'function') {
-      try {
-        const res = ctx.close();
-        if (res && typeof res.catch === 'function') res.catch(() => {});
-      } catch {
-        // ignore close errors
-      }
-    }
-  }
-
-  async function extractWaveformFromFile(file, durationSec) {
-    abortWaveformDecode();
-    const mySeq = activeDecodeSeq;
-
-    if (file && file.size > MAX_DECODE_BYTES) {
-      throw new Error('File exceeds 300 MB limit for in-browser waveform decoding');
-    }
-    if (Number.isFinite(durationSec) && durationSec > MAX_DECODE_DURATION_SEC) {
-      throw new Error('Video exceeds 30 min limit for in-browser waveform decoding');
-    }
-    const AudioCtx = global.AudioContext || global.webkitAudioContext;
-    if (!AudioCtx) throw new Error('Web Audio unavailable');
-
-    let buf = await file.arrayBuffer();
-    if (mySeq !== activeDecodeSeq) {
-      buf = null;
-      throw new Error('Waveform decode aborted');
-    }
-
-    const ctx = new AudioCtx();
-    activeAudioCtx = ctx;
-    try {
-      let audioBuf = await ctx.decodeAudioData(buf);
-      buf = null;
-      if (mySeq !== activeDecodeSeq) {
-        audioBuf = null;
-        throw new Error('Waveform decode aborted');
-      }
-
-      const dur =
-        audioBuf.duration > 0
-          ? audioBuf.duration
-          : Number.isFinite(durationSec) && durationSec > 0
-            ? durationSec
-            : 1;
-      const perSec = clamp(Math.round(4000 / Math.max(1, dur)), 10, 100);
-      const totalBins = Math.max(120, Math.min(8000, Math.ceil(dur * perSec)));
-      const peaks = new Float32Array(totalBins);
-      const channels = audioBuf.numberOfChannels;
-      const len = audioBuf.length;
-      const samplesPerBin = Math.max(1, Math.floor(len / totalBins));
-
-      for (let ch = 0; ch < channels; ch++) {
-        const data = audioBuf.getChannelData(ch);
-        for (let b = 0; b < totalBins; b++) {
-          const start = b * samplesPerBin;
-          const end = Math.min(len, start + samplesPerBin);
-          const stride = Math.max(1, Math.floor((end - start) / 48));
-          let max = peaks[b];
-          for (let i = start; i < end; i += stride) {
-            const v = Math.abs(data[i]);
-            if (v > max) max = v;
-          }
-          peaks[b] = max;
-        }
-      }
-      // Drop AudioBuffer reference immediately so decoded PCM channels can be garbage-collected
-      audioBuf = null;
-
-      let globalMax = 0;
-      for (let i = 0; i < peaks.length; i++) {
-        if (peaks[i] > globalMax) globalMax = peaks[i];
-      }
-      if (globalMax > 0.001) {
-        for (let i = 0; i < peaks.length; i++) {
-          peaks[i] = Math.min(1, peaks[i] / globalMax);
-        }
-      }
-      return { peaks, perSecond: totalBins / dur, duration: dur };
-    } finally {
-      buf = null;
-      if (activeAudioCtx === ctx) {
-        activeAudioCtx = null;
-      }
-      if (typeof ctx.close === 'function') {
-        try {
-          const res = ctx.close();
-          if (res && typeof res.catch === 'function') res.catch(() => {});
-        } catch {
-          // ignore
-        }
-      }
-    }
-  }
-
   Cutmark.roundedRectPath = roundedRectPath;
   Cutmark.Timeline = Timeline;
-  Cutmark.extractWaveformFromFile = extractWaveformFromFile;
-  Cutmark.abortWaveformDecode = abortWaveformDecode;
-})(window);
+})(typeof window !== 'undefined' ? window : globalThis);

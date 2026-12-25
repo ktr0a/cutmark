@@ -4,7 +4,7 @@
 
   const Cutmark = (global.Cutmark = global.Cutmark || {});
 
-  Cutmark.VERSION = '4.0.0';
+  Cutmark.VERSION = '5.0.0';
 
   Cutmark.PRIORITIES = [
     { id: 'must', label: 'Must', color: '#e05252', shortcut: '1' },
@@ -112,6 +112,95 @@
 
   function formatTimecodeFilename(frame, fps) {
     return formatTimecode(frame, fps).replace(/[:.]/g, '-');
+  }
+
+  function getDropFrameInfo(fps) {
+    const fpsNum = Number(fps) > 0 ? Number(fps) : 30;
+    if (Math.abs(fpsNum - 29.97) < 0.015 || Math.abs(fpsNum - 30000 / 1001) < 0.015) {
+      return { supported: true, nominalFps: 30, dropFrames: 2 };
+    }
+    if (Math.abs(fpsNum - 59.94) < 0.015 || Math.abs(fpsNum - 60000 / 1001) < 0.015) {
+      return { supported: true, nominalFps: 60, dropFrames: 4 };
+    }
+    return { supported: false, nominalFps: Math.max(1, Math.round(fpsNum)), dropFrames: 0 };
+  }
+
+  function parseStartTcToFrames(str, fps, dropFrame) {
+    if (typeof str !== 'string') return 0;
+    const match = str.trim().match(/^(\d{1,2}):(\d{1,2}):(\d{1,2})([:;])(\d{1,2})$/);
+    if (!match) return 0;
+    const hrs = Math.max(0, parseInt(match[1], 10) % 24);
+    const mins = clamp(parseInt(match[2], 10), 0, 59);
+    const secs = clamp(parseInt(match[3], 10), 0, 59);
+    const sep = match[4];
+    const dfInfo = getDropFrameInfo(fps);
+    const nominalFps = dfInfo.nominalFps;
+    const frames = clamp(parseInt(match[5], 10), 0, Math.max(0, nominalFps - 1));
+    const dfFlag =
+      typeof dropFrame === 'object' && dropFrame !== null ? Boolean(dropFrame.dropFrame) : Boolean(dropFrame);
+    const useDf = dfInfo.supported && (sep === ';' || dfFlag);
+    const totalMinutes = hrs * 60 + mins;
+    const rawFrames = (hrs * 3600 + mins * 60 + secs) * nominalFps + frames;
+    if (useDf) {
+      const dropped = dfInfo.dropFrames * (totalMinutes - Math.floor(totalMinutes / 10));
+      return Math.max(0, rawFrames - dropped);
+    }
+    return Math.max(0, rawFrames);
+  }
+
+  function formatSmpteTimecode(frame, fps, opts = {}) {
+    const safeOpts = opts && typeof opts === 'object' ? opts : {};
+    const dfInfo = getDropFrameInfo(fps);
+    const nominalFps = dfInfo.nominalFps;
+    const dropFrame = Boolean(safeOpts.dropFrame);
+    const rawOffset =
+      safeOpts.startTcFrames !== undefined ? safeOpts.startTcFrames : safeOpts.offsetFrames;
+    const offset = Number.isFinite(Number(rawOffset)) ? Math.round(Number(rawOffset)) : 0;
+    const f = Math.max(0, Math.round(frame || 0) + offset);
+    const pad2 = (n) => String(n).padStart(2, '0');
+
+    if (dropFrame && dfInfo.supported) {
+      const dropFrames = dfInfo.dropFrames;
+      const framesPer10Min = nominalFps * 600 - dropFrames * 9;
+      const framesPerMin = nominalFps * 60 - dropFrames;
+      const framesPer24Hr = framesPer10Min * 144;
+      const f24 = f % framesPer24Hr;
+      const d = Math.floor(f24 / framesPer10Min);
+      const m = f24 % framesPer10Min;
+      const extraDrops = m < dropFrames ? 0 : Math.floor((m - dropFrames) / framesPerMin);
+      const adjusted = f24 + dropFrames * 9 * d + dropFrames * extraDrops;
+
+      const remFrames = adjusted % nominalFps;
+      const totalSec = Math.floor(adjusted / nominalFps);
+      const secs = totalSec % 60;
+      const mins = Math.floor(totalSec / 60) % 60;
+      const hrs = Math.floor(totalSec / 3600) % 24;
+      return `${pad2(hrs)}:${pad2(mins)}:${pad2(secs)};${pad2(remFrames)}`;
+    }
+
+    const totalSec = Math.floor(f / nominalFps);
+    const hrs = Math.floor(totalSec / 3600) % 24;
+    const mins = Math.floor((totalSec % 3600) / 60);
+    const secs = totalSec % 60;
+    let remFrames = f % nominalFps;
+    if (nominalFps > 100) {
+      remFrames = Math.min(99, Math.floor((remFrames * 100) / nominalFps));
+    } else {
+      remFrames = Math.min(99, remFrames);
+    }
+    return `${pad2(hrs)}:${pad2(mins)}:${pad2(secs)}:${pad2(remFrames)}`;
+  }
+
+  function formatSessionTimecode(frame, fps, opts = {}) {
+    const safeOpts = opts && typeof opts === 'object' ? opts : {};
+    const rawOffset =
+      safeOpts.startTcFrames !== undefined ? safeOpts.startTcFrames : safeOpts.offsetFrames;
+    const startTcFrames = Number.isFinite(Number(rawOffset)) ? Math.max(0, Math.round(Number(rawOffset))) : 0;
+    const dropFrame = Boolean(safeOpts.dropFrame);
+    if (!startTcFrames && !dropFrame) {
+      return formatTimecode(frame, fps);
+    }
+    return formatSmpteTimecode(frame, fps, { startTcFrames, dropFrame });
   }
 
   function formatDuration(seconds) {
@@ -337,15 +426,17 @@
   }
 
   const STEM_SUFFIX_RE =
-    /(?:[-_ .]+(?:cut|v|ver|version|rev|revision|draft|edit|pass|export|final)[-_ .]*\d*|(?:cut|v|ver|version|rev|revision|draft|edit|pass|export|final)\d+)$/i;
+    /(?:[-_ .]+(?:(?:19|20)\d{2}(?:[-_.]?\d{2}[-_.]?\d{2})|(?:cut|v|ver|version|rev|revision|draft|edit|pass|export|final|render|master|web|h\.?264|h\.?265|hevc|prores(?:422|4444)?|dnxhr|1080p|2160p|720p|4k)(?:[-_ .]*\d+)?)|(?:cut|v|ver|version|rev|revision|draft|edit|pass|export|final)\d+)$/i;
 
   function normalizeVideoStem(videoName) {
     if (typeof videoName !== 'string') return '';
     let stem = videoName.trim().replace(/\.[^.]+$/, '');
-    for (let pass = 0; pass < 2; pass++) {
+    for (let pass = 0; pass < 3; pass++) {
       const next = stem.replace(STEM_SUFFIX_RE, '');
       if (next === stem) break;
-      stem = next;
+      const cleanedNext = next.replace(/[-_ .]+$/, '');
+      if (cleanedNext.length < 3) break;
+      stem = cleanedNext;
     }
     return stem.replace(/[-_ .]+$/, '').toLowerCase();
   }
@@ -447,20 +538,22 @@
       const db = await openHandleDb();
       if (!db) return null;
       return await new Promise((resolve) => {
+        let settled = false;
+        const finish = (val) => {
+          if (settled) return;
+          settled = true;
+          try { db.close(); } catch { /* ignore */ }
+          resolve(val);
+        };
         try {
           const tx = db.transaction(HANDLE_STORE, 'readonly');
+          tx.onerror = () => finish(null);
+          tx.onabort = () => finish(null);
           const req = tx.objectStore(HANDLE_STORE).get(fingerprint);
-          req.onsuccess = () => {
-            try { db.close(); } catch { /* ignore */ }
-            resolve(req.result || null);
-          };
-          req.onerror = () => {
-            try { db.close(); } catch { /* ignore */ }
-            resolve(null);
-          };
+          req.onsuccess = () => finish(req.result || null);
+          req.onerror = () => finish(null);
         } catch {
-          try { db.close(); } catch { /* ignore */ }
-          resolve(null);
+          finish(null);
         }
       });
     } catch {
@@ -516,6 +609,8 @@
       height: sessionData.height || 0,
       duration: sessionData.duration || 0,
       fps: sessionData.fps || 30,
+      startTc: typeof sessionData.startTc === 'string' ? sessionData.startTc : '00:00:00:00',
+      dropFrame: typeof sessionData.dropFrame === 'boolean' ? sessionData.dropFrame : null,
       roundTitle: sessionData.roundTitle || '',
       general: sessionData.general || '',
       notes: leanNotes,
@@ -592,6 +687,8 @@
         ? raw.exportPrefs
         : null;
     const safeZone = typeof raw.safeZone === 'string' && raw.safeZone.trim() ? raw.safeZone.trim() : 'off';
+    const reviewerName =
+      typeof raw.reviewerName === 'string' ? raw.reviewerName.trim().slice(0, 40) : '';
     return {
       ...raw,
       uiMode: raw.uiMode === 'advanced' ? 'advanced' : 'easy',
@@ -601,6 +698,7 @@
       sidebarWidth: Number.isFinite(Number(raw.sidebarWidth)) ? clamp(Number(raw.sidebarWidth), 300, 520) : null,
       exportPrefs,
       safeZone,
+      reviewerName,
     };
   }
 
@@ -645,6 +743,38 @@
     const col = nx < 1 / 3 ? 'left' : nx <= 2 / 3 ? 'center' : 'right';
     if (row === 'middle' && col === 'center') return 'center';
     return `${row}-${col}`;
+  }
+
+  /**
+   * Compute normalized bounding box [x, y, w, h] across all stroke points (each rounded to 4 decimals, clamped [0, 1]).
+   * Returns null when no valid stroke points exist.
+   */
+  function computeStrokesBounds(strokes) {
+    if (!Array.isArray(strokes) || strokes.length === 0) return null;
+    let minX = Infinity;
+    let minY = Infinity;
+    let maxX = -Infinity;
+    let maxY = -Infinity;
+    let count = 0;
+    for (const s of strokes) {
+      if (!s || !Array.isArray(s.points)) continue;
+      for (const p of s.points) {
+        if (!Array.isArray(p) || p.length < 2) continue;
+        const x = Number(p[0]);
+        const y = Number(p[1]);
+        if (!Number.isFinite(x) || !Number.isFinite(y)) continue;
+        const cx = clamp(x, 0, 1);
+        const cy = clamp(y, 0, 1);
+        if (cx < minX) minX = cx;
+        if (cy < minY) minY = cy;
+        if (cx > maxX) maxX = cx;
+        if (cy > maxY) maxY = cy;
+        count++;
+      }
+    }
+    if (count === 0) return null;
+    const round4 = (v) => Math.round(clamp(v, 0, 1) * 10000) / 10000;
+    return [round4(minX), round4(minY), round4(maxX - minX), round4(maxY - minY)];
   }
 
   /**
@@ -792,6 +922,10 @@
     noteDisplayColor,
     formatTimecode,
     formatTimecodeFilename,
+    getDropFrameInfo,
+    parseStartTcToFrames,
+    formatSmpteTimecode,
+    formatSessionTimecode,
     formatDuration,
     formatFileSize,
     formatFps,
@@ -808,6 +942,7 @@
     saveViewPrefs,
     loadSession,
     findSessionByFileName,
+    normalizeVideoStem,
     findRelatedSessionByStem,
     saveFileHandle,
     loadFileHandle,
@@ -818,6 +953,7 @@
     loadGlobalPrefs,
     saveGlobalPrefs,
     describeStrokeRegion,
+    computeStrokesBounds,
     normalizeImportedNotes,
     copyTextToClipboard,
   };

@@ -10,6 +10,7 @@
 <body>
   <input id="file-input-video" type="file" accept="video/*,.mp4,.mov,.webm,.mkv,.m4v" class="sr-only">
   <input id="file-input-session" type="file" accept=".json,.zip,application/json,application/zip" class="sr-only">
+  <input id="file-input-compare" type="file" accept="video/*,.mp4,.mov,.webm,.mkv,.m4v" class="sr-only">
 
   <div id="app" class="app-shell is-empty">
     <!-- Top Instrument Bar -->
@@ -70,6 +71,7 @@
             <button class="dropdown-item" type="button" role="menuitem" data-menu-action="save-json">Save session JSON</button>
             <button class="dropdown-item" type="button" role="menuitem" data-menu-action="copy-md">Copy Markdown summary</button>
             <button class="dropdown-item" type="button" role="menuitem" data-menu-action="ripple-shift">Ripple-shift timestamps…</button>
+            <button class="dropdown-item" type="button" role="menuitem" data-menu-action="compare-cut">Compare with reference cut…</button>
 
             <div class="dropdown-sep" role="separator"></div>
 
@@ -83,6 +85,10 @@
                 <option value="broadcast">16:9 Action / Title</option>
                 <option value="thirds">Rule of thirds</option>
               </select>
+            </div>
+            <div class="dropdown-select-row">
+              <label for="reviewer-name-input">Author</label>
+              <input id="reviewer-name-input" class="dropdown-inline-input" type="text" maxlength="32" placeholder="Reviewer" aria-label="Reviewer name for replies">
             </div>
 
             <div class="dropdown-sep" role="separator"></div>
@@ -146,9 +152,23 @@
         <div id="player-container" class="player-container">
           <div id="player-stage" class="player-stage">
             <video id="video-el" class="video-el" preload="auto" playsinline></video>
+            <video id="compare-video-el" class="video-el compare-video-el hidden" preload="auto" playsinline muted></video>
+            <div id="compare-wipe-handle" class="compare-wipe-handle hidden" role="slider" tabindex="0" aria-label="Compare split position" aria-valuemin="5" aria-valuemax="95" aria-valuenow="50">
+              <span class="compare-wipe-line" aria-hidden="true"></span>
+              <span class="compare-wipe-grip" aria-hidden="true">
+                <svg viewBox="0 0 14 14" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><polyline points="4.5 4.5 2 7 4.5 9.5"/><polyline points="9.5 4.5 12 7 9.5 9.5"/></svg>
+              </span>
+            </div>
+            <div id="compare-label-a" class="compare-corner-tag hidden">A · Current</div>
+            <div id="compare-label-b" class="compare-corner-tag compare-corner-tag-b hidden">B · Reference</div>
             <div id="annot-host" class="annot-host" aria-label="Frame drawing overlay">
               <div id="safe-zone-overlay" class="safe-zone-overlay hidden" aria-hidden="true"></div>
             </div>
+
+            <button id="safe-zone-chip" class="safe-zone-chip hidden" type="button" title="Click to turn off safe-zone guide">
+              <span id="safe-zone-chip-label"></span>
+              <span class="safe-zone-chip-x" aria-hidden="true">×</span>
+            </button>
 
             <div id="player-hud" class="player-hud hidden" aria-live="polite"></div>
             <div id="stage-toast" class="stage-toast hidden" role="status" aria-live="polite"></div>
@@ -177,7 +197,7 @@
 
                 <div class="vf-body">
                   <h1 class="vf-title">Open a video to start reviewing</h1>
-                  <p class="vf-sub">Drop MP4, WebM, MOV, or a Cutmark ZIP anywhere — 100% offline review.</p>
+                  <p class="vf-sub">Drop MP4, WebM, MOV, or a Cutmark ZIP anywhere — 100% offline.</p>
 
                   <div id="pending-import-card" class="pending-import hidden">
                     <div class="pending-import-info">
@@ -201,6 +221,32 @@
             </div>
           </div>
 
+          <!-- Reference Cut A/B Compare Bar (shown ONLY while comparing two cuts) -->
+          <div id="compare-bar" class="compare-bar hidden" aria-label="Reference cut comparison">
+            <div class="compare-bar-left">
+              <div id="compare-mode-group" class="seg-mini compare-seg" role="group" aria-label="Compare layout">
+                <button class="seg-btn is-selected" type="button" data-compare-mode="flip" aria-pressed="true">A / B</button>
+                <button class="seg-btn" type="button" data-compare-mode="wipe" aria-pressed="false">Wipe</button>
+                <button class="seg-btn" type="button" data-compare-mode="split" aria-pressed="false">Side by side</button>
+              </div>
+              <button id="btn-compare-flip" class="btn btn-xs btn-secondary" type="button" title="Hold B or click to toggle Reference B">Showing A</button>
+            </div>
+            <div class="compare-bar-center">
+              <span class="compare-meta-label">Ref offset</span>
+              <div class="compare-offset-group">
+                <button class="tbtn tbtn-mono compare-off-btn" type="button" data-compare-offset="-10">-10f</button>
+                <button class="tbtn tbtn-mono compare-off-btn" type="button" data-compare-offset="-1">-1f</button>
+                <span id="compare-offset-readout" class="compare-offset-readout">0f</span>
+                <button class="tbtn tbtn-mono compare-off-btn" type="button" data-compare-offset="1">+1f</button>
+                <button class="tbtn tbtn-mono compare-off-btn" type="button" data-compare-offset="10">+10f</button>
+              </div>
+            </div>
+            <div class="compare-bar-right">
+              <span id="compare-ref-name" class="compare-ref-name"></span>
+              <button id="btn-compare-exit" class="btn btn-xs btn-ghost" type="button">Exit compare</button>
+            </div>
+          </div>
+
           <!-- Docked Drawing Bar (zero occlusion of top or bottom video edges) -->
           <div id="annot-tools-wrap" class="annot-tools-wrap hidden">
             <div class="draw-live-pill" aria-live="polite">
@@ -208,7 +254,7 @@
               <span id="draw-live-label">Drawing</span>
             </div>
             <div id="annot-tools" class="annot-tools"></div>
-            <button id="btn-annot-done" class="btn btn-xs btn-bone" type="button" title="Finish drawing (Esc)">Done</button>
+            <button id="btn-annot-done" class="btn btn-sm btn-bone" type="button" title="Finish drawing (Esc)">Done</button>
           </div>
 
           <!-- Transport Bar -->
@@ -423,6 +469,8 @@
           <span id="carryover-text" class="carryover-text"></span>
           <div class="undo-actions">
             <button id="btn-carryover-apply" class="btn btn-xs btn-bone" type="button">Carry over</button>
+            <button id="btn-carryover-all" class="btn btn-xs btn-secondary hidden" type="button">All</button>
+            <button id="btn-carryover-compare" class="btn btn-xs btn-secondary hidden" type="button" title="Open previous cut in A/B compare">Compare</button>
             <button id="btn-carryover-dismiss" class="btn btn-xs btn-ghost modal-close" type="button" aria-label="Dismiss">
               <svg viewBox="0 0 14 14" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><line x1="3" y1="3" x2="11" y2="11"/><line x1="11" y1="3" x2="3" y2="11"/></svg>
             </button>
@@ -561,9 +609,12 @@
 
         <div id="export-breakdown" class="export-breakdown"></div>
 
-        <!-- Clean 3-Preset Selector (568px modal ensures crisp 2-line cards with zero widow wraps) -->
+        <!-- Clean 3-Preset Selector (596px modal ensures crisp 2-line cards with zero widow wraps) -->
         <div class="field-block">
-          <div class="field-label">Package preset</div>
+          <div class="field-label-row">
+            <span class="field-label">Package preset</span>
+            <span id="export-custom-badge" class="custom-badge hidden">Custom</span>
+          </div>
           <div class="preset-grid" role="radiogroup" aria-label="Export preset">
             <label class="preset-card">
               <input class="studio-radio" type="radio" name="export-preset" value="full" checked>
@@ -583,7 +634,7 @@
               <input class="studio-radio" type="radio" name="export-preset" value="brief">
               <div class="preset-copy">
                 <span class="preset-title">AI / text brief</span>
-                <span class="preset-sub">Drawn frames + MD/JSON</span>
+                <span class="preset-sub">Drawn frames + MD</span>
               </div>
             </label>
           </div>
@@ -635,11 +686,31 @@
             </div>
 
             <div class="field-inline-row">
-              <label class="field-label" for="export-start-tc">NLE timeline start TC</label>
-              <select id="export-start-tc" class="studio-select modal-inline-select" aria-label="NLE timeline start timecode">
-                <option value="00:00:00:00" selected>00:00:00:00 (clip zero)</option>
-                <option value="01:00:00:00">01:00:00:00 (Resolve / Premiere default)</option>
-              </select>
+              <label class="field-label" for="export-start-tc">Timeline start TC</label>
+              <div class="tc-start-controls">
+                <select id="export-start-tc" class="studio-select modal-inline-select" aria-label="Timeline start timecode">
+                  <option value="00:00:00:00" selected>00:00:00:00 (clip zero)</option>
+                  <option value="01:00:00:00">01:00:00:00 (Resolve / Premiere)</option>
+                  <option value="00:59:50:00">00:59:50:00 (10s slate)</option>
+                  <option value="10:00:00:00">10:00:00:00 (broadcast)</option>
+                  <option value="custom">Custom…</option>
+                </select>
+                <input id="export-start-tc-custom" class="modal-input modal-inline-tc hidden" type="text" value="01:00:00:00" placeholder="HH:MM:SS:FF" spellcheck="false" aria-label="Custom timeline start timecode">
+              </div>
+            </div>
+
+            <label id="export-dropframe-wrap" class="check-item check-item-plain">
+              <input id="chk-export-dropframe" class="studio-check" type="checkbox">
+              <span>Drop-Frame timecode (;) for 29.97 / 59.94 fps sequences</span>
+            </label>
+
+            <div class="direct-export-row">
+              <span class="field-label">Direct marker file</span>
+              <div class="direct-export-btns">
+                <button id="btn-export-direct-edl" class="btn btn-xs btn-secondary" type="button" title="Download DaVinci Resolve markers.edl without zipping">.edl</button>
+                <button id="btn-export-direct-xml" class="btn btn-xs btn-secondary" type="button" title="Download Premiere Pro markers.xml without zipping">.xml</button>
+                <button id="btn-export-direct-csv" class="btn btn-xs btn-secondary" type="button" title="Download NLE markers.csv without zipping">.csv</button>
+              </div>
             </div>
           </div>
         </div>
@@ -678,6 +749,10 @@
       </div>
       <div class="modal-body">
         <p class="modal-prose">Shift note timestamps when an intro or segment is trimmed or extended in a new cut.</p>
+
+        <div id="ripple-quick-sync" class="ripple-quick-sync hidden">
+          <button id="btn-ripple-sync-note" class="btn btn-xs btn-secondary ripple-sync-btn" type="button"></button>
+        </div>
 
         <div class="field-block">
           <label class="field-label" for="ripple-amount">Offset (negative shifts earlier, positive shifts later)</label>
@@ -740,11 +815,15 @@
       <div class="lightbox-topbar">
         <div class="lightbox-title-group">
           <span id="lightbox-dot" class="meta-dot"></span>
-          <h2 id="lightbox-title" class="lightbox-title">Frame preview</h2>
+          <h2 id="lightbox-title" class="lightbox-title">
+            <span id="lightbox-tc">Frame preview</span>
+            <span id="lightbox-frame" class="lightbox-frame"></span>
+          </h2>
           <span id="lightbox-badge" class="lightbox-badge hidden"></span>
           <span id="lightbox-index" class="lightbox-index"></span>
         </div>
         <div class="lightbox-controls">
+          <button id="btn-lightbox-zoom" class="btn btn-xs btn-ghost" type="button" title="Toggle 1:1 / 200% pixel zoom (Z)">1:1</button>
           <button id="btn-lightbox-copy" class="btn btn-xs btn-ghost" type="button" title="Copy frame image to clipboard">Copy frame</button>
           <button id="btn-lightbox-toggle-annot" class="btn btn-xs btn-secondary hidden" type="button">Show clean</button>
           <div class="lightbox-nav">
@@ -755,13 +834,13 @@
               <svg viewBox="0 0 14 14" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><polyline points="5.5 3 9.5 7 5.5 11"/></svg>
             </button>
           </div>
-          <button id="btn-lightbox-close" class="btn btn-ghost btn-xs modal-close" type="button" aria-label="Close">
+          <button id="btn-lightbox-close" class="btn btn-ghost btn-xs modal-close lightbox-close" type="button" aria-label="Close">
             <svg viewBox="0 0 14 14" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><line x1="3" y1="3" x2="11" y2="11"/><line x1="11" y1="3" x2="3" y2="11"/></svg>
           </button>
         </div>
       </div>
 
-      <div class="lightbox-stage">
+      <div id="lightbox-stage" class="lightbox-stage">
         <img id="lightbox-img" class="lightbox-img" alt="Captured video frame">
       </div>
 
@@ -797,6 +876,7 @@
             <div><dt><kbd>Shift</kbd>+Drag</dt><dd>Paint range on timeline</dd></div>
             <div><dt><kbd>+</kbd> / <kbd>-</kbd> / <kbd>0</kbd></dt><dd>Zoom timeline in / out / fit</dd></div>
             <div><dt><kbd>M</kbd> / <kbd>F</kbd> / <kbd>\</kbd></dt><dd>Mute / Fullscreen / Hide sidebar</dd></div>
+            <div><dt><kbd>B</kbd></dt><dd>Hold to flash Reference B (in Compare)</dd></div>
           </dl>
         </div>
         <div class="shortcut-section">
@@ -823,6 +903,7 @@
   <script defer src="src/zip.js"></script>
   <script defer src="src/annotate.js"></script>
   <script defer src="src/player.js"></script>
+  <script defer src="src/waveform.js"></script>
   <script defer src="src/timeline.js"></script>
   <script defer src="src/notes.js"></script>
   <script defer src="src/exporter.js"></script>

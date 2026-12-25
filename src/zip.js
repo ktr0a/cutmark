@@ -226,9 +226,81 @@
     }
   }
 
+  const MAX_EXTRACT_BYTES = 50 * 1024 * 1024; // 50 MB decompressed size cap (prevents deflate bombs)
+  const DEFLATE_CHUNK_BYTES = 65536;
+
+  function readUint64LE(view, offset) {
+    const lo = view.getUint32(offset, true);
+    const hi = view.getUint32(offset + 4, true);
+    if (hi > 0x1fffff) return -1;
+    return hi * 0x100000000 + lo;
+  }
+
   /**
-   * Extract a UTF-8 text file from a ZIP ArrayBuffer/Uint8Array (supports STORE & raw DEFLATE).
-   * Matches either exact targetFilename or a trailing /targetFilename (case-insensitive, ignoring __MACOSX/).
+   * Parse ZIP64 Extra Field (0x0001) on a Central Directory entry when any
+   * standard 32-bit/16-bit field holds the ZIP64 sentinel value.
+   */
+  function resolveZip64EntryFields(view, extraStart, extraLen, fields) {
+    let { compressedSize, uncompressedSize, localHeaderOffset, diskStart } = fields;
+    const needUncomp = uncompressedSize === MAX_ZIP32_UINT32;
+    const needComp = compressedSize === MAX_ZIP32_UINT32;
+    const needOffset = localHeaderOffset === MAX_ZIP32_UINT32;
+    const needDisk = diskStart === MAX_ZIP32_UINT16;
+    if (!needUncomp && !needComp && !needOffset && !needDisk) {
+      return { ok: true, compressedSize, uncompressedSize, localHeaderOffset, diskStart };
+    }
+
+    const extraEnd = extraStart + extraLen;
+    if (extraEnd > view.byteLength) return { ok: false };
+
+    let pos = extraStart;
+    while (pos + 4 <= extraEnd) {
+      const headerId = view.getUint16(pos, true);
+      const dataSize = view.getUint16(pos + 2, true);
+      pos += 4;
+      if (pos + dataSize > extraEnd) return { ok: false };
+
+      if (headerId === 0x0001) {
+        let cursor = pos;
+        const blockEnd = pos + dataSize;
+        if (needUncomp) {
+          if (cursor + 8 > blockEnd) return { ok: false };
+          uncompressedSize = readUint64LE(view, cursor);
+          cursor += 8;
+        }
+        if (needComp) {
+          if (cursor + 8 > blockEnd) return { ok: false };
+          compressedSize = readUint64LE(view, cursor);
+          cursor += 8;
+        }
+        if (needOffset) {
+          if (cursor + 8 > blockEnd) return { ok: false };
+          localHeaderOffset = readUint64LE(view, cursor);
+          cursor += 8;
+        }
+        if (needDisk) {
+          if (cursor + 4 > blockEnd) return { ok: false };
+          diskStart = view.getUint32(cursor, true);
+          cursor += 4;
+        }
+        if (uncompressedSize < 0 || compressedSize < 0 || localHeaderOffset < 0) {
+          return { ok: false };
+        }
+        return { ok: true, compressedSize, uncompressedSize, localHeaderOffset, diskStart };
+      }
+      pos += dataSize;
+    }
+
+    return { ok: false };
+  }
+
+  /**
+   * Extract a UTF-8 text file from a ZIP ArrayBuffer/Uint8Array (supports STORE, raw DEFLATE, and ZIP64).
+   * - Rejects encrypted entries (flag bit 0x0001)
+   * - Scans the entire Central Directory and prefers exact root path matches over nested suffix matches
+   * - Ignores __MACOSX/ entries
+   * - Enforces a 50 MB decompressed size cap (prevents deflate bombs)
+   * - Verifies CRC-32 integrity for both STORE and DEFLATE entries
    * Never throws unhandled errors; returns null if not found or invalid.
    * @param {ArrayBuffer|Uint8Array} arrayBuffer
    * @param {string} targetFilename
@@ -268,78 +340,179 @@
       }
       if (eocdOffset === -1) return null;
 
-      const totalEntries = view.getUint16(eocdOffset + 10, true);
-      const cdSize = view.getUint32(eocdOffset + 12, true);
-      const cdOffset = view.getUint32(eocdOffset + 16, true);
-      if (cdOffset + cdSize > bytes.length) return null;
+      const eocdDisk = view.getUint16(eocdOffset + 4, true);
+      const eocdCdDisk = view.getUint16(eocdOffset + 6, true);
+      let totalEntries = view.getUint16(eocdOffset + 10, true);
+      let cdSize = view.getUint32(eocdOffset + 12, true);
+      let cdOffset = view.getUint32(eocdOffset + 16, true);
 
+      const needsZip64 =
+        eocdDisk === MAX_ZIP32_UINT16 ||
+        eocdCdDisk === MAX_ZIP32_UINT16 ||
+        totalEntries === MAX_ZIP32_UINT16 ||
+        cdSize === MAX_ZIP32_UINT32 ||
+        cdOffset === MAX_ZIP32_UINT32;
+
+      if (needsZip64) {
+        if (eocdOffset < 20) return null;
+        const locOffset = eocdOffset - 20;
+        if (view.getUint32(locOffset, true) !== 0x07064b50) return null;
+        const zip64EocdOffset = readUint64LE(view, locOffset + 8);
+        if (zip64EocdOffset < 0 || zip64EocdOffset + 56 > bytes.length) return null;
+        if (view.getUint32(zip64EocdOffset, true) !== 0x06064b50) return null;
+
+        const z64Entries = readUint64LE(view, zip64EocdOffset + 32);
+        const z64CdSize = readUint64LE(view, zip64EocdOffset + 40);
+        const z64CdOffset = readUint64LE(view, zip64EocdOffset + 48);
+        if (z64Entries < 0 || z64CdSize < 0 || z64CdOffset < 0) return null;
+
+        totalEntries = z64Entries;
+        cdSize = z64CdSize;
+        cdOffset = z64CdOffset;
+      }
+
+      if (cdOffset < 0 || cdSize < 0 || cdOffset + cdSize > bytes.length) return null;
+
+      // Scan the entire Central Directory and prefer exact root match over nested suffix match
+      let exactMatch = null;
+      let nestedMatch = null;
       let pos = cdOffset;
       const cdEnd = cdOffset + cdSize;
+
       for (let idx = 0; idx < totalEntries && pos + 46 <= cdEnd; idx++) {
         if (view.getUint32(pos, true) !== 0x02014b50) break;
 
+        const flags = view.getUint16(pos + 8, true);
         const method = view.getUint16(pos + 10, true);
-        const compressedSize = view.getUint32(pos + 20, true);
+        const expectedCrc = view.getUint32(pos + 16, true);
+        const rawCompSize = view.getUint32(pos + 20, true);
+        const rawUncompSize = view.getUint32(pos + 24, true);
         const nameLen = view.getUint16(pos + 28, true);
         const extraLen = view.getUint16(pos + 30, true);
         const commentLen = view.getUint16(pos + 32, true);
-        const localHeaderOffset = view.getUint32(pos + 42, true);
-        const nextPos = pos + 46 + nameLen + extraLen + commentLen;
-        if (pos + 46 + nameLen > bytes.length) break;
+        const rawDiskStart = view.getUint16(pos + 34, true);
+        const rawLocalHeaderOffset = view.getUint32(pos + 42, true);
 
-        const rawName = decoder.decode(bytes.subarray(pos + 46, pos + 46 + nameLen));
+        const nameStart = pos + 46;
+        const extraStart = nameStart + nameLen;
+        const nextPos = extraStart + extraLen + commentLen;
+        if (nextPos > cdEnd || nextPos > bytes.length) break;
+
+        const rawName = decoder.decode(bytes.subarray(nameStart, extraStart));
+        pos = nextPos;
+
+        // Reject encrypted entries
+        if ((flags & 0x0001) !== 0) continue;
+
         const normalizedName = rawName.replace(/\\/g, '/').replace(/^\/+/, '');
         const lowerName = normalizedName.toLowerCase();
-        pos = nextPos;
 
         if (lowerName.startsWith('__macosx/') || lowerName.includes('/__macosx/')) {
           continue;
         }
-        if (lowerName !== targetLower && !lowerName.endsWith(`/${targetLower}`)) {
-          continue;
-        }
 
-        if (localHeaderOffset + 30 > bytes.length) return null;
-        if (view.getUint32(localHeaderOffset, true) !== 0x04034b50) return null;
-        const lhNameLen = view.getUint16(localHeaderOffset + 26, true);
-        const lhExtraLen = view.getUint16(localHeaderOffset + 28, true);
-        const dataStart = localHeaderOffset + 30 + lhNameLen + lhExtraLen;
-        const dataEnd = dataStart + compressedSize;
-        if (dataEnd > bytes.length) return null;
+        const isExact = lowerName === targetLower;
+        const isNested = !isExact && lowerName.endsWith(`/${targetLower}`);
+        if (!isExact && !isNested) continue;
+        if (isExact && exactMatch) continue;
+        if (isNested && (exactMatch || nestedMatch)) continue;
 
-        const compressedSlice = bytes.subarray(dataStart, dataEnd);
-        if (method === 0) {
-          return decoder.decode(compressedSlice);
+        const resolved = resolveZip64EntryFields(view, extraStart, extraLen, {
+          compressedSize: rawCompSize,
+          uncompressedSize: rawUncompSize,
+          localHeaderOffset: rawLocalHeaderOffset,
+          diskStart: rawDiskStart,
+        });
+        if (!resolved.ok) continue;
+
+        const candidate = {
+          method,
+          expectedCrc,
+          compressedSize: resolved.compressedSize,
+          uncompressedSize: resolved.uncompressedSize,
+          localHeaderOffset: resolved.localHeaderOffset,
+        };
+
+        if (isExact) {
+          exactMatch = candidate;
+        } else {
+          nestedMatch = candidate;
         }
-        if (method === 8 && typeof DecompressionStream === 'function') {
-          const ds = new DecompressionStream('deflate-raw');
-          const writer = ds.writable.getWriter();
-          const reader = ds.readable.getReader();
-          const writeAll = (async () => {
-            await writer.write(compressedSlice);
-            await writer.close();
-          })();
-          const readAll = (async () => {
-            const chunks = [];
-            let totalLen = 0;
-            while (true) {
-              const { done, value } = await reader.read();
-              if (done) break;
-              chunks.push(value);
-              totalLen += value.length;
+      }
+
+      const chosen = exactMatch || nestedMatch;
+      if (!chosen) return null;
+
+      if (chosen.uncompressedSize > MAX_EXTRACT_BYTES) return null;
+      if (chosen.localHeaderOffset < 0 || chosen.localHeaderOffset + 30 > bytes.length) return null;
+      if (view.getUint32(chosen.localHeaderOffset, true) !== 0x04034b50) return null;
+
+      const lhFlags = view.getUint16(chosen.localHeaderOffset + 6, true);
+      if ((lhFlags & 0x0001) !== 0) return null;
+
+      const lhNameLen = view.getUint16(chosen.localHeaderOffset + 26, true);
+      const lhExtraLen = view.getUint16(chosen.localHeaderOffset + 28, true);
+      const dataStart = chosen.localHeaderOffset + 30 + lhNameLen + lhExtraLen;
+      const dataEnd = dataStart + chosen.compressedSize;
+      if (dataStart < 0 || dataEnd > bytes.length) return null;
+
+      const compressedSlice = bytes.subarray(dataStart, dataEnd);
+
+      if (chosen.method === 0) {
+        if (compressedSlice.length > MAX_EXTRACT_BYTES) return null;
+        if (crc32(compressedSlice) !== chosen.expectedCrc) return null;
+        return decoder.decode(compressedSlice);
+      }
+
+      if (chosen.method === 8 && typeof DecompressionStream === 'function') {
+        const ds = new DecompressionStream('deflate-raw');
+        const writer = ds.writable.getWriter();
+        const reader = ds.readable.getReader();
+        let exceeded = false;
+
+        const writeAll = (async () => {
+          try {
+            for (let off = 0; off < compressedSlice.length; off += DEFLATE_CHUNK_BYTES) {
+              if (exceeded) break;
+              const end = Math.min(off + DEFLATE_CHUNK_BYTES, compressedSlice.length);
+              await writer.write(compressedSlice.subarray(off, end));
             }
-            const out = new Uint8Array(totalLen);
-            let off = 0;
-            for (const c of chunks) {
-              out.set(c, off);
-              off += c.length;
+            if (!exceeded) {
+              await writer.close();
             }
-            return out;
-          })();
-          const [, inflated] = await Promise.all([writeAll, readAll]);
-          return decoder.decode(inflated);
-        }
-        return null;
+          } catch {
+            // Stream may abort when size cap is exceeded or deflate payload is corrupt
+          }
+        })();
+
+        const readAll = (async () => {
+          const chunks = [];
+          let totalLen = 0;
+          while (true) {
+            const { done, value } = await reader.read();
+            if (done) break;
+            totalLen += value.length;
+            if (totalLen > MAX_EXTRACT_BYTES) {
+              exceeded = true;
+              try { await reader.cancel(); } catch { /* ignore */ }
+              try { await writer.abort(); } catch { /* ignore */ }
+              return null;
+            }
+            chunks.push(value);
+          }
+          const out = new Uint8Array(totalLen);
+          let off = 0;
+          for (const c of chunks) {
+            out.set(c, off);
+            off += c.length;
+          }
+          return out;
+        })();
+
+        const [, inflated] = await Promise.all([writeAll, readAll]);
+        if (exceeded || !inflated) return null;
+        if (crc32(inflated) !== chosen.expectedCrc) return null;
+        return decoder.decode(inflated);
       }
 
       return null;
@@ -350,4 +523,5 @@
 
   Cutmark.ZipBuilder = ZipBuilder;
   Cutmark.extractFileFromZip = extractFileFromZip;
+  Cutmark.crc32 = crc32;
 })(window);

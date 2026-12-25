@@ -6,6 +6,10 @@
   const {
     formatTimecode,
     formatTimecodeFilename,
+    getDropFrameInfo,
+    parseStartTcToFrames,
+    formatSmpteTimecode,
+    formatSessionTimecode,
     formatDuration,
     formatFileSize,
     formatFps,
@@ -17,6 +21,7 @@
     escapeHtml,
     noteEasyKind,
     describeStrokeRegion,
+    computeStrokesBounds,
     loadGlobalPrefs,
     saveGlobalPrefs,
     copyTextToClipboard,
@@ -215,90 +220,53 @@
     return parts;
   }
 
-  function getDropFrameInfo(fps) {
-    const fpsNum = Number(fps) > 0 ? Number(fps) : 30;
-    if (Math.abs(fpsNum - 29.97) < 0.05 || Math.abs(fpsNum - 30000 / 1001) < 0.05) {
-      return { supported: true, nominalFps: 30, dropFrames: 2 };
-    }
-    if (Math.abs(fpsNum - 59.94) < 0.05 || Math.abs(fpsNum - 60000 / 1001) < 0.05) {
-      return { supported: true, nominalFps: 60, dropFrames: 4 };
-    }
-    return { supported: false, nominalFps: Math.max(1, Math.round(fpsNum)), dropFrames: 0 };
-  }
-
-  function parseStartTcToFrames(str, fps, opts = {}) {
-    if (typeof str !== 'string') return 0;
-    const match = str.trim().match(/^(\d{1,2}):(\d{1,2}):(\d{1,2})([:;])(\d{1,2})$/);
-    if (!match) return 0;
-    const hrs = Math.max(0, parseInt(match[1], 10) % 24);
-    const mins = clamp(parseInt(match[2], 10), 0, 59);
-    const secs = clamp(parseInt(match[3], 10), 0, 59);
-    const sep = match[4];
-    const dfInfo = getDropFrameInfo(fps);
-    const nominalFps = dfInfo.nominalFps;
-    const frames = clamp(parseInt(match[5], 10), 0, Math.max(0, nominalFps - 1));
-    const useDf = dfInfo.supported && (sep === ';' || Boolean(opts && opts.dropFrame));
-    const totalMinutes = hrs * 60 + mins;
-    const rawFrames = (hrs * 3600 + mins * 60 + secs) * nominalFps + frames;
-    if (useDf) {
-      const dropped = dfInfo.dropFrames * (totalMinutes - Math.floor(totalMinutes / 10));
-      return Math.max(0, rawFrames - dropped);
-    }
-    return Math.max(0, rawFrames);
-  }
-
-  function formatSmpteTimecode(frame, fps, { dropFrame = false, offsetFrames = 0 } = {}) {
-    const dfInfo = getDropFrameInfo(fps);
-    const nominalFps = dfInfo.nominalFps;
-    const offset = Number.isFinite(Number(offsetFrames)) ? Math.round(Number(offsetFrames)) : 0;
-    const f = Math.max(0, Math.round(frame || 0) + offset);
-    const pad2 = (n) => String(n).padStart(2, '0');
-
-    if (dropFrame && dfInfo.supported) {
-      const dropFrames = dfInfo.dropFrames;
-      const framesPer10Min = nominalFps * 600 - dropFrames * 9;
-      const framesPerMin = nominalFps * 60 - dropFrames;
-      const framesPer24Hr = framesPer10Min * 144;
-      const f24 = f % framesPer24Hr;
-      const d = Math.floor(f24 / framesPer10Min);
-      const m = f24 % framesPer10Min;
-      const extraDrops = m < dropFrames ? 0 : Math.floor((m - dropFrames) / framesPerMin);
-      const adjusted = f24 + dropFrames * 9 * d + dropFrames * extraDrops;
-
-      const remFrames = adjusted % nominalFps;
-      const totalSec = Math.floor(adjusted / nominalFps);
-      const secs = totalSec % 60;
-      const mins = Math.floor(totalSec / 60) % 60;
-      const hrs = Math.floor(totalSec / 3600) % 24;
-      return `${pad2(hrs)}:${pad2(mins)}:${pad2(secs)};${pad2(remFrames)}`;
-    }
-
-    const totalSec = Math.floor(f / nominalFps);
-    const hrs = Math.floor(totalSec / 3600) % 24;
-    const mins = Math.floor((totalSec % 3600) / 60);
-    const secs = totalSec % 60;
-    let remFrames = f % nominalFps;
-    if (nominalFps > 100) {
-      remFrames = Math.min(99, Math.floor((remFrames * 100) / nominalFps));
-    } else {
-      remFrames = Math.min(99, remFrames);
-    }
-    return `${pad2(hrs)}:${pad2(mins)}:${pad2(secs)}:${pad2(remFrames)}`;
-  }
-
   function resolveTimecodeOptions(fps, opts) {
     const safeOpts = opts && typeof opts === 'object' ? opts : {};
     const dfInfo = getDropFrameInfo(fps);
     const isDropFrame =
       dfInfo.supported &&
       (Boolean(safeOpts.dropFrame) || (typeof safeOpts.startTc === 'string' && safeOpts.startTc.includes(';')));
-    let offsetFrames = 0;
-    if (Number.isFinite(Number(safeOpts.startTcOffsetFrames))) {
-      offsetFrames = Math.max(0, Math.round(Number(safeOpts.startTcOffsetFrames)));
+    let startTcFrames = 0;
+    if (Number.isFinite(Number(safeOpts.startTcFrames))) {
+      startTcFrames = Math.max(0, Math.round(Number(safeOpts.startTcFrames)));
+    } else if (Number.isFinite(Number(safeOpts.startTcOffsetFrames))) {
+      startTcFrames = Math.max(0, Math.round(Number(safeOpts.startTcOffsetFrames)));
     } else if (typeof safeOpts.startTc === 'string' && safeOpts.startTc.trim()) {
-      offsetFrames = parseStartTcToFrames(safeOpts.startTc, fps, { dropFrame: isDropFrame });
+      startTcFrames = parseStartTcToFrames(safeOpts.startTc, fps, isDropFrame);
     }
-    return { isDropFrame, offsetFrames };
+    const startTc =
+      typeof safeOpts.startTc === 'string' && safeOpts.startTc.trim()
+        ? safeOpts.startTc.trim()
+        : formatSmpteTimecode(0, fps, { startTcFrames, dropFrame: isDropFrame });
+    return { isDropFrame, startTcFrames, offsetFrames: startTcFrames, startTc };
+  }
+
+  function safeJsonForScript(val) {
+    return JSON.stringify(val)
+      .replace(/</g, '\\u003c')
+      .replace(/>/g, '\\u003e')
+      .replace(/\u2028/g, '\\u2028')
+      .replace(/\u2029/g, '\\u2029');
+  }
+
+  function estimateExportZipBytes({ videoWidth = 1920, videoHeight = 1080, fullRes = false, shotCount = 0, textBytes = 0 } = {}) {
+    const rawW = Number(videoWidth) > 0 ? Number(videoWidth) : 1920;
+    const rawH = Number(videoHeight) > 0 ? Number(videoHeight) : 1080;
+    let effW = rawW;
+    let effH = rawH;
+    if (!fullRes) {
+      const maxDim = Math.max(rawW, rawH);
+      if (maxDim > 1920) {
+        const scale = 1920 / maxDim;
+        effW = Math.round(rawW * scale);
+        effH = Math.round(rawH * scale);
+      }
+    }
+    const shots = Math.max(0, Math.round(Number(shotCount) || 0));
+    const perFrameBytes = Math.max(12 * 1024, Math.round(effW * effH * 0.082));
+    const safeTextBytes = Math.max(0, Math.round(Number(textBytes) || 0));
+    const zipOverhead = (shots + 6) * 128 + 22;
+    return shots * perFrameBytes + safeTextBytes + zipOverhead;
   }
 
   function noteMarkerColor(note, simple) {
@@ -455,16 +423,18 @@
     const cleanRound = sanitizeLine(roundTitle || '');
     const seqName = cleanRound ? `${videoName} - ${cleanRound}` : videoName;
 
-    let maxMarkerFrame = 0;
+    let maxOut = 0;
     for (const n of sorted) {
-      const endF = n.endFrame !== null && n.endFrame !== undefined && n.endFrame > n.frame ? n.endFrame : n.frame;
-      if (endF > maxMarkerFrame) maxMarkerFrame = Math.round(endF);
+      const startF = Math.max(0, Math.round(n.frame || 0));
+      const isRange = n.endFrame !== null && n.endFrame !== undefined && n.endFrame > n.frame;
+      const endOut = isRange ? Math.round(n.endFrame) + 1 : startF;
+      if (endOut > maxOut) maxOut = endOut;
     }
     const metaDurFrames =
       Number.isFinite(Number(safeMeta.duration)) && Number(safeMeta.duration) > 0
         ? Math.ceil(Number(safeMeta.duration) * fps)
         : 0;
-    const seqDuration = Math.max(1, metaDurFrames, maxMarkerFrame + 1);
+    const seqDuration = Math.max(1, metaDurFrames, maxOut + 1);
     const width = Number.isFinite(Number(safeMeta.width)) && Number(safeMeta.width) > 0 ? Math.round(safeMeta.width) : 1920;
     const height = Number.isFinite(Number(safeMeta.height)) && Number(safeMeta.height) > 0 ? Math.round(safeMeta.height) : 1080;
 
@@ -505,7 +475,7 @@
       const num = String(idx + 1).padStart(padWidth, '0');
       const startFrame = Math.max(0, Math.round(n.frame || 0));
       const isRange = n.endFrame !== null && n.endFrame !== undefined && n.endFrame > n.frame;
-      const outFrame = isRange ? Math.round(n.endFrame) : -1;
+      const outFrame = isRange ? Math.round(n.endFrame) + 1 : -1;
 
       const primaryLabel = simple
         ? noteEasyKind(n) === 'praise'
@@ -569,8 +539,8 @@
       const num = String(idx + 1).padStart(padWidth, '0');
       const isRange = n.endFrame !== null && n.endFrame !== undefined && n.endFrame > n.frame;
       const startFrame = Math.max(0, Math.round(n.frame || 0));
-      const durationFrames = isRange ? Math.max(1, Math.round(n.endFrame) - startFrame + 1) : 1;
-      const outFrame = startFrame + durationFrames;
+      const durationFrames = isRange ? Math.max(1, Math.round(n.endFrame) - startFrame + 1) : 0;
+      const outFrame = isRange ? Math.round(n.endFrame) + 1 : startFrame;
 
       const primaryLabel = simple
         ? noteEasyKind(n) === 'praise'
@@ -597,9 +567,9 @@
       const row = [
         `#${num} ${primaryLabel}`,
         descParts.join('\n'),
-        formatSmpteTimecode(startFrame, fps, { dropFrame: isDropFrame, offsetFrames }),
-        formatSmpteTimecode(outFrame, fps, { dropFrame: isDropFrame, offsetFrames }),
-        formatSmpteTimecode(durationFrames, fps, { dropFrame: isDropFrame, offsetFrames: 0 }),
+        formatSmpteTimecode(startFrame, fps, { dropFrame: isDropFrame, startTcFrames: offsetFrames }),
+        formatSmpteTimecode(outFrame, fps, { dropFrame: isDropFrame, startTcFrames: offsetFrames }),
+        formatSmpteTimecode(durationFrames, fps, { dropFrame: isDropFrame, startTcFrames: 0 }),
         'Comment',
         color.name,
         catLabel,
@@ -611,8 +581,9 @@
     return '\uFEFF' + rows.join('\r\n');
   }
 
-  function buildMarkdownReport(meta, notes, general, roundTitle, frameManifest, uiMode) {
+  function buildMarkdownReport(meta, notes, general, roundTitle, frameManifest, uiMode, opts = {}) {
     const fps = meta.fps || 30;
+    const { isDropFrame, startTcFrames } = resolveTimecodeOptions(fps, opts);
     const simple = usesSimpleBreakdown(notes, uiMode);
     const padWidth = Math.max(2, String(notes.length).length);
 
@@ -651,11 +622,11 @@
 
     notes.forEach((n, idx) => {
       const num = String(idx + 1).padStart(padWidth, '0');
-      const startTc = formatTimecode(n.frame, fps);
+      const startTc = formatSessionTimecode(n.frame, fps, { startTcFrames, dropFrame: isDropFrame });
       const isRange = n.endFrame !== null && n.endFrame !== undefined && n.endFrame > n.frame;
       let timing = `${startTc} (frame #${n.frame})`;
       if (isRange) {
-        const endTc = formatTimecode(n.endFrame, fps);
+        const endTc = formatSessionTimecode(n.endFrame, fps, { startTcFrames, dropFrame: isDropFrame });
         const spanFrames = n.endFrame - n.frame + 1;
         const spanSec = (spanFrames / fps).toFixed(2);
         timing = `${startTc}–${endTc} (frames #${n.frame}–#${n.endFrame}, ${spanSec}s)`;
@@ -705,8 +676,9 @@
     return lines.join('\n');
   }
 
-  function buildPlainTextReport(meta, notes, general, roundTitle, frameManifest, uiMode) {
+  function buildPlainTextReport(meta, notes, general, roundTitle, frameManifest, uiMode, opts = {}) {
     const fps = meta.fps || 30;
+    const { isDropFrame, startTcFrames } = resolveTimecodeOptions(fps, opts);
     const simple = usesSimpleBreakdown(notes, uiMode);
     const padWidth = Math.max(2, String(notes.length).length);
 
@@ -741,11 +713,11 @@
 
     notes.forEach((n, idx) => {
       const num = String(idx + 1).padStart(padWidth, '0');
-      const startTc = formatTimecode(n.frame, fps);
+      const startTc = formatSessionTimecode(n.frame, fps, { startTcFrames, dropFrame: isDropFrame });
       const isRange = n.endFrame !== null && n.endFrame !== undefined && n.endFrame > n.frame;
       let timing = `${startTc} (frame #${n.frame})`;
       if (isRange) {
-        const endTc = formatTimecode(n.endFrame, fps);
+        const endTc = formatSessionTimecode(n.endFrame, fps, { startTcFrames, dropFrame: isDropFrame });
         const spanFrames = n.endFrame - n.frame + 1;
         timing = `${startTc}-${endTc} (frames #${n.frame}-#${n.endFrame}, ${(spanFrames / fps).toFixed(2)}s)`;
       }
@@ -775,13 +747,16 @@
     return lines.join('\n');
   }
 
-  function buildSessionExportPayload(meta, notes, general, roundTitle, frameManifest, exportedAt) {
+  function buildSessionExportPayload(meta, notes, general, roundTitle, frameManifest, exportedAt, opts = {}) {
     const fps = (meta && meta.fps) || 30;
+    const { isDropFrame, startTcFrames, startTc } = resolveTimecodeOptions(fps, opts);
     return {
       format: 'cutmark-session-v1',
       version: Cutmark.VERSION,
       exportedAt,
       roundTitle: roundTitle || '',
+      startTc,
+      dropFrame: isDropFrame,
       video: {
         name: (meta && meta.videoName) || 'Untitled video',
         size: (meta && meta.videoSize) || 0,
@@ -796,15 +771,22 @@
         delete cleanNote._thumbUrl;
         const isRange = n.endFrame !== null && n.endFrame !== undefined && n.endFrame > n.frame;
         const files = frameManifest ? frameManifest.get(n.id) : null;
-        return {
+        const outNote = {
           ...cleanNote,
-          timecode: formatTimecode(n.frame, fps),
-          endTimecode: isRange ? formatTimecode(n.endFrame, fps) : null,
+          timecode: formatSessionTimecode(n.frame, fps, { startTcFrames, dropFrame: isDropFrame }),
+          endTimecode: isRange
+            ? formatSessionTimecode(n.endFrame, fps, { startTcFrames, dropFrame: isDropFrame })
+            : null,
           startSeconds: round3(n.frame / fps),
           endSeconds: isRange ? round3(n.endFrame / fps) : null,
           durationSeconds: isRange ? round3((n.endFrame - n.frame + 1) / fps) : 0,
           exportedFrames: files || null,
         };
+        if (Array.isArray(n.strokes) && n.strokes.length > 0) {
+          const bounds = computeStrokesBounds(n.strokes);
+          if (bounds) outNote.strokeBounds = bounds;
+        }
+        return outNote;
       }),
     };
   }
@@ -818,16 +800,16 @@
   }
 
   /**
-   * Self-contained Cutmark v4 Studio interactive review sheet bundled inside the ZIP:
-   * - Semantic colored dots + clean 1px cards (no 3px racing stripes)
-   * - Custom .studio-check dark checkboxes & filter toolbar (All / Remaining / Addressed)
-   * - Click-to-zoom frame lightbox & full-width single-frame calibrated well
-   * - NLE-pasteable SMPTE timecode copy & Download updated session.json round-trip
+   * Self-contained Cutmark v5 Studio interactive review sheet bundled inside the ZIP:
+   * - Native Cutmark #0d0e11 surface parity, neutral tabs, full-opacity color-accurate frames
+   * - Inline Editor replies, 'skipped' status preservation, localStorage pruning (>25 keys)
+   * - Keyboard triage (J/K navigate, Space toggle addressed, Escape close/blur)
+   * - Unified SMPTE timecode display & copy, click-to-zoom frame lightbox, updated session.json round-trip
    */
   function buildVisualHtmlReport(meta, notes, general, roundTitle, frameManifest, uiMode, exportedAtIso, opts = {}) {
     const safeMeta = meta || {};
     const fps = safeMeta.fps || 30;
-    const { isDropFrame, offsetFrames } = resolveTimecodeOptions(fps, opts);
+    const { isDropFrame, startTcFrames } = resolveTimecodeOptions(fps, opts);
     const simple = usesSimpleBreakdown(notes, uiMode);
     const padWidth = Math.max(2, String(notes.length).length);
     const videoName = safeMeta.videoName || 'Untitled video';
@@ -844,8 +826,9 @@
       cleanRoundTitle,
       frameManifest,
       exportedAt,
+      opts,
     );
-    const safeEmbeddedJson = JSON.stringify(embeddedSessionPayload).replace(/<\//g, '<\\/');
+    const safeEmbeddedJson = safeJsonForScript(embeddedSessionPayload);
 
     const primaryTagTone = (n) => {
       if (simple) return noteEasyKind(n) === 'praise' ? 'tag-praise' : 'tag-should';
@@ -866,10 +849,13 @@
       .map((n, idx) => {
         const num = String(idx + 1).padStart(padWidth, '0');
         const noteKey = n.id || `note_${idx}`;
-        const startTc = formatTimecode(n.frame, fps);
+        const startTc = formatSessionTimecode(n.frame, fps, { startTcFrames, dropFrame: isDropFrame });
         const isRange = n.endFrame !== null && n.endFrame !== undefined && n.endFrame > n.frame;
-        const tcDisplay = isRange ? `${startTc}–${formatTimecode(n.endFrame, fps)}` : startTc;
-        const smpteTc = formatSmpteTimecode(n.frame, fps, { dropFrame: isDropFrame, offsetFrames });
+        const endTc = isRange
+          ? formatSessionTimecode(n.endFrame, fps, { startTcFrames, dropFrame: isDropFrame })
+          : '';
+        const tcDisplay = isRange ? `${startTc}–${endTc}` : startTc;
+        const smpteTc = formatSmpteTimecode(n.frame, fps, { startTcFrames, dropFrame: isDropFrame });
         const frameMeta = isRange
           ? `Frames #${n.frame}–#${n.endFrame} (${((n.endFrame - n.frame + 1) / fps).toFixed(2)}s)`
           : `Frame #${n.frame}`;
@@ -894,7 +880,7 @@
               ? `<button class="img-toggle" type="button" data-annotated="${escapeHtml(files.annotated)}" data-clean="${escapeHtml(files.clean)}" data-showing="annotated">Show clean frame</button>`
               : '';
           const endImgHtml = files.end
-            ? `<figure class="frame-fig"><img class="zoomable-img" src="${escapeHtml(files.end)}" alt="Range end frame" data-caption="#${num} · Range end (${escapeHtml(formatTimecode(n.endFrame, fps))})"><figcaption><span>Range end (${escapeHtml(formatTimecode(n.endFrame, fps))})</span></figcaption></figure>`
+            ? `<figure class="frame-fig"><img class="zoomable-img" src="${escapeHtml(files.end)}" alt="Range end frame" data-caption="#${num} · Range end (${escapeHtml(endTc)})"><figcaption><span>Range end (${escapeHtml(endTc)})</span></figcaption></figure>`
             : '';
           mediaHtml = `<div class="note-media${files.end ? '' : ' is-single'}">
             <figure class="frame-fig">
@@ -910,12 +896,20 @@
           ? `<div class="draw-meta">Drawing: ${escapeHtml(drawSummary)}</div>`
           : '';
 
-        const repliesHtml =
+        const existingRepliesHtml =
           Array.isArray(n.replies) && n.replies.length
-            ? `<div class="replies">${n.replies
+            ? n.replies
                 .map((r) => `<div class="reply"><strong>${escapeHtml(r.author || 'Reply')}:</strong> ${escapeHtml(r.text)}</div>`)
-                .join('')}</div>`
+                .join('')
             : '';
+        const repliesHtml = `<div class="replies" data-replies-for="${escapeHtml(noteKey)}">${existingRepliesHtml}</div>`;
+        const replyActionHtml = `<div class="note-actions">
+            <button class="btn-reply-toggle" type="button" data-note-id="${escapeHtml(noteKey)}" aria-expanded="false">Reply</button>
+            <form class="reply-form" data-note-id="${escapeHtml(noteKey)}" hidden>
+              <input class="reply-input" type="text" placeholder="Add editor reply…" aria-label="Editor reply for note #${num}" maxlength="1000">
+              <button class="btn-reply-add" type="submit">Add</button>
+            </form>
+          </div>`;
 
         return `<article class="note" data-note-id="${escapeHtml(noteKey)}" data-initial-status="${escapeHtml(n.status || 'open')}">
           <header class="note-head">
@@ -929,6 +923,7 @@
           <p class="note-text">${escapeHtml(n.text || '(drawing only)')}</p>
           ${drawMetaHtml}
           ${repliesHtml}
+          ${replyActionHtml}
           ${mediaHtml}
         </article>`;
       })
@@ -948,8 +943,8 @@
     if (safeMeta.duration) {
       specItems.push(formatDuration(safeMeta.duration));
     }
-    if (offsetFrames > 0) {
-      specItems.push(`Start TC ${formatSmpteTimecode(0, fps, { dropFrame: isDropFrame, offsetFrames })}`);
+    if (startTcFrames > 0 || isDropFrame) {
+      specItems.push(`Start TC ${formatSmpteTimecode(0, fps, { startTcFrames, dropFrame: isDropFrame })}`);
     }
 
     return `<!DOCTYPE html>
@@ -961,7 +956,7 @@
 <style>
   :root { color-scheme: dark; }
   * { box-sizing: border-box; }
-  body { margin: 0; padding: 32px 24px 72px; background: #14161a; color: #f2f0eb; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif; font-size: 14px; line-height: 1.5; }
+  body { margin: 0; padding: 32px 24px 72px; background: #0d0e11; color: #f2f0eb; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif; font-size: 14px; line-height: 1.5; }
   .sheet { max-width: 920px; margin: 0 auto; }
   header.top { padding-bottom: 18px; border-bottom: 1px solid rgba(255, 255, 255, 0.08); margin-bottom: 20px; }
   .eyebrow { font-size: 11px; font-weight: 600; letter-spacing: 0.08em; text-transform: uppercase; color: #2eb8a6; margin-bottom: 4px; }
@@ -977,15 +972,18 @@
   .filter-group { display: inline-flex; align-items: center; gap: 4px; }
   .filter-btn { appearance: none; border: 1px solid transparent; background: transparent; color: #9ea5b1; font-size: 12px; font-weight: 500; padding: 4px 10px; border-radius: 3px; cursor: pointer; transition: background 0.12s ease, color 0.12s ease, border-color 0.12s ease; }
   .filter-btn:hover { color: #f2f0eb; background: rgba(255, 255, 255, 0.05); }
-  .filter-btn.is-active { color: #f2f0eb; background: rgba(46, 184, 166, 0.15); border-color: rgba(46, 184, 166, 0.4); }
+  .filter-btn.is-active { color: #eeece6; background: #22262e; border-color: rgba(255, 255, 255, 0.18); }
+  .toolbar-right { display: inline-flex; align-items: center; gap: 10px; }
+  .triage-hint { font-family: "Cascadia Mono", Consolas, monospace; font-size: 11px; color: #7e8694; }
   .btn-download-json { appearance: none; border: 1px solid rgba(255, 255, 255, 0.14); background: #22262e; color: #f2f0eb; font-size: 12px; font-weight: 500; padding: 5px 11px; border-radius: 4px; cursor: pointer; transition: border-color 0.12s ease, background 0.12s ease; }
   .btn-download-json:hover { border-color: #2eb8a6; background: #282d36; }
-  .general { background: #1a1d22; border: 1px solid rgba(255, 255, 255, 0.08); border-top: 2px solid rgba(46, 184, 166, 0.55); padding: 14px 16px; border-radius: 4px; margin-bottom: 20px; }
+  .general { background: #1a1d22; border: 1px solid rgba(255, 255, 255, 0.08); padding: 14px 16px; border-radius: 4px; margin-bottom: 20px; }
   .general h2 { margin: 0 0 6px; font-size: 12.5px; color: #a9b0bc; font-weight: 600; }
   .general p { margin: 0; white-space: pre-wrap; }
-  .note { background: #1a1d22; border: 1px solid rgba(255, 255, 255, 0.08); border-radius: 4px; padding: 14px 16px; margin-bottom: 14px; break-inside: avoid; transition: opacity 0.15s ease; }
+  .note { background: #1a1d22; border: 1px solid rgba(255, 255, 255, 0.08); border-radius: 4px; padding: 14px 16px; margin-bottom: 14px; break-inside: avoid; transition: border-color 0.12s ease, box-shadow 0.12s ease; }
   .note.is-hidden { display: none; }
-  .note.is-checked { opacity: 0.62; }
+  .note.is-focused { border-color: rgba(46, 184, 166, 0.55); box-shadow: 0 0 0 1px rgba(46, 184, 166, 0.22); }
+  .note.is-checked .note-head, .note.is-checked .note-text { opacity: 0.56; transition: opacity 0.15s ease; }
   .note.is-checked .note-text { text-decoration: line-through; color: #9ea5b1; }
   .note-head { display: flex; align-items: center; flex-wrap: wrap; gap: 9px; margin-bottom: 8px; }
   .note-check { display: inline-flex; align-items: center; cursor: pointer; }
@@ -1009,12 +1007,23 @@
   .note-text { margin: 0; white-space: pre-wrap; }
   .draw-meta { margin-top: 6px; font-size: 12px; color: #9ea5b1; }
   .replies { margin-top: 10px; padding-left: 12px; border-left: 2px solid rgba(255, 255, 255, 0.14); font-size: 13px; color: #cfd3da; }
+  .replies:empty { display: none; }
   .reply { margin-top: 4px; white-space: pre-wrap; }
+  .reply.is-editor-reply strong { color: #7ae5d7; }
+  .note-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 10px; }
+  .btn-reply-toggle { appearance: none; border: 1px solid rgba(255, 255, 255, 0.1); background: transparent; color: #9ea5b1; font-size: 11.5px; padding: 2px 8px; border-radius: 3px; cursor: pointer; transition: border-color 0.12s ease, color 0.12s ease, background 0.12s ease; }
+  .btn-reply-toggle:hover { color: #eeece6; border-color: rgba(255, 255, 255, 0.22); background: rgba(255, 255, 255, 0.04); }
+  .reply-form { display: inline-flex; align-items: center; gap: 6px; flex: 1; min-width: 220px; max-width: 480px; }
+  .reply-form[hidden] { display: none; }
+  .reply-input { flex: 1; min-width: 0; background: #14161a; border: 1px solid rgba(255, 255, 255, 0.14); border-radius: 3px; color: #f2f0eb; font-size: 12.5px; padding: 4px 8px; outline: none; }
+  .reply-input:focus { border-color: rgba(46, 184, 166, 0.6); }
+  .btn-reply-add { appearance: none; border: 1px solid rgba(255, 255, 255, 0.16); background: #22262e; color: #eeece6; font-size: 12px; font-weight: 500; padding: 4px 10px; border-radius: 3px; cursor: pointer; }
+  .btn-reply-add:hover { border-color: #2eb8a6; background: #282d36; }
   .note-media { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 12px; margin-top: 12px; }
   .note-media.is-single { grid-template-columns: 1fr; max-width: none; }
   .frame-fig { margin: 0; background: #0b0c0f; border: 1px solid rgba(255, 255, 255, 0.08); border-radius: 4px; overflow: hidden; }
   .frame-fig img { display: block; width: 100%; height: auto; cursor: zoom-in; }
-  .note-media.is-single .frame-fig img { max-height: 460px; width: auto; max-width: 100%; margin: 0 auto; object-fit: contain; }
+  .note-media.is-single .frame-fig img { max-height: 500px; width: auto; max-width: 100%; margin: 0 auto; object-fit: contain; }
   .frame-fig figcaption { display: flex; align-items: center; justify-content: space-between; padding: 6px 10px; font-size: 11.5px; color: #9ea5b1; background: #14161a; border-top: 1px solid rgba(255, 255, 255, 0.08); }
   .img-toggle { border: 1px solid rgba(255, 255, 255, 0.14); background: #22262e; color: #f2f0eb; border-radius: 3px; padding: 2px 8px; font-size: 11px; cursor: pointer; }
   .img-toggle:hover { border-color: #2eb8a6; }
@@ -1030,10 +1039,10 @@
     :root { color-scheme: light; }
     body { background: #fff; color: #111; padding: 12px; }
     header.top { border-bottom-color: #ccc; }
-    .review-toolbar, .review-lightbox, .img-toggle { display: none !important; }
+    .review-toolbar, .review-lightbox, .img-toggle, .note-actions { display: none !important; }
     .note, .general, .frame-fig, .frame-fig figcaption { background: #fff; border-color: #ccc; color: #111; }
     .note.is-hidden { display: block; }
-    .note.is-checked { opacity: 1; }
+    .note.is-checked .note-head, .note.is-checked .note-text { opacity: 1; }
     .note.is-checked .note-text { color: #444; }
     .tc { background: transparent; border: none; padding: 0; color: #111; }
     .spec-strip, .subtitle code, .general h2, .replies, .reply, .draw-meta, .tag, .tag-primary { color: #111; }
@@ -1061,7 +1070,10 @@
       <button class="filter-btn" type="button" data-filter="remaining" aria-pressed="false">Remaining</button>
       <button class="filter-btn" type="button" data-filter="addressed" aria-pressed="false">Addressed</button>
     </div>
-    <button id="btn-download-session" class="btn-download-json" type="button">Download updated session.json</button>
+    <div class="toolbar-right">
+      <span class="triage-hint" title="Keyboard triage: J/K navigate, Space toggle addressed, Esc close">J/K · Space</span>
+      <button id="btn-download-session" class="btn-download-json" type="button">Download updated session.json</button>
+    </div>
   </div>`
       : ''
   }
@@ -1079,8 +1091,10 @@
 <script type="application/json" id="cutmark-session-data">${safeEmbeddedJson}</script>
 <script>
 (function () {
-  var STORAGE_KEY = ${JSON.stringify(storageKey)};
-  var UPDATED_FILENAME = ${JSON.stringify(updatedSessionFilename)};
+  var STORAGE_PREFIX = 'cutmark_review_checks_';
+  var MAX_STORED_REVIEWS = 25;
+  var STORAGE_KEY = ${safeJsonForScript(storageKey)};
+  var UPDATED_FILENAME = ${safeJsonForScript(updatedSessionFilename)};
   var totalNotes = ${notes.length};
   var progressEl = document.getElementById('check-progress');
   var emptyFilterEl = document.getElementById('empty-filter-msg');
@@ -1091,9 +1105,36 @@
   var downloadBtn = document.getElementById('btn-download-session');
   var hasOwn = Object.prototype.hasOwnProperty;
   var checkedMap = Object.create(null);
+  var repliesMap = Object.create(null);
   var activeFilter = 'all';
+  var focusedNoteId = null;
 
-  function loadChecked() {
+  function pruneOldStorageKeys() {
+    try {
+      var entries = [];
+      for (var i = 0; i < localStorage.length; i++) {
+        var key = localStorage.key(i);
+        if (key && key.indexOf(STORAGE_PREFIX) === 0) {
+          var ts = 0;
+          try {
+            var parsed = JSON.parse(localStorage.getItem(key) || '{}');
+            if (parsed && typeof parsed.updatedAt === 'number') ts = parsed.updatedAt;
+          } catch (e) {}
+          entries.push({ key: key, ts: ts });
+        }
+      }
+      if (entries.length <= MAX_STORED_REVIEWS) return;
+      entries.sort(function (a, b) { return a.ts - b.ts; });
+      var excess = entries.length - MAX_STORED_REVIEWS;
+      for (var j = 0; j < entries.length && excess > 0; j++) {
+        if (entries[j].key === STORAGE_KEY) continue;
+        localStorage.removeItem(entries[j].key);
+        excess--;
+      }
+    } catch (e) {}
+  }
+
+  function loadState() {
     var loadedFromStorage = false;
     try {
       var raw = localStorage.getItem(STORAGE_KEY);
@@ -1101,9 +1142,27 @@
         var parsed = JSON.parse(raw);
         if (parsed && typeof parsed === 'object') {
           checkedMap = Object.create(null);
-          for (var k in parsed) {
-            if (hasOwn.call(parsed, k) && parsed[k]) {
-              checkedMap[k] = true;
+          repliesMap = Object.create(null);
+          if (parsed.checks && typeof parsed.checks === 'object') {
+            for (var ck in parsed.checks) {
+              if (hasOwn.call(parsed.checks, ck) && parsed.checks[ck]) {
+                checkedMap[ck] = true;
+              }
+            }
+            if (parsed.replies && typeof parsed.replies === 'object') {
+              for (var rk in parsed.replies) {
+                if (hasOwn.call(parsed.replies, rk) && Array.isArray(parsed.replies[rk])) {
+                  repliesMap[rk] = parsed.replies[rk].filter(function (item) {
+                    return item && typeof item.text === 'string' && item.text.trim();
+                  });
+                }
+              }
+            }
+          } else {
+            for (var k in parsed) {
+              if (hasOwn.call(parsed, k) && parsed[k] === true) {
+                checkedMap[k] = true;
+              }
             }
           }
           loadedFromStorage = true;
@@ -1122,10 +1181,82 @@
     }
   }
 
-  function saveChecked() {
+  function saveState() {
     try {
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(checkedMap));
+      localStorage.setItem(
+        STORAGE_KEY,
+        JSON.stringify({ checks: checkedMap, replies: repliesMap, updatedAt: Date.now() })
+      );
+      pruneOldStorageKeys();
     } catch (e) {}
+  }
+
+  function renderEditorRepliesForNote(noteId) {
+    if (!noteId) return;
+    var cards = document.querySelectorAll('.note');
+    var container = null;
+    for (var i = 0; i < cards.length; i++) {
+      if (cards[i].getAttribute('data-note-id') === noteId) {
+        container = cards[i].querySelector('.replies');
+        break;
+      }
+    }
+    if (!container) return;
+    var oldEditorNodes = container.querySelectorAll('.is-editor-reply');
+    for (var j = 0; j < oldEditorNodes.length; j++) {
+      oldEditorNodes[j].remove();
+    }
+    var list = hasOwn.call(repliesMap, noteId) && Array.isArray(repliesMap[noteId]) ? repliesMap[noteId] : [];
+    for (var k = 0; k < list.length; k++) {
+      var item = list[k];
+      if (!item || !item.text) continue;
+      var div = document.createElement('div');
+      div.className = 'reply is-editor-reply';
+      var strong = document.createElement('strong');
+      strong.textContent = (item.author || 'Editor') + ':';
+      div.appendChild(strong);
+      div.appendChild(document.createTextNode(' ' + String(item.text)));
+      container.appendChild(div);
+    }
+  }
+
+  function renderAllEditorReplies() {
+    for (var id in repliesMap) {
+      if (hasOwn.call(repliesMap, id)) {
+        renderEditorRepliesForNote(id);
+      }
+    }
+  }
+
+  function getVisibleCards() {
+    var all = document.querySelectorAll('.note');
+    var visible = [];
+    for (var i = 0; i < all.length; i++) {
+      if (!all[i].classList.contains('is-hidden')) {
+        visible.push(all[i]);
+      }
+    }
+    return visible;
+  }
+
+  function setFocusedCard(card, scrollIntoView) {
+    var prev = document.querySelectorAll('.note.is-focused');
+    for (var i = 0; i < prev.length; i++) {
+      prev[i].classList.remove('is-focused');
+    }
+    if (!card) {
+      focusedNoteId = null;
+      return;
+    }
+    card.classList.add('is-focused');
+    focusedNoteId = card.getAttribute('data-note-id');
+    if (scrollIntoView && typeof card.scrollIntoView === 'function') {
+      try {
+        card.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+      } catch (e) {
+        card.scrollIntoView();
+      }
+    }
   }
 
   function syncChecksUi() {
@@ -1144,6 +1275,10 @@
           (activeFilter === 'remaining' && isDone) ||
           (activeFilter === 'addressed' && !isDone);
         card.classList.toggle('is-hidden', hide);
+        if (hide && focusedNoteId === id) {
+          card.classList.remove('is-focused');
+          focusedNoteId = null;
+        }
         if (!hide) visibleCount++;
       }
       if (isDone) count++;
@@ -1189,7 +1324,19 @@
         for (var i = 0; i < session.notes.length; i++) {
           var n = session.notes[i];
           var id = n && n.id ? String(n.id) : 'note_' + i;
-          n.status = hasOwn.call(checkedMap, id) && checkedMap[id] ? 'resolved' : 'open';
+          var isChecked = Boolean(hasOwn.call(checkedMap, id) && checkedMap[id]);
+          n.status = isChecked ? 'resolved' : (n.status === 'skipped' ? 'skipped' : 'open');
+          var editorReplies = hasOwn.call(repliesMap, id) && Array.isArray(repliesMap[id]) ? repliesMap[id] : [];
+          if (editorReplies.length) {
+            if (!Array.isArray(n.replies)) n.replies = [];
+            for (var r = 0; r < editorReplies.length; r++) {
+              n.replies.push({
+                author: editorReplies[r].author || 'Editor',
+                text: String(editorReplies[r].text || ''),
+                createdAt: editorReplies[r].createdAt || new Date().toISOString()
+              });
+            }
+          }
         }
       }
       session.exportedAt = new Date().toISOString();
@@ -1236,7 +1383,8 @@
     return ok;
   }
 
-  loadChecked();
+  loadState();
+  renderAllEditorReplies();
   syncChecksUi();
 
   if (downloadBtn) {
@@ -1250,9 +1398,75 @@
       if (e.target === lightboxEl) closeLightbox();
     });
   }
+
   document.addEventListener('keydown', function (e) {
-    if (e.key === 'Escape' && lightboxEl && lightboxEl.classList.contains('is-open')) {
-      closeLightbox();
+    var active = document.activeElement;
+    if (e.key === 'Escape') {
+      if (lightboxEl && lightboxEl.classList.contains('is-open')) {
+        closeLightbox();
+        return;
+      }
+      if (active && active.classList && active.classList.contains('reply-input')) {
+        var form = active.closest('.reply-form');
+        active.blur();
+        if (form && !active.value.trim()) {
+          form.hidden = true;
+          var card = form.closest('.note');
+          var tgl = card && card.querySelector('.btn-reply-toggle');
+          if (tgl) tgl.setAttribute('aria-expanded', 'false');
+        }
+      }
+      return;
+    }
+
+    if (lightboxEl && lightboxEl.classList.contains('is-open')) return;
+    if (e.metaKey || e.ctrlKey || e.altKey) return;
+
+    var tag = active && active.tagName ? active.tagName.toUpperCase() : '';
+    var inEditable = Boolean(
+      active && (active.isContentEditable || tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT')
+    );
+    if (inEditable) return;
+
+    var key = e.key;
+    if (key === 'j' || key === 'J' || key === 'k' || key === 'K') {
+      var visible = getVisibleCards();
+      if (!visible.length) return;
+      e.preventDefault();
+      var curIdx = -1;
+      for (var i = 0; i < visible.length; i++) {
+        if (visible[i].getAttribute('data-note-id') === focusedNoteId) {
+          curIdx = i;
+          break;
+        }
+      }
+      var nextIdx;
+      if (key === 'j' || key === 'J') {
+        nextIdx = curIdx === -1 ? 0 : Math.min(visible.length - 1, curIdx + 1);
+      } else {
+        nextIdx = curIdx === -1 ? visible.length - 1 : Math.max(0, curIdx - 1);
+      }
+      setFocusedCard(visible[nextIdx], true);
+      return;
+    }
+
+    if (key === ' ' && tag !== 'BUTTON' && tag !== 'A') {
+      if (!focusedNoteId) return;
+      var cards = getVisibleCards();
+      for (var c = 0; c < cards.length; c++) {
+        if (cards[c].getAttribute('data-note-id') === focusedNoteId) {
+          e.preventDefault();
+          var box = cards[c].querySelector('.note-check-input');
+          if (box) {
+            box.checked = !box.checked;
+            if (box.checked) checkedMap[focusedNoteId] = true;
+            else delete checkedMap[focusedNoteId];
+            saveState();
+            syncChecksUi();
+          }
+          break;
+        }
+      }
     }
   });
 
@@ -1263,14 +1477,58 @@
     if (!id) return;
     if (box.checked) checkedMap[id] = true;
     else delete checkedMap[id];
-    saveChecked();
+    var card = box.closest('.note');
+    if (card) setFocusedCard(card, false);
+    saveState();
     syncChecksUi();
+  });
+
+  document.addEventListener('submit', function (e) {
+    var form = e.target.closest('.reply-form');
+    if (!form) return;
+    e.preventDefault();
+    var id = form.getAttribute('data-note-id');
+    var input = form.querySelector('.reply-input');
+    if (!id || !input) return;
+    var text = input.value.trim();
+    if (!text) return;
+    if (!hasOwn.call(repliesMap, id) || !Array.isArray(repliesMap[id])) {
+      repliesMap[id] = [];
+    }
+    repliesMap[id].push({
+      author: 'Editor',
+      text: text,
+      createdAt: new Date().toISOString()
+    });
+    input.value = '';
+    form.hidden = true;
+    var card = form.closest('.note');
+    var toggle = card && card.querySelector('.btn-reply-toggle');
+    if (toggle) toggle.setAttribute('aria-expanded', 'false');
+    saveState();
+    renderEditorRepliesForNote(id);
   });
 
   document.addEventListener('click', function (e) {
     var filterBtn = e.target.closest('.filter-btn');
     if (filterBtn) {
       setFilter(filterBtn.getAttribute('data-filter') || 'all');
+      return;
+    }
+
+    var replyToggle = e.target.closest('.btn-reply-toggle');
+    if (replyToggle) {
+      var card = replyToggle.closest('.note');
+      var form = card && card.querySelector('.reply-form');
+      if (form) {
+        var opening = form.hidden;
+        form.hidden = !opening;
+        replyToggle.setAttribute('aria-expanded', String(opening));
+        if (opening) {
+          var input = form.querySelector('.reply-input');
+          if (input) input.focus();
+        }
+      }
       return;
     }
 
@@ -1299,16 +1557,23 @@
     }
 
     var btn = e.target.closest('.img-toggle');
-    if (!btn) return;
-    var fig = btn.closest('.frame-fig');
-    var img = fig && fig.querySelector('img.main-img');
-    var cap = fig && fig.querySelector('figcaption span');
-    if (!img) return;
-    var next = btn.dataset.showing === 'annotated' ? 'clean' : 'annotated';
-    btn.dataset.showing = next;
-    img.src = next === 'annotated' ? btn.dataset.annotated : btn.dataset.clean;
-    btn.textContent = next === 'annotated' ? 'Show clean frame' : 'Show annotated frame';
-    if (cap) cap.textContent = next === 'annotated' ? 'Annotated frame' : 'Clean frame';
+    if (btn) {
+      var fig = btn.closest('.frame-fig');
+      var img = fig && fig.querySelector('img.main-img');
+      var cap = fig && fig.querySelector('figcaption span');
+      if (!img) return;
+      var next = btn.dataset.showing === 'annotated' ? 'clean' : 'annotated';
+      btn.dataset.showing = next;
+      img.src = next === 'annotated' ? btn.dataset.annotated : btn.dataset.clean;
+      btn.textContent = next === 'annotated' ? 'Show clean frame' : 'Show annotated frame';
+      if (cap) cap.textContent = next === 'annotated' ? 'Annotated frame' : 'Clean frame';
+      return;
+    }
+
+    var clickedCard = e.target.closest('.note');
+    if (clickedCard && !e.target.closest('button, input, label, form')) {
+      setFocusedCard(clickedCard, false);
+    }
   });
 })();
 </script>
@@ -1336,11 +1601,40 @@
     brief: { shotMode: 'drawn', md: true, txt: false, html: false, json: true, edl: false, csv: false, xml: false },
   };
 
+  const STANDARD_START_TCS = new Set(['00:00:00:00', '01:00:00:00', '00:59:50:00', '10:00:00:00']);
+
+  function validateCustomStartTc(rawStr, fps) {
+    if (typeof rawStr !== 'string') return { valid: false, normalized: '00:00:00:00' };
+    const trimmed = rawStr.trim();
+    const m = trimmed.match(/^(\d{1,2}):(\d{1,2}):(\d{1,2})([:;])(\d{1,2})$/);
+    if (!m) return { valid: false, normalized: '00:00:00:00' };
+    const hrs = parseInt(m[1], 10);
+    const mins = parseInt(m[2], 10);
+    const secs = parseInt(m[3], 10);
+    const sep = m[4];
+    const frames = parseInt(m[5], 10);
+    const dfInfo = getDropFrameInfo(fps);
+    if (hrs < 0 || hrs > 23 || mins < 0 || mins > 59 || secs < 0 || secs > 59) {
+      return { valid: false, normalized: '00:00:00:00' };
+    }
+    if (frames < 0 || frames >= dfInfo.nominalFps) {
+      return { valid: false, normalized: '00:00:00:00' };
+    }
+    const pad2 = (n) => String(n).padStart(2, '0');
+    const safeSep = sep === ';' && dfInfo.supported ? ';' : ':';
+    return {
+      valid: true,
+      normalized: `${pad2(hrs)}:${pad2(mins)}:${pad2(secs)}${safeSep}${pad2(frames)}`,
+    };
+  }
+
   class ExportDialog {
     constructor(opts) {
-      this.el = opts.elements;
+      this.el = opts.elements || {};
       this.onGetExportContext = opts.onGetExportContext;
       this.onClose = opts.onClose || (() => {});
+      this.onTimecodePrefsChange = opts.onTimecodePrefsChange || null;
+      this.onExportComplete = opts.onExportComplete || null;
       this._exporting = false;
       this._cancelRequested = false;
       this._abortController = null;
@@ -1348,7 +1642,124 @@
     }
 
     isOpen() {
-      return !this.el.backdrop.classList.contains('hidden');
+      return Boolean(this.el.backdrop && !this.el.backdrop.classList.contains('hidden'));
+    }
+
+    isExporting() {
+      return Boolean(this._exporting);
+    }
+
+    _selectHasOption(selectEl, value) {
+      if (!selectEl || !selectEl.options) return false;
+      for (let i = 0; i < selectEl.options.length; i++) {
+        if (selectEl.options[i].value === value) return true;
+      }
+      return false;
+    }
+
+    _syncStartTcUi(rawTc) {
+      const tc = typeof rawTc === 'string' && rawTc.trim() ? rawTc.trim() : '00:00:00:00';
+      if (!this.el.startTcSelect) return;
+      const hasPresetOption = this._selectHasOption(this.el.startTcSelect, tc);
+      const hasCustomOption = this._selectHasOption(this.el.startTcSelect, 'custom');
+      if (hasPresetOption && tc !== 'custom') {
+        this.el.startTcSelect.value = tc;
+        if (this.el.startTcCustomInput) {
+          this.el.startTcCustomInput.classList.add('hidden');
+          this.el.startTcCustomInput.classList.remove('is-invalid');
+        }
+      } else if (hasCustomOption) {
+        this.el.startTcSelect.value = 'custom';
+        if (this.el.startTcCustomInput) {
+          this.el.startTcCustomInput.value = tc === 'custom' ? '00:00:00:00' : tc;
+          this.el.startTcCustomInput.classList.remove('hidden');
+          this.el.startTcCustomInput.classList.remove('is-invalid');
+        }
+      } else if (STANDARD_START_TCS.has(tc)) {
+        this.el.startTcSelect.value = tc;
+      } else {
+        this.el.startTcSelect.value = '00:00:00:00';
+      }
+    }
+
+    _syncDropFrameUi(fps, preferredDropFrame) {
+      const dfInfo = getDropFrameInfo(fps);
+      const chk = this.el.chkDropFrame;
+      const wrap = this.el.dropFrameWrap;
+      if (dfInfo.supported) {
+        if (chk) {
+          chk.disabled = false;
+          chk.title = 'Use SMPTE 12M drop-frame timecode (;)';
+          if (typeof preferredDropFrame === 'boolean') {
+            chk.checked = preferredDropFrame;
+          } else {
+            // Auto-default to Drop-Frame on 29.97 / 59.94 when not explicitly set
+            chk.checked = true;
+          }
+        }
+        if (wrap) {
+          wrap.classList.remove('is-disabled');
+          wrap.title = 'Use SMPTE 12M drop-frame timecode (;)';
+        }
+      } else {
+        if (chk) {
+          chk.checked = false;
+          chk.disabled = true;
+          chk.title = 'Drop-frame timecode is only available at 29.97 or 59.94 fps';
+        }
+        if (wrap) {
+          wrap.classList.add('is-disabled');
+          wrap.title = 'Drop-frame timecode is only available at 29.97 or 59.94 fps';
+        }
+      }
+    }
+
+    _getEffectiveTimecodeSettings(fps) {
+      const dfInfo = getDropFrameInfo(fps);
+      let startTc = '00:00:00:00';
+      let customValid = true;
+      if (this.el.startTcSelect) {
+        const selVal = String(this.el.startTcSelect.value || '00:00:00:00');
+        if (selVal === 'custom' && this.el.startTcCustomInput) {
+          const check = validateCustomStartTc(this.el.startTcCustomInput.value, fps);
+          customValid = check.valid;
+          startTc = check.valid ? check.normalized : '00:00:00:00';
+          this.el.startTcCustomInput.classList.toggle('is-invalid', !check.valid);
+          if (typeof this.el.startTcCustomInput.setCustomValidity === 'function') {
+            this.el.startTcCustomInput.setCustomValidity(
+              check.valid ? '' : `Enter valid timecode HH:MM:SS:FF (frames 00-${String(dfInfo.nominalFps - 1).padStart(2, '0')})`,
+            );
+          }
+        } else {
+          startTc = selVal;
+          if (this.el.startTcCustomInput) {
+            this.el.startTcCustomInput.classList.remove('is-invalid');
+            if (typeof this.el.startTcCustomInput.setCustomValidity === 'function') {
+              this.el.startTcCustomInput.setCustomValidity('');
+            }
+          }
+        }
+      }
+      const dropFrame =
+        dfInfo.supported &&
+        (Boolean(this.el.chkDropFrame && !this.el.chkDropFrame.disabled && this.el.chkDropFrame.checked) ||
+          startTc.includes(';'));
+      const startTcFrames = parseStartTcToFrames(startTc, fps, dropFrame);
+      return { startTc, dropFrame, startTcFrames, startTcOffsetFrames: startTcFrames, customValid };
+    }
+
+    _notifyTimecodePrefsChange() {
+      const ctx = this.onGetExportContext ? this.onGetExportContext() : null;
+      const fps = (ctx && ctx.meta && ctx.meta.fps) || 30;
+      const tc = this._getEffectiveTimecodeSettings(fps);
+      if (!tc.customValid) return;
+      const cb =
+        (ctx && typeof ctx.onTimecodePrefsChange === 'function' && ctx.onTimecodePrefsChange) ||
+        (typeof this.onTimecodePrefsChange === 'function' && this.onTimecodePrefsChange) ||
+        null;
+      if (cb) {
+        cb({ startTc: tc.startTc, dropFrame: tc.dropFrame });
+      }
     }
 
     open() {
@@ -1382,6 +1793,20 @@
         this._syncPresetRadios();
       }
 
+      const fps = ctx.meta.fps || 30;
+      const preferredStartTc =
+        (typeof ctx.startTc === 'string' && ctx.startTc.trim() ? ctx.startTc.trim() : null) ||
+        (savedPrefs && typeof savedPrefs.startTc === 'string' && savedPrefs.startTc.trim() ? savedPrefs.startTc.trim() : '00:00:00:00');
+      this._syncStartTcUi(preferredStartTc);
+
+      const preferredDropFrame =
+        typeof ctx.dropFrame === 'boolean'
+          ? ctx.dropFrame
+          : savedPrefs && typeof savedPrefs.dropFrame === 'boolean'
+            ? savedPrefs.dropFrame
+            : undefined;
+      this._syncDropFrameUi(fps, preferredDropFrame);
+
       this.el.roundTitle.value = ctx.roundTitle || '';
       this.el.progressWrap.classList.add('hidden');
       this.el.error.classList.add('hidden');
@@ -1402,7 +1827,11 @@
     }
 
     _readExportPrefs() {
-      return {
+      const ctx = this.onGetExportContext ? this.onGetExportContext() : null;
+      const fps = (ctx && ctx.meta && ctx.meta.fps) || 30;
+      const dfInfo = getDropFrameInfo(fps);
+      const tc = this._getEffectiveTimecodeSettings(fps);
+      const prefs = {
         shotMode: this._selectedScreenshotMode(),
         md: Boolean(this.el.chkMarkdown && this.el.chkMarkdown.checked),
         txt: Boolean(this.el.chkText && this.el.chkText.checked),
@@ -1412,9 +1841,12 @@
         csv: Boolean(this.el.chkCsv && this.el.chkCsv.checked),
         xml: Boolean(this.el.chkXml && this.el.chkXml.checked),
         fullRes: Boolean(this.el.chkFullRes && this.el.chkFullRes.checked),
-        startTc: this.el.startTcSelect ? String(this.el.startTcSelect.value || '00:00:00:00') : '00:00:00:00',
-        dropFrame: Boolean(this.el.chkDropFrame && this.el.chkDropFrame.checked),
+        startTc: tc.startTc,
       };
+      if (dfInfo.supported) {
+        prefs.dropFrame = tc.dropFrame;
+      }
+      return prefs;
     }
 
     _applyExportPrefs(prefs) {
@@ -1432,8 +1864,8 @@
       if (this.el.chkCsv && typeof prefs.csv === 'boolean') this.el.chkCsv.checked = prefs.csv;
       if (this.el.chkXml && typeof prefs.xml === 'boolean') this.el.chkXml.checked = prefs.xml;
       if (this.el.chkFullRes && typeof prefs.fullRes === 'boolean') this.el.chkFullRes.checked = prefs.fullRes;
-      if (this.el.startTcSelect && typeof prefs.startTc === 'string') {
-        this.el.startTcSelect.value = prefs.startTc;
+      if (typeof prefs.startTc === 'string') {
+        this._syncStartTcUi(prefs.startTc);
       }
       if (this.el.chkDropFrame && typeof prefs.dropFrame === 'boolean') {
         this.el.chkDropFrame.checked = prefs.dropFrame;
@@ -1452,7 +1884,6 @@
     }
 
     _syncPresetRadios() {
-      if (!this.el.presetRadios) return;
       const cur = this._readExportPrefs();
       let matchedPreset = null;
       for (const [id, cfg] of Object.entries(EXPORT_PRESETS)) {
@@ -1470,8 +1901,13 @@
           break;
         }
       }
-      for (const r of this.el.presetRadios) {
-        r.checked = matchedPreset !== null && r.value === matchedPreset;
+      if (this.el.presetRadios) {
+        for (const r of this.el.presetRadios) {
+          r.checked = matchedPreset !== null && r.value === matchedPreset;
+        }
+      }
+      if (this.el.customBadge) {
+        this.el.customBadge.classList.toggle('hidden', matchedPreset !== null);
       }
     }
 
@@ -1490,6 +1926,7 @@
       if (this.el.chkEdl) this.el.chkEdl.checked = cfg.edl;
       if (this.el.chkCsv) this.el.chkCsv.checked = cfg.csv;
       if (this.el.chkXml) this.el.chkXml.checked = cfg.xml;
+      this._syncPresetRadios();
       this._saveExportPrefs();
       this._updateBreakdown();
     }
@@ -1541,6 +1978,24 @@
       return { frames, reports, total: frames + reports };
     }
 
+    _estimateTextBytes(ctx, chosen, reportCount) {
+      if (!reportCount) return 0;
+      let noteChars = (ctx && typeof ctx.general === 'string' ? ctx.general.length : 0);
+      for (const n of chosen) {
+        noteChars += (n.text ? String(n.text).length : 0) + 220;
+        if (Array.isArray(n.strokes)) noteChars += n.strokes.length * 140;
+        if (Array.isArray(n.replies)) noteChars += n.replies.length * 120;
+      }
+      const htmlBase = this.el.chkHtml && this.el.chkHtml.checked ? 14000 : 0;
+      return htmlBase + reportCount * (1200 + noteChars);
+    }
+
+    _setDirectButtonsDisabled(disabled) {
+      if (this.el.btnDirectEdl) this.el.btnDirectEdl.disabled = disabled;
+      if (this.el.btnDirectXml) this.el.btnDirectXml.disabled = disabled;
+      if (this.el.btnDirectCsv) this.el.btnDirectCsv.disabled = disabled;
+    }
+
     _updateBreakdown() {
       const ctx = this.onGetExportContext();
       if (!ctx) return;
@@ -1577,16 +2032,28 @@
       }
 
       if (this.el.packageSummary) {
-        this.el.packageSummary.textContent =
-          planned.total === 0
-            ? 'Select at least one file or screenshot option.'
-            : `ZIP will include ${planned.reports} report${planned.reports === 1 ? '' : 's'} and ${planned.frames} frame JPEG${planned.frames === 1 ? '' : 's'}.`;
+        if (planned.total === 0) {
+          this.el.packageSummary.textContent = 'Select at least one file or screenshot option.';
+        } else {
+          const estBytes = estimateExportZipBytes({
+            videoWidth: ctx.meta && ctx.meta.width,
+            videoHeight: ctx.meta && ctx.meta.height,
+            fullRes: Boolean(this.el.chkFullRes && this.el.chkFullRes.checked),
+            shotCount: planned.frames,
+            textBytes: this._estimateTextBytes(ctx, chosen, planned.reports),
+          });
+          const estLabel = formatFileSize(estBytes) || '1 KB';
+          this.el.packageSummary.textContent =
+            `ZIP will include ${planned.reports} report${planned.reports === 1 ? '' : 's'} and ` +
+            `${planned.frames} frame JPEG${planned.frames === 1 ? '' : 's'} (~${estLabel}).`;
+        }
       }
 
       this.el.btnConfirm.disabled = !hasAnythingToExport;
       if (this.el.btnCopyMd) {
         this.el.btnCopyMd.disabled = chosen.length === 0 && !(ctx.general || '').trim();
       }
+      this._setDirectButtonsDisabled(this._exporting || chosen.length === 0);
     }
 
     async _copyMarkdown() {
@@ -1595,10 +2062,47 @@
       const roundTitle = this.el.roundTitle.value.trim();
       if (ctx.onRoundTitleChange) ctx.onRoundTitleChange(roundTitle);
       const chosen = this._getChosenNotes(ctx);
-      const md = buildMarkdownReport(ctx.meta, chosen, ctx.general, roundTitle, null, ctx.uiMode);
+      const fps = ctx.meta.fps || 30;
+      const tcOpts = this._getEffectiveTimecodeSettings(fps);
+      const md = buildMarkdownReport(ctx.meta, chosen, ctx.general, roundTitle, null, ctx.uiMode, tcOpts);
       const ok = await copyTextToClipboard(md);
       if (this.el.copyStatus) {
         this.el.copyStatus.textContent = ok ? 'Markdown copied to clipboard.' : 'Clipboard access blocked.';
+      }
+    }
+
+    _downloadDirectMarker(kind) {
+      if (this._exporting) return;
+      const ctx = this.onGetExportContext();
+      if (!ctx || !ctx.meta) return;
+      const chosen = this._getChosenNotes(ctx);
+      if (!chosen.length) return;
+      const roundTitle = this.el.roundTitle ? this.el.roundTitle.value.trim() : '';
+      if (ctx.onRoundTitleChange) ctx.onRoundTitleChange(roundTitle);
+
+      const fps = ctx.meta.fps || 30;
+      const tcOpts = this._getEffectiveTimecodeSettings(fps);
+      let content = '';
+      let filename = '';
+      let mime = 'text/plain;charset=utf-8';
+      if (kind === 'edl') {
+        content = buildEdlMarkers(ctx.meta, chosen, roundTitle, ctx.uiMode, tcOpts);
+        filename = 'markers.edl';
+      } else if (kind === 'xml') {
+        content = buildXmlMarkers(ctx.meta, chosen, roundTitle, ctx.uiMode, tcOpts);
+        filename = 'markers.xml';
+        mime = 'application/xml;charset=utf-8';
+      } else if (kind === 'csv') {
+        content = buildCsvMarkers(ctx.meta, chosen, roundTitle, ctx.uiMode, tcOpts);
+        filename = 'markers.csv';
+        mime = 'text/csv;charset=utf-8';
+      } else {
+        return;
+      }
+
+      triggerDownload(new Blob([content], { type: mime }), filename);
+      if (this.el.copyStatus) {
+        this.el.copyStatus.textContent = `Downloaded ${filename}`;
       }
     }
 
@@ -1628,6 +2132,14 @@
         return;
       }
 
+      const fps = ctx.meta.fps || 30;
+      const tcOpts = this._getEffectiveTimecodeSettings(fps);
+      if (!tcOpts.customValid) {
+        this.el.error.textContent = 'Enter a valid custom start timecode (HH:MM:SS:FF).';
+        this.el.error.classList.remove('hidden');
+        return;
+      }
+
       this._exporting = true;
       this._cancelRequested = false;
       this._abortController = typeof AbortController === 'function' ? new AbortController() : null;
@@ -1638,6 +2150,7 @@
       this.el.btnCancel.disabled = false;
       this.el.btnClose.disabled = true;
       if (this.el.btnCopyMd) this.el.btnCopyMd.disabled = true;
+      this._setDirectButtonsDisabled(true);
       this.el.progressWrap.classList.remove('hidden');
 
       const shotMode = this._selectedScreenshotMode();
@@ -1654,19 +2167,11 @@
 
       if (ctx.onRoundTitleChange) ctx.onRoundTitleChange(roundTitle);
 
-      const fps = ctx.meta.fps || 30;
-      const startTcStr = this.el.startTcSelect ? String(this.el.startTcSelect.value || '00:00:00:00') : '00:00:00:00';
-      const dfInfo = getDropFrameInfo(fps);
-      const dropFrame =
-        dfInfo.supported &&
-        (Boolean(this.el.chkDropFrame && this.el.chkDropFrame.checked) || startTcStr.includes(';'));
-      const startTcOffsetFrames = parseStartTcToFrames(startTcStr, fps, { dropFrame });
-      const tcOpts = { startTcOffsetFrames, dropFrame };
-
       const padWidth = Math.max(2, String(chosen.length).length);
       const zip = new Cutmark.ZipBuilder();
       const frameManifest = new Map();
       const exportedAt = new Date().toISOString();
+      let skippedFrames = 0;
 
       const setProgress = (pct, label) => {
         this.el.progressFill.style.width = `${clamp(Math.round(pct), 0, 100)}%`;
@@ -1725,6 +2230,8 @@
                         zip.addFile(path, bytes);
                         files.clean = path;
                         drewVideo = true;
+                      } else {
+                        skippedFrames++;
                       }
                     }
 
@@ -1740,10 +2247,15 @@
                         const path = `frames/${num}_${tcSlug}_annotated.jpg`;
                         zip.addFile(path, bytes);
                         files.annotated = path;
+                      } else {
+                        skippedFrames++;
                       }
                     }
-                  } else if (typeof console !== 'undefined' && console.warn) {
-                    console.warn(`Cutmark export: skipped stale frame capture at #${n.frame}`);
+                  } else {
+                    skippedFrames += (job.wantClean ? 1 : 0) + (job.wantAnnotated ? 1 : 0);
+                    if (typeof console !== 'undefined' && console.warn) {
+                      console.warn(`Cutmark export: skipped stale frame capture at #${n.frame}`);
+                    }
                   }
 
                   if (job.wantEnd) {
@@ -1762,9 +2274,14 @@
                         const path = `frames/${num}_${endSlug}_end.jpg`;
                         zip.addFile(path, bytes);
                         files.end = path;
+                      } else {
+                        skippedFrames++;
                       }
-                    } else if (typeof console !== 'undefined' && console.warn) {
-                      console.warn(`Cutmark export: skipped stale range-end capture at #${n.endFrame}`);
+                    } else {
+                      skippedFrames++;
+                      if (typeof console !== 'undefined' && console.warn) {
+                        console.warn(`Cutmark export: skipped stale range-end capture at #${n.endFrame}`);
+                      }
                     }
                   }
 
@@ -1789,11 +2306,17 @@
         setProgress(91, 'Writing review reports…');
 
         if (includeMd) {
-          zip.addFile('feedback.md', buildMarkdownReport(ctx.meta, chosen, ctx.general, roundTitle, frameManifest, ctx.uiMode));
+          zip.addFile(
+            'feedback.md',
+            buildMarkdownReport(ctx.meta, chosen, ctx.general, roundTitle, frameManifest, ctx.uiMode, tcOpts),
+          );
         }
 
         if (includeTxt) {
-          zip.addFile('feedback.txt', buildPlainTextReport(ctx.meta, chosen, ctx.general, roundTitle, frameManifest, ctx.uiMode));
+          zip.addFile(
+            'feedback.txt',
+            buildPlainTextReport(ctx.meta, chosen, ctx.general, roundTitle, frameManifest, ctx.uiMode, tcOpts),
+          );
         }
 
         if (includeHtml) {
@@ -1823,6 +2346,7 @@
             roundTitle,
             frameManifest,
             exportedAt,
+            tcOpts,
           );
           zip.addFile('session.json', JSON.stringify(sessionExport, null, 2));
         }
@@ -1841,7 +2365,27 @@
         this.el.btnCancel.disabled = true;
         triggerDownload(blob, zipName);
 
-        setProgress(100, `Downloaded ${zipName}`);
+        if (skippedFrames > 0) {
+          setProgress(
+            100,
+            `Downloaded ${zipName} (${skippedFrames} frame${skippedFrames === 1 ? '' : 's'} skipped)`,
+          );
+          if (this.el.error) {
+            this.el.error.textContent = `Warning: ${skippedFrames} frame capture${skippedFrames === 1 ? '' : 's'} timed out or failed to decode and ${skippedFrames === 1 ? 'was' : 'were'} skipped.`;
+            this.el.error.classList.remove('hidden');
+          }
+        } else {
+          setProgress(100, `Downloaded ${zipName}`);
+        }
+
+        const completeCb =
+          (ctx && typeof ctx.onExportComplete === 'function' && ctx.onExportComplete) ||
+          (typeof this.onExportComplete === 'function' && this.onExportComplete) ||
+          null;
+        if (completeCb) {
+          completeCb({ filename: zipName, skippedFrames, noteCount: chosen.length });
+        }
+
         setTimeout(() => {
           this._exporting = false;
           this._cancelRequested = false;
@@ -1849,8 +2393,9 @@
           this.el.btnCancel.disabled = false;
           this.el.btnClose.disabled = false;
           if (this.el.btnCopyMd) this.el.btnCopyMd.disabled = false;
+          this._setDirectButtonsDisabled(chosen.length === 0);
           this.close();
-        }, 650);
+        }, skippedFrames > 0 ? 2200 : 650);
       } catch (err) {
         if ((err && (err.name === 'AbortError' || err.aborted)) || isAborted()) {
           this._resetAfterCancel();
@@ -1863,6 +2408,7 @@
         this.el.btnCancel.disabled = false;
         this.el.btnClose.disabled = false;
         if (this.el.btnCopyMd) this.el.btnCopyMd.disabled = false;
+        this._setDirectButtonsDisabled(chosen.length === 0);
         this.el.error.textContent = (err && err.message) || 'Export failed.';
         this.el.error.classList.remove('hidden');
       }
@@ -1873,6 +2419,18 @@
       const refreshCustomOption = () => {
         this._syncPresetRadios();
         this._saveExportPrefs();
+        this._updateBreakdown();
+      };
+      const refreshTimecodeOption = () => {
+        if (this.el.startTcSelect && this.el.startTcCustomInput) {
+          const isCustom = this.el.startTcSelect.value === 'custom';
+          this.el.startTcCustomInput.classList.toggle('hidden', !isCustom);
+          if (isCustom && !this.el.startTcCustomInput.value.trim()) {
+            this.el.startTcCustomInput.value = '00:00:00:00';
+          }
+        }
+        this._saveExportPrefs();
+        this._notifyTimecodePrefsChange();
         this._updateBreakdown();
       };
 
@@ -1903,8 +2461,22 @@
       if (this.el.chkCsv) this.el.chkCsv.addEventListener('change', refreshCustomOption);
       if (this.el.chkXml) this.el.chkXml.addEventListener('change', refreshCustomOption);
       if (this.el.chkFullRes) this.el.chkFullRes.addEventListener('change', refreshCustomOption);
-      if (this.el.startTcSelect) this.el.startTcSelect.addEventListener('change', refreshCustomOption);
-      if (this.el.chkDropFrame) this.el.chkDropFrame.addEventListener('change', refreshCustomOption);
+      if (this.el.startTcSelect) this.el.startTcSelect.addEventListener('change', refreshTimecodeOption);
+      if (this.el.startTcCustomInput) {
+        this.el.startTcCustomInput.addEventListener('change', refreshTimecodeOption);
+        this.el.startTcCustomInput.addEventListener('input', refreshTimecodeOption);
+      }
+      if (this.el.chkDropFrame) this.el.chkDropFrame.addEventListener('change', refreshTimecodeOption);
+
+      if (this.el.btnDirectEdl) {
+        this.el.btnDirectEdl.addEventListener('click', () => this._downloadDirectMarker('edl'));
+      }
+      if (this.el.btnDirectXml) {
+        this.el.btnDirectXml.addEventListener('click', () => this._downloadDirectMarker('xml'));
+      }
+      if (this.el.btnDirectCsv) {
+        this.el.btnDirectCsv.addEventListener('click', () => this._downloadDirectMarker('csv'));
+      }
 
       if (this.el.btnCopyMd) {
         this.el.btnCopyMd.addEventListener('click', () => this._copyMarkdown());
@@ -1937,11 +2509,13 @@
   Cutmark.buildMarkdownReport = buildMarkdownReport;
   Cutmark.buildPlainTextReport = buildPlainTextReport;
   Cutmark.buildVisualHtmlReport = buildVisualHtmlReport;
+  Cutmark.buildSessionExportPayload = buildSessionExportPayload;
   Cutmark.buildEdlMarkers = buildEdlMarkers;
   Cutmark.buildXmlMarkers = buildXmlMarkers;
   Cutmark.buildCsvMarkers = buildCsvMarkers;
   Cutmark.formatSmpteTimecode = formatSmpteTimecode;
   Cutmark.parseStartTcToFrames = parseStartTcToFrames;
+  Cutmark.estimateExportZipBytes = estimateExportZipBytes;
   Cutmark.summarizeDrawing = summarizeDrawing;
   Cutmark.usesSimpleBreakdown = usesSimpleBreakdown;
   Cutmark.triggerDownload = triggerDownload;

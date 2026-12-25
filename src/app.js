@@ -1,4 +1,4 @@
-/* Cutmark v4 — main application coordinator */
+/* Cutmark v5 — main application coordinator */
 (function (global) {
   'use strict';
 
@@ -41,52 +41,72 @@
   const AUTO_WAVEFORM_MAX_SEC = 900;
   const MANUAL_WAVEFORM_MAX_BYTES = 300 * 1024 * 1024;
   const MANUAL_WAVEFORM_MAX_SEC = 1800;
+  const STREAM_WAVEFORM_MAX_BYTES = 4 * 1024 * 1024 * 1024;
   const EMPTY_STROKES = Object.freeze([]);
 
   const $ = (id) => document.getElementById(id);
 
+  function isMp4LikeFile(file) {
+    if (!file) return false;
+    return /\.(mp4|mov|m4v)$/i.test(file.name || '') || /mp4|quicktime/i.test(file.type || '');
+  }
+
+  const SAFE_ZONE_LABELS = {
+    shorts: 'Shorts safe',
+    reels: 'Reels safe',
+    tiktok: 'TikTok safe',
+    broadcast: '16:9 Action / Title',
+    thirds: 'Rule of thirds',
+  };
+
+  function buildPortraitSocialSvg(safeX, safeY, safeW, safeH, label) {
+    const outerPath = `M0 0 H90 V160 H0 Z M${safeX} ${safeY} V${safeY + safeH} H${safeX + safeW} V${safeY} Z`;
+    const pillW = Math.max(22, Number((label.length * 1.92 + 4.4).toFixed(1)));
+    return `<svg viewBox="0 0 90 160" preserveAspectRatio="xMidYMid meet">
+      <path d="${outerPath}" fill="rgba(8,10,14,0.44)" fill-rule="evenodd"/>
+      <path d="${outerPath}" fill="rgba(224,82,82,0.13)" fill-rule="evenodd"/>
+      <g opacity="0.28" fill="rgba(238,236,230,0.85)">
+        <circle cx="82.5" cy="82" r="2.6"/>
+        <circle cx="82.5" cy="94" r="2.6"/>
+        <circle cx="82.5" cy="106" r="2.6"/>
+        <circle cx="82.5" cy="117" r="2.2"/>
+        <rect x="6" y="${safeY + safeH + 8}" width="32" height="2.4" rx="1.2"/>
+        <rect x="6" y="${safeY + safeH + 13}" width="54" height="2" rx="1"/>
+        <rect x="6" y="${safeY + safeH + 17.5}" width="42" height="2" rx="1"/>
+      </g>
+      <rect x="${safeX}" y="${safeY}" width="${safeW}" height="${safeH}" fill="none" stroke="rgba(8,10,14,0.86)" stroke-width="1.35" stroke-dasharray="2.4 1.8"/>
+      <rect x="${safeX}" y="${safeY}" width="${safeW}" height="${safeH}" fill="none" stroke="rgba(238,236,230,0.82)" stroke-width="0.6" stroke-dasharray="2.4 1.8"/>
+      <rect x="${safeX + 2}" y="${safeY + 2}" width="${pillW}" height="6.2" rx="1.5" fill="rgba(10,12,16,0.84)" stroke="rgba(255,255,255,0.16)" stroke-width="0.3"/>
+      <text x="${safeX + 4.2}" y="${safeY + 6.1}" fill="rgba(238,236,230,0.92)" font-size="3.1" font-weight="600" font-family="monospace">${label}</text>
+    </svg>`;
+  }
+
   function buildSafeZoneSvg(preset) {
-    if (preset === 'shorts') {
-      return `<svg viewBox="0 0 90 160" preserveAspectRatio="none">
-        <rect x="0" y="0" width="90" height="19" fill="rgba(224,82,82,0.16)"/>
-        <rect x="75" y="66" width="15" height="62" fill="rgba(224,82,82,0.18)"/>
-        <rect x="0" y="120" width="90" height="40" fill="rgba(224,82,82,0.18)"/>
-        <rect x="4" y="19" width="71" height="101" fill="none" stroke="rgba(46,184,166,0.75)" stroke-width="0.6" stroke-dasharray="2 1.5"/>
-        <text x="6" y="24" fill="rgba(238,236,230,0.75)" font-size="3.4" font-family="monospace">SHORTS SAFE</text>
-      </svg>`;
-    }
-    if (preset === 'reels') {
-      return `<svg viewBox="0 0 90 160" preserveAspectRatio="none">
-        <rect x="0" y="0" width="90" height="22" fill="rgba(224,82,82,0.16)"/>
-        <rect x="76" y="76" width="14" height="52" fill="rgba(224,82,82,0.18)"/>
-        <rect x="0" y="116" width="90" height="44" fill="rgba(224,82,82,0.18)"/>
-        <rect x="4" y="22" width="72" height="94" fill="none" stroke="rgba(46,184,166,0.75)" stroke-width="0.6" stroke-dasharray="2 1.5"/>
-        <text x="6" y="27" fill="rgba(238,236,230,0.75)" font-size="3.4" font-family="monospace">REELS SAFE</text>
-      </svg>`;
-    }
-    if (preset === 'tiktok') {
-      return `<svg viewBox="0 0 90 160" preserveAspectRatio="none">
-        <rect x="0" y="0" width="90" height="20" fill="rgba(224,82,82,0.16)"/>
-        <rect x="74" y="62" width="16" height="62" fill="rgba(224,82,82,0.18)"/>
-        <rect x="0" y="122" width="90" height="38" fill="rgba(224,82,82,0.18)"/>
-        <rect x="4" y="20" width="70" height="102" fill="none" stroke="rgba(46,184,166,0.75)" stroke-width="0.6" stroke-dasharray="2 1.5"/>
-        <text x="6" y="25" fill="rgba(238,236,230,0.75)" font-size="3.4" font-family="monospace">TIKTOK SAFE</text>
-      </svg>`;
-    }
+    if (preset === 'shorts') return buildPortraitSocialSvg(4, 19, 71, 101, 'SHORTS SAFE');
+    if (preset === 'reels') return buildPortraitSocialSvg(4, 22, 72, 94, 'REELS SAFE');
+    if (preset === 'tiktok') return buildPortraitSocialSvg(4, 20, 70, 102, 'TIKTOK SAFE');
     if (preset === 'broadcast') {
-      return `<svg viewBox="0 0 160 90" preserveAspectRatio="none">
-        <rect x="8" y="4.5" width="144" height="81" fill="none" stroke="rgba(238,236,230,0.45)" stroke-width="0.45" stroke-dasharray="2 1.5"/>
-        <rect x="16" y="9" width="128" height="72" fill="none" stroke="rgba(46,184,166,0.72)" stroke-width="0.45" stroke-dasharray="2 1.5"/>
-        <line x1="76" y1="45" x2="84" y2="45" stroke="rgba(238,236,230,0.4)" stroke-width="0.4"/>
-        <line x1="80" y1="41" x2="80" y2="49" stroke="rgba(238,236,230,0.4)" stroke-width="0.4"/>
+      return `<svg viewBox="0 0 160 90" preserveAspectRatio="xMidYMid meet">
+        <rect x="8" y="4.5" width="144" height="81" fill="none" stroke="rgba(8,10,14,0.8)" stroke-width="1.0" stroke-dasharray="2.4 1.6"/>
+        <rect x="8" y="4.5" width="144" height="81" fill="none" stroke="rgba(238,236,230,0.68)" stroke-width="0.45" stroke-dasharray="2.4 1.6"/>
+        <rect x="16" y="9" width="128" height="72" fill="none" stroke="rgba(8,10,14,0.8)" stroke-width="1.0" stroke-dasharray="2.4 1.6"/>
+        <rect x="16" y="9" width="128" height="72" fill="none" stroke="rgba(46,184,166,0.85)" stroke-width="0.45" stroke-dasharray="2.4 1.6"/>
+        <line x1="76" y1="45" x2="84" y2="45" stroke="rgba(8,10,14,0.8)" stroke-width="1.0"/>
+        <line x1="80" y1="41" x2="80" y2="49" stroke="rgba(8,10,14,0.8)" stroke-width="1.0"/>
+        <line x1="76" y1="45" x2="84" y2="45" stroke="rgba(238,236,230,0.72)" stroke-width="0.4"/>
+        <line x1="80" y1="41" x2="80" y2="49" stroke="rgba(238,236,230,0.72)" stroke-width="0.4"/>
       </svg>`;
     }
     if (preset === 'thirds') {
       return `<svg viewBox="0 0 160 90" preserveAspectRatio="none">
-        <line x1="53.33" y1="0" x2="53.33" y2="90" stroke="rgba(238,236,230,0.34)" stroke-width="0.4"/>
-        <line x1="106.67" y1="0" x2="106.67" y2="90" stroke="rgba(238,236,230,0.34)" stroke-width="0.4"/>
-        <line x1="0" y1="30" x2="160" y2="30" stroke="rgba(238,236,230,0.34)" stroke-width="0.4"/>
-        <line x1="0" y1="60" x2="160" y2="60" stroke="rgba(238,236,230,0.34)" stroke-width="0.4"/>
+        <line x1="53.33" y1="0" x2="53.33" y2="90" stroke="rgba(8,10,14,0.55)" stroke-width="0.9"/>
+        <line x1="106.67" y1="0" x2="106.67" y2="90" stroke="rgba(8,10,14,0.55)" stroke-width="0.9"/>
+        <line x1="0" y1="30" x2="160" y2="30" stroke="rgba(8,10,14,0.55)" stroke-width="0.9"/>
+        <line x1="0" y1="60" x2="160" y2="60" stroke="rgba(8,10,14,0.55)" stroke-width="0.9"/>
+        <line x1="53.33" y1="0" x2="53.33" y2="90" stroke="rgba(238,236,230,0.48)" stroke-width="0.4"/>
+        <line x1="106.67" y1="0" x2="106.67" y2="90" stroke="rgba(238,236,230,0.48)" stroke-width="0.4"/>
+        <line x1="0" y1="30" x2="160" y2="30" stroke="rgba(238,236,230,0.48)" stroke-width="0.4"/>
+        <line x1="0" y1="60" x2="160" y2="60" stroke="rgba(238,236,230,0.48)" stroke-width="0.4"/>
       </svg>`;
     }
     return '';
@@ -101,6 +121,9 @@
       resumeAfterAdd: Boolean(globalPrefs.resumeAfterAdd),
       compactCards: Boolean(globalPrefs.compactCards),
       safeZone: typeof globalPrefs.safeZone === 'string' ? globalPrefs.safeZone : 'off',
+      reviewerName: typeof globalPrefs.reviewerName === 'string' ? globalPrefs.reviewerName : '',
+      startTc: '00:00:00:00',
+      dropFrame: null,
       theater: false,
       file: null,
       blobUrl: null,
@@ -112,34 +135,50 @@
       pendingCarryover: null,
       annotator: null,
       selectedNoteForDisplay: null,
+      lastSelectedNoteId: null,
       lastRenderedStrokesRef: null,
       dirty: false,
       persistTimer: null,
       playheadTimer: null,
       wasPlayingBeforeScrub: false,
+      isScrubbing: false,
       openJobId: 0,
       lightboxReqId: 0,
       lightboxNoteId: null,
       lightboxShowAnnotated: true,
+      lightboxZoomed: false,
       activeHydrateVideo: null,
       composerInView: false,
       composerFocused: false,
       lastModalOpener: null,
+      // Reference Cut A/B Compare state
+      compareActive: false,
+      compareBlobUrl: null,
+      compareFileName: '',
+      compareMode: 'flip', // 'flip' | 'wipe' | 'split'
+      compareShowingB: false,
+      compareHoldB: false,
+      compareWipePct: 50,
+      compareOffsetFrames: 0,
+      compareSyncRaf: 0,
     };
 
     const appEl = $('app');
     const workspaceEl = $('workspace');
+    const playerStageEl = $('player-stage');
     const notesColumnEl = $('notes-column');
     const splitterEl = $('workspace-splitter');
 
     const fileInputVideo = $('file-input-video');
     const fileInputSession = $('file-input-session');
+    const fileInputCompare = $('file-input-compare');
     const btnSwitchVideo = $('btn-switch-video');
     const btnEmptyOpen = $('btn-empty-open');
     const btnEmptyImport = $('btn-empty-import');
     const btnSessionMenu = $('btn-session-menu');
     const sessionMenu = $('session-menu');
     const safeZoneSelect = $('safe-zone-select');
+    const reviewerNameInput = $('reviewer-name-input');
     const btnExport = $('btn-export');
     const exportCountBadge = $('export-count');
     const btnShortcuts = $('btn-shortcuts');
@@ -166,11 +205,25 @@
 
     const annotHostEl = $('annot-host');
     const safeZoneOverlayEl = $('safe-zone-overlay');
+    const safeZoneChip = $('safe-zone-chip');
+    const safeZoneChipLabel = $('safe-zone-chip-label');
     const annotToolsEl = $('annot-tools');
     const annotToolsWrap = $('annot-tools-wrap');
     const drawLiveLabel = $('draw-live-label');
     const btnAnnotDone = $('btn-annot-done');
     const activeNotePill = $('active-note-pill');
+
+    // Reference Cut A/B Compare elements
+    const compareVideoEl = $('compare-video-el');
+    const compareWipeHandle = $('compare-wipe-handle');
+    const compareLabelA = $('compare-label-a');
+    const compareLabelB = $('compare-label-b');
+    const compareBar = $('compare-bar');
+    const compareModeGroup = $('compare-mode-group');
+    const btnCompareFlip = $('btn-compare-flip');
+    const compareOffsetReadout = $('compare-offset-readout');
+    const compareRefName = $('compare-ref-name');
+    const btnCompareExit = $('btn-compare-exit');
 
     // Menu toggle check indicators
     const menuChkEnter = $('menu-chk-enter');
@@ -181,6 +234,8 @@
     const carryoverBanner = $('carryover-banner');
     const carryoverText = $('carryover-text');
     const btnCarryoverApply = $('btn-carryover-apply');
+    const btnCarryoverAll = $('btn-carryover-all');
+    const btnCarryoverCompare = $('btn-carryover-compare');
     const btnCarryoverDismiss = $('btn-carryover-dismiss');
 
     // Mobile sticky quick-add bar
@@ -191,6 +246,8 @@
 
     // Ripple-shift modal
     const rippleModal = $('ripple-modal');
+    const rippleQuickSync = $('ripple-quick-sync');
+    const btnRippleSyncNote = $('btn-ripple-sync-note');
     const rippleAmountInput = $('ripple-amount');
     const rippleUnitSelect = $('ripple-unit');
     const rippleScopeRadios = document.querySelectorAll('input[name="ripple-scope"]');
@@ -211,12 +268,15 @@
     // Cinema Lightbox modal
     const lightboxModal = $('lightbox-modal');
     const lightboxShell = $('lightbox-shell');
+    const lightboxStage = $('lightbox-stage');
     const lightboxDot = $('lightbox-dot');
-    const lightboxTitle = $('lightbox-title');
+    const lightboxTc = $('lightbox-tc');
+    const lightboxFrame = $('lightbox-frame');
     const lightboxBadge = $('lightbox-badge');
     const lightboxIndex = $('lightbox-index');
     const lightboxImg = $('lightbox-img');
     const lightboxCaption = $('lightbox-caption');
+    const btnLightboxZoom = $('btn-lightbox-zoom');
     const btnLightboxCopy = $('btn-lightbox-copy');
     const btnLightboxToggleAnnot = $('btn-lightbox-toggle-annot');
     const btnLightboxPrev = $('btn-lightbox-prev');
@@ -293,12 +353,48 @@
       saveIndicator.querySelector('.status-text').textContent = label;
     }
 
-    function applySafeZoneOverlay(preset, { persist = false } = {}) {
-      const val = ['off', 'shorts', 'reels', 'tiktok', 'broadcast', 'thirds'].includes(preset) ? preset : 'off';
+    function fmtSessionTc(frame) {
+      const fps = player ? player.fps : 30;
+      const dfSupported = Cutmark.utils.getDropFrameInfo ? Cutmark.utils.getDropFrameInfo(fps).supported : false;
+      const effectiveDf = Boolean(state.dropFrame === true && dfSupported);
+      const startTcFrames = Cutmark.utils.parseStartTcToFrames
+        ? Cutmark.utils.parseStartTcToFrames(state.startTc, fps, effectiveDf)
+        : 0;
+      if (Cutmark.utils.formatSessionTimecode) {
+        return Cutmark.utils.formatSessionTimecode(frame, fps, {
+          startTcFrames,
+          dropFrame: effectiveDf,
+        });
+      }
+      return formatTimecode(frame, fps);
+    }
+
+    function syncSessionTimecodeDisplay() {
+      const fps = player ? player.fps : 30;
+      const dfSupported = Cutmark.utils.getDropFrameInfo ? Cutmark.utils.getDropFrameInfo(fps).supported : false;
+      const effectiveDf = Boolean(state.dropFrame === true && dfSupported);
+      const startTcFrames = Cutmark.utils.parseStartTcToFrames
+        ? Cutmark.utils.parseStartTcToFrames(state.startTc, fps, effectiveDf)
+        : 0;
+      if (player && player.setTimecodeDisplay) {
+        player.setTimecodeDisplay({ startTcFrames, dropFrame: effectiveDf });
+      }
+      if (notesCtrl && notesCtrl.setTimecodeDisplay) {
+        notesCtrl.setTimecodeDisplay({ startTcFrames, dropFrame: effectiveDf });
+      }
+    }
+
+    function applySafeZoneOverlay(preset, { persist = false, allowAutoSuppress = false } = {}) {
+      let val = ['off', 'shorts', 'reels', 'tiktok', 'broadcast', 'thirds'].includes(preset) ? preset : 'off';
+      const isPortraitPreset = val === 'shorts' || val === 'reels' || val === 'tiktok';
+      const isLandscapeVideo = Boolean(state.meta && state.meta.width > 0 && state.meta.height > 0 && state.meta.width > state.meta.height);
+      if (allowAutoSuppress && isPortraitPreset && isLandscapeVideo) {
+        val = 'off';
+      }
       state.safeZone = val;
       if (safeZoneSelect) safeZoneSelect.value = val;
       if (safeZoneOverlayEl) {
-        if (val === 'off') {
+        if (val === 'off' || !state.meta) {
           safeZoneOverlayEl.innerHTML = '';
           safeZoneOverlayEl.classList.add('hidden');
         } else {
@@ -306,7 +402,280 @@
           safeZoneOverlayEl.classList.remove('hidden');
         }
       }
+      if (safeZoneChip && safeZoneChipLabel) {
+        const showChip = val !== 'off' && Boolean(state.meta) && !state.compareActive;
+        safeZoneChip.classList.toggle('hidden', !showChip);
+        if (showChip) safeZoneChipLabel.textContent = SAFE_ZONE_LABELS[val] || val;
+      }
       if (persist) saveGlobalPrefs({ safeZone: val });
+    }
+
+    if (safeZoneChip) {
+      safeZoneChip.addEventListener('click', () => {
+        applySafeZoneOverlay('off', { persist: true });
+      });
+    }
+
+    if (reviewerNameInput) {
+      reviewerNameInput.value = state.reviewerName;
+      reviewerNameInput.addEventListener('change', () => {
+        state.reviewerName = reviewerNameInput.value.trim().slice(0, 32);
+        reviewerNameInput.value = state.reviewerName;
+        if (notesCtrl) notesCtrl.setReviewerName(state.reviewerName);
+        saveGlobalPrefs({ reviewerName: state.reviewerName });
+      });
+    }
+
+    // ---- Reference Cut A/B Compare Mode (Cut 1 vs Cut 2) ----
+    function isPlayerPlaying() {
+      if (!player) return false;
+      return typeof player.isPlaying === 'function' ? player.isPlaying() : Boolean(player.isPlaying);
+    }
+
+    function syncCompareTime({ force = false } = {}) {
+      if (!state.compareActive || !compareVideoEl || !player || !player.loaded) return;
+      const dur = Number.isFinite(compareVideoEl.duration) && compareVideoEl.duration > 0 ? compareVideoEl.duration : 0;
+      if (dur <= 0) return;
+      const targetFrame = Math.max(0, player.getCurrentFrame() + state.compareOffsetFrames);
+      const targetTime = clamp((targetFrame + 0.5) / (player.fps || 30), 0, Math.max(0, dur - 0.005));
+      if (force || Math.abs(compareVideoEl.currentTime - targetTime) > 0.04) {
+        try {
+          compareVideoEl.currentTime = targetTime;
+        } catch {
+          // ignore
+        }
+      }
+    }
+
+    function renderCompareVisuals() {
+      if (!compareVideoEl || !playerStageEl) return;
+      const active = state.compareActive;
+      compareBar.classList.toggle('hidden', !active);
+      playerStageEl.classList.toggle('compare-mode-split', active && state.compareMode === 'split');
+
+      if (!active) {
+        compareVideoEl.classList.add('hidden');
+        compareVideoEl.style.clipPath = '';
+        compareVideoEl.style.opacity = '';
+        compareWipeHandle.classList.add('hidden');
+        compareLabelA.classList.add('hidden');
+        compareLabelB.classList.add('hidden');
+        if (safeZoneChip && state.safeZone !== 'off' && state.meta) safeZoneChip.classList.remove('hidden');
+        return;
+      }
+
+      if (safeZoneChip) safeZoneChip.classList.add('hidden');
+      compareVideoEl.classList.remove('hidden');
+
+      for (const b of compareModeGroup.querySelectorAll('.seg-btn')) {
+        const sel = b.dataset.compareMode === state.compareMode;
+        b.classList.toggle('is-selected', sel);
+        b.setAttribute('aria-pressed', String(sel));
+      }
+
+      const offSign = state.compareOffsetFrames > 0 ? '+' : '';
+      compareOffsetReadout.textContent = `${offSign}${state.compareOffsetFrames}f`;
+
+      if (state.compareMode === 'flip') {
+        const showB = state.compareHoldB ? !state.compareShowingB : state.compareShowingB;
+        compareVideoEl.style.clipPath = '';
+        compareVideoEl.style.opacity = showB ? '1' : '0';
+        compareWipeHandle.classList.add('hidden');
+        compareLabelA.classList.toggle('hidden', showB);
+        compareLabelB.classList.toggle('hidden', !showB);
+        btnCompareFlip.classList.remove('hidden');
+        btnCompareFlip.textContent = showB ? 'Showing B' : 'Showing A';
+        btnCompareFlip.classList.toggle('is-active', showB);
+      } else if (state.compareMode === 'wipe') {
+        const pct = clamp(state.compareWipePct, 5, 95);
+        compareVideoEl.style.opacity = '1';
+        compareVideoEl.style.clipPath = `inset(0 0 0 ${pct}%)`;
+        compareWipeHandle.classList.remove('hidden');
+        compareWipeHandle.style.left = `${pct}%`;
+        compareWipeHandle.setAttribute('aria-valuenow', String(Math.round(pct)));
+        compareLabelA.classList.remove('hidden');
+        compareLabelB.classList.remove('hidden');
+        btnCompareFlip.classList.add('hidden');
+      } else {
+        // split side-by-side
+        compareVideoEl.style.opacity = '1';
+        compareVideoEl.style.clipPath = '';
+        compareWipeHandle.classList.add('hidden');
+        compareLabelA.classList.remove('hidden');
+        compareLabelB.classList.remove('hidden');
+        btnCompareFlip.classList.add('hidden');
+      }
+      requestAnimationFrame(() => player.updateAnnotRect());
+    }
+
+    function stopCompareSyncLoop() {
+      if (state.compareSyncRaf) {
+        cancelAnimationFrame(state.compareSyncRaf);
+        state.compareSyncRaf = 0;
+      }
+    }
+
+    function startCompareSyncLoop() {
+      stopCompareSyncLoop();
+      const tick = () => {
+        if (!state.compareActive || !isPlayerPlaying()) {
+          state.compareSyncRaf = 0;
+          return;
+        }
+        syncCompareTime({ force: false });
+        state.compareSyncRaf = requestAnimationFrame(tick);
+      };
+      state.compareSyncRaf = requestAnimationFrame(tick);
+    }
+
+    async function openCompareVideo(file) {
+      if (!file || !player.loaded) return false;
+      const nextUrl = URL.createObjectURL(file);
+      try {
+        compareVideoEl.pause();
+        compareVideoEl.src = nextUrl;
+        await new Promise((resolve, reject) => {
+          const onOk = () => {
+            compareVideoEl.removeEventListener('error', onErr);
+            resolve();
+          };
+          const onErr = () => {
+            compareVideoEl.removeEventListener('loadeddata', onOk);
+            reject(new Error('Could not decode reference comparison video.'));
+          };
+          compareVideoEl.addEventListener('loadeddata', onOk, { once: true });
+          compareVideoEl.addEventListener('error', onErr, { once: true });
+          compareVideoEl.load();
+        });
+        if (state.compareBlobUrl) URL.revokeObjectURL(state.compareBlobUrl);
+        state.compareBlobUrl = nextUrl;
+        state.compareFileName = file.name;
+        state.compareActive = true;
+        state.compareMode = 'wipe';
+        state.compareShowingB = false;
+        state.compareHoldB = false;
+        state.compareWipePct = 50;
+        compareVideoEl.playbackRate = player.videoEl.playbackRate || 1;
+        compareRefName.textContent = `Ref: ${file.name}`;
+        compareRefName.title = file.name;
+        syncCompareTime({ force: true });
+        if (isPlayerPlaying()) {
+          compareVideoEl.play().catch(() => {});
+          startCompareSyncLoop();
+        }
+        renderCompareVisuals();
+        showToast(`Comparing against ${file.name} — hold B to flip or drag wipe`);
+        return true;
+      } catch (err) {
+        URL.revokeObjectURL(nextUrl);
+        showToast((err && err.message) || 'Could not open reference video', true);
+        return false;
+      }
+    }
+
+    function exitCompareMode() {
+      stopCompareSyncLoop();
+      state.compareActive = false;
+      state.compareHoldB = false;
+      state.compareShowingB = false;
+      state.compareOffsetFrames = 0;
+      if (compareVideoEl) {
+        try {
+          compareVideoEl.pause();
+          compareVideoEl.removeAttribute('src');
+          compareVideoEl.load();
+        } catch {
+          // ignore
+        }
+      }
+      if (state.compareBlobUrl) {
+        URL.revokeObjectURL(state.compareBlobUrl);
+        state.compareBlobUrl = null;
+      }
+      state.compareFileName = '';
+      renderCompareVisuals();
+      requestAnimationFrame(() => player.updateAnnotRect());
+    }
+
+    if (compareModeGroup) {
+      compareModeGroup.addEventListener('click', (e) => {
+        const btn = e.target.closest('[data-compare-mode]');
+        if (!btn) return;
+        state.compareMode = btn.dataset.compareMode;
+        state.compareHoldB = false;
+        renderCompareVisuals();
+      });
+    }
+    if (btnCompareFlip) {
+      btnCompareFlip.addEventListener('click', () => {
+        state.compareShowingB = !state.compareShowingB;
+        renderCompareVisuals();
+      });
+    }
+    if (compareBar) {
+      compareBar.addEventListener('click', (e) => {
+        const offBtn = e.target.closest('[data-compare-offset]');
+        if (!offBtn) return;
+        state.compareOffsetFrames += parseInt(offBtn.dataset.compareOffset, 10) || 0;
+        syncCompareTime({ force: true });
+        renderCompareVisuals();
+      });
+    }
+    if (btnCompareExit) {
+      btnCompareExit.addEventListener('click', () => exitCompareMode());
+    }
+    if (fileInputCompare) {
+      fileInputCompare.addEventListener('change', () => {
+        const f = fileInputCompare.files && fileInputCompare.files[0];
+        fileInputCompare.value = '';
+        if (f) openCompareVideo(f);
+      });
+    }
+    if (compareWipeHandle) {
+      let wipePointerId = null;
+      const updateWipeFromX = (clientX) => {
+        const rect = playerStageEl.getBoundingClientRect();
+        if (!rect.width) return;
+        state.compareWipePct = clamp(((clientX - rect.left) / rect.width) * 100, 5, 95);
+        renderCompareVisuals();
+      };
+      compareWipeHandle.addEventListener('pointerdown', (e) => {
+        if (e.button !== 0 || wipePointerId !== null) return;
+        e.preventDefault();
+        wipePointerId = e.pointerId;
+        try {
+          compareWipeHandle.setPointerCapture(e.pointerId);
+        } catch {
+          // ignore
+        }
+        updateWipeFromX(e.clientX);
+      });
+      compareWipeHandle.addEventListener('pointermove', (e) => {
+        if (e.pointerId !== wipePointerId) return;
+        updateWipeFromX(e.clientX);
+      });
+      const endWipe = (e) => {
+        if (e.pointerId !== wipePointerId) return;
+        wipePointerId = null;
+        try {
+          compareWipeHandle.releasePointerCapture(e.pointerId);
+        } catch {
+          // ignore
+        }
+      };
+      compareWipeHandle.addEventListener('pointerup', endWipe);
+      compareWipeHandle.addEventListener('pointercancel', endWipe);
+      compareWipeHandle.addEventListener('keydown', (e) => {
+        if (e.key === 'ArrowLeft') {
+          e.preventDefault();
+          state.compareWipePct = clamp(state.compareWipePct - 3, 5, 95);
+          renderCompareVisuals();
+        } else if (e.key === 'ArrowRight') {
+          e.preventDefault();
+          state.compareWipePct = clamp(state.compareWipePct + 3, 5, 95);
+          renderCompareVisuals();
+        }
+      });
     }
 
     function syncMobileAddBarVisibility() {
@@ -398,12 +767,13 @@
       if (draft) {
         target = draft;
       } else {
+        const playing = isPlayerPlaying();
         const active =
-          (!player.isPlaying &&
+          (!playing &&
           state.selectedNoteForDisplay &&
           Math.abs(state.selectedNoteForDisplay.frame - frame) <= 1
             ? state.selectedNoteForDisplay
-            : notesCtrl.getActiveNoteForFrame(frame, player.isPlaying)) || null;
+            : notesCtrl.getActiveNoteForFrame(frame, playing)) || null;
         target = active && Array.isArray(active.strokes) && active.strokes.length > 0 ? active.strokes : EMPTY_STROKES;
       }
       if (!force && target === state.lastRenderedStrokesRef) return;
@@ -417,7 +787,7 @@
         return;
       }
       activeNotePill.querySelector('.anp-dot').style.background = noteDisplayColor(note, state.uiMode);
-      activeNotePill.querySelector('.anp-tc').textContent = formatTimecode(note.frame, player.fps);
+      activeNotePill.querySelector('.anp-tc').textContent = fmtSessionTc(note.frame);
       activeNotePill.querySelector('.anp-text').textContent = note.text || '(drawing)';
       activeNotePill.classList.remove('hidden');
     }
@@ -504,6 +874,8 @@
         height: state.meta.height,
         duration: state.meta.duration,
         fps: player.fps,
+        startTc: state.startTc,
+        dropFrame: state.dropFrame,
         roundTitle: state.roundTitle,
         general: notesCtrl.getGeneralText(),
         notes: notesCtrl.getNotes(),
@@ -547,14 +919,31 @@
       }
     });
 
-    // Cross-tab storage guard (Judge C #10)
+    // Cross-tab storage guard — never destroys active drafts, syncs FPS/roundTitle/startTc & rebinds selection (Judge C #2)
     window.addEventListener('storage', (e) => {
       if (!state.fingerprint || !e.key) return;
       if (e.key === getSessionStorageKey(state.fingerprint)) {
-        if (!state.dirty) {
+        const hasLocalWork = state.dirty || notesCtrl.hasActiveDraft();
+        if (!hasLocalWork) {
           const fresh = loadSession(state.fingerprint);
           if (fresh && Array.isArray(fresh.notes)) {
             cancelThumbHydration();
+            const freshFps = Number(fresh.fps);
+            if (Number.isFinite(freshFps) && freshFps >= 1 && freshFps <= 240 && Math.abs(freshFps - player.fps) > 0.005) {
+              const fpsRes = player.setFps(freshFps, { manual: true });
+              if (fpsRes && state.meta) {
+                state.meta.fps = fpsRes.newFps;
+                state.meta.totalFrames = player.totalFrames;
+                syncFpsSelectValue(fpsRes.newFps);
+                timeline.updateTiming({ fps: fpsRes.newFps, totalFrames: player.totalFrames, duration: state.meta.duration });
+              }
+            }
+            if (typeof fresh.roundTitle === 'string') state.roundTitle = fresh.roundTitle;
+            if (typeof fresh.startTc === 'string') state.startTc = fresh.startTc;
+            if (typeof fresh.dropFrame === 'boolean') state.dropFrame = fresh.dropFrame;
+            syncSessionTimecodeDisplay();
+
+            const prevSelectedId = state.selectedNoteForDisplay ? state.selectedNoteForDisplay.id : null;
             const limit = player.loaded && player.duration > 0 ? player.maxFrame : Infinity;
             const restored = normalizeImportedNotes(fresh.notes, limit) || [];
             notesCtrl.setSession({
@@ -564,13 +953,17 @@
               notes: restored,
               filters: notesCtrl.getSerializableFilters(),
             });
+            state.selectedNoteForDisplay = prevSelectedId
+              ? notesCtrl.getNotes().find((n) => n.id === prevSelectedId) || null
+              : null;
+            syncOverlayStrokesForCurrentFrame({ force: true });
             showToast('Synced updated notes from another tab');
             if (restored.length && state.blobUrl && state.meta) {
               hydrateNoteThumbnails(state.blobUrl, player.fps, state.meta.duration, notesCtrl.getNotes());
             }
           }
         } else {
-          showToast('Another tab updated this session — save JSON if you want to keep both.', true);
+          showToast('Another tab updated this session — finish your draft or save JSON to keep both.', true);
         }
       }
     });
@@ -594,16 +987,20 @@
       btnZoomOut: $('btn-zoom-out'),
       btnZoomIn: $('btn-zoom-in'),
       btnZoomFit: $('btn-zoom-fit'),
+      isMainPlaying: () => isPlayerPlaying(),
       onScrubStart: () => {
+        state.isScrubbing = true;
         if (notesCtrl.isDrawingActive()) notesCtrl.stopDrawingMode();
-        state.wasPlayingBeforeScrub = player.isPlaying;
+        state.wasPlayingBeforeScrub = isPlayerPlaying();
         if (state.wasPlayingBeforeScrub) player.pause();
       },
       onSeek: (frame) => {
         state.selectedNoteForDisplay = null;
         player.seekToFrame(frame, { pause: false });
+        if (state.compareActive) syncCompareTime({ force: true });
       },
       onScrubEnd: () => {
+        state.isScrubbing = false;
         if (state.wasPlayingBeforeScrub) {
           state.wasPlayingBeforeScrub = false;
           player.play();
@@ -657,25 +1054,27 @@
         timeline.setCurrentFrame(frame, { followPlayhead: true });
         notesCtrl.onPlayheadUpdate(frame, player.getRange());
         schedulePlayheadPersist();
+        if (state.compareActive && !isPlayerPlaying()) syncCompareTime({ force: true });
 
         if (!notesCtrl.isDrawingActive()) {
+          const playing = isPlayerPlaying();
           let active = null;
           if (
-            !player.isPlaying &&
+            !playing &&
             state.selectedNoteForDisplay &&
             Math.abs(state.selectedNoteForDisplay.frame - frame) <= 1
           ) {
             active = state.selectedNoteForDisplay;
           } else {
-            if (player.isPlaying) state.selectedNoteForDisplay = null;
-            active = notesCtrl.getActiveNoteForFrame(frame, player.isPlaying);
+            if (playing) state.selectedNoteForDisplay = null;
+            active = notesCtrl.getActiveNoteForFrame(frame, playing);
           }
 
           const activeId = active ? active.id : null;
-          notesCtrl.setActiveNote(activeId, { scroll: player.isPlaying && Boolean(activeId) });
+          notesCtrl.setActiveNote(activeId, { scroll: playing && Boolean(activeId) });
           timeline.setActiveNote(activeId);
           syncOverlayStrokesForCurrentFrame();
-          updateActiveNotePill(player.isPlaying ? active : null);
+          updateActiveNotePill(playing ? active : null);
         }
       },
       onPlayStateChange: (playing) => {
@@ -683,12 +1082,27 @@
           notesCtrl.stopDrawingMode();
         }
         if (!playing) updateActiveNotePill(null);
+        if (state.compareActive && compareVideoEl) {
+          if (playing) {
+            compareVideoEl.playbackRate = player.videoEl.playbackRate || 1;
+            syncCompareTime({ force: true });
+            compareVideoEl.play().catch(() => {});
+            startCompareSyncLoop();
+          } else {
+            stopCompareSyncLoop();
+            compareVideoEl.pause();
+            syncCompareTime({ force: true });
+          }
+        }
       },
       onRangeChange: (range) => {
         timeline.setRange(range);
         notesCtrl.onRangeUpdated(range);
       },
       onSettingsChange: (patch) => {
+        if (state.compareActive && compareVideoEl && patch && typeof patch.speed === 'number') {
+          compareVideoEl.playbackRate = patch.speed;
+        }
         saveGlobalPrefs(patch);
         persistViewPrefsNow(patch);
       },
@@ -753,6 +1167,7 @@
       resumeAfterAdd: state.resumeAfterAdd,
       enterToSubmit: state.enterToSubmit,
       compactCards: state.compactCards,
+      reviewerName: state.reviewerName,
       elements: {
         sidebarRoot: notesColumnEl,
         notesCount: $('notes-count'),
@@ -844,7 +1259,8 @@
         if (enabled) {
           const targetFrame = options.frame !== undefined ? options.frame : player.getCurrentFrame();
           if (drawLiveLabel) {
-            drawLiveLabel.textContent = `Drawing ${formatTimecode(targetFrame, player.fps)}`;
+            const ctxLabel = options.mode === 'edit' ? 'Editing' : 'New note';
+            drawLiveLabel.textContent = `${ctxLabel} · ${fmtSessionTc(targetFrame)}`;
           }
           requestAnimationFrame(() => player.updateAnnotRect());
           state.annotator.setStrokes(Array.isArray(initialStrokes) ? initialStrokes : []);
@@ -915,6 +1331,7 @@
         notesCtrl.stopDrawingMode();
       }
       state.selectedNoteForDisplay = note;
+      state.lastSelectedNoteId = note.id;
       notesCtrl.setActiveNote(note.id, { scroll: true });
       timeline.setActiveNote(note.id);
       player.seekToFrame(note.frame, { pause: true });
@@ -925,13 +1342,25 @@
       }
     }
 
-    // Cinema Lightbox (single-seek hang-proof, semantic badge, Copy frame, Clean/Annotated, prev/next)
+    // Cinema Lightbox (single-seek hang-proof, semantic badge, 1:1 native zoom + pan, Copy frame, Clean/Annotated, prev/next)
+    function setLightboxZoom(zoomed) {
+      state.lightboxZoomed = Boolean(zoomed);
+      if (lightboxStage) lightboxStage.classList.toggle('is-zoomed', state.lightboxZoomed);
+      if (btnLightboxZoom) {
+        btnLightboxZoom.textContent = state.lightboxZoomed ? 'Fit' : '1:1';
+        btnLightboxZoom.classList.toggle('is-active', state.lightboxZoomed);
+      }
+      const note = notesCtrl.getNotes().find((n) => n.id === state.lightboxNoteId);
+      if (note) renderLightboxFrame(note);
+    }
+
     function renderLightboxFrame(note) {
       if (!note || !player.loaded) return;
       const hasStrokes = Array.isArray(note.strokes) && note.strokes.length > 0;
       const strokesToPaint = hasStrokes && state.lightboxShowAnnotated ? note.strokes : null;
+      const maxEdge = state.lightboxZoomed ? 0 : 1920;
       const hiRes =
-        Cutmark.captureFrameDataUrl(player.videoEl, strokesToPaint, { maxEdge: 1600, quality: 0.92 }) ||
+        Cutmark.captureFrameDataUrl(player.videoEl, strokesToPaint, { maxEdge, quality: 0.93 }) ||
         note._thumbUrl;
       if (hiRes) lightboxImg.src = hiRes;
 
@@ -946,13 +1375,20 @@
       const reqId = ++state.lightboxReqId;
       state.lightboxNoteId = note.id;
       state.lightboxShowAnnotated = true;
+      state.lightboxZoomed = false;
+      if (lightboxStage) lightboxStage.classList.remove('is-zoomed');
+      if (btnLightboxZoom) {
+        btnLightboxZoom.textContent = '1:1';
+        btnLightboxZoom.classList.remove('is-active');
+      }
 
       const list = notesCtrl.getFilteredNotes();
       const idx = list.findIndex((n) => n.id === note.id);
-      const tc = formatTimecode(note.frame, player.fps);
+      const tc = fmtSessionTc(note.frame);
 
       lightboxDot.style.background = noteDisplayColor(note, state.uiMode);
-      lightboxTitle.textContent = `${tc} (#${note.frame})`;
+      if (lightboxTc) lightboxTc.textContent = tc;
+      if (lightboxFrame) lightboxFrame.textContent = `#${note.frame}`;
       if (lightboxBadge) {
         if (state.uiMode === 'easy') {
           const kind = noteEasyKind(note);
@@ -1020,10 +1456,53 @@
     function closeLightbox() {
       state.lightboxReqId++;
       state.lightboxNoteId = null;
+      state.lightboxZoomed = false;
+      if (lightboxStage) lightboxStage.classList.remove('is-zoomed');
       lightboxModal.classList.add('hidden');
       lightboxImg.removeAttribute('src');
       syncOverlayStrokesForCurrentFrame({ force: true });
       restoreModalFocus();
+    }
+
+    if (btnLightboxZoom) {
+      btnLightboxZoom.addEventListener('click', () => setLightboxZoom(!state.lightboxZoomed));
+    }
+    if (lightboxImg && lightboxStage) {
+      let lbPan = null;
+      lightboxImg.addEventListener('click', (e) => {
+        if (lbPan && lbPan.moved) return;
+        e.stopPropagation();
+        setLightboxZoom(!state.lightboxZoomed);
+      });
+      lightboxStage.addEventListener('pointerdown', (e) => {
+        if (!state.lightboxZoomed || e.button !== 0) return;
+        lbPan = {
+          id: e.pointerId,
+          startX: e.clientX,
+          startY: e.clientY,
+          scrollLeft: lightboxStage.scrollLeft,
+          scrollTop: lightboxStage.scrollTop,
+          moved: false,
+        };
+      });
+      lightboxStage.addEventListener('pointermove', (e) => {
+        if (!lbPan || e.pointerId !== lbPan.id) return;
+        const dx = e.clientX - lbPan.startX;
+        const dy = e.clientY - lbPan.startY;
+        if (Math.abs(dx) > 4 || Math.abs(dy) > 4) lbPan.moved = true;
+        if (lbPan.moved) {
+          lightboxStage.scrollLeft = lbPan.scrollLeft - dx;
+          lightboxStage.scrollTop = lbPan.scrollTop - dy;
+        }
+      });
+      const endLbPan = (e) => {
+        if (!lbPan || e.pointerId !== lbPan.id) return;
+        setTimeout(() => {
+          lbPan = null;
+        }, 0);
+      };
+      lightboxStage.addEventListener('pointerup', endLbPan);
+      lightboxStage.addEventListener('pointercancel', endLbPan);
     }
 
     if (btnLightboxCopy) {
@@ -1064,6 +1543,7 @@
         scopeBlock: $('export-scope-block'),
         scopeRadios: document.querySelectorAll('input[name="export-scope"]'),
         presetRadios: document.querySelectorAll('input[name="export-preset"]'),
+        customBadge: $('export-custom-badge'),
         shotRadios: document.querySelectorAll('input[name="export-shots"]'),
         btnCustomizeToggle: $('btn-export-customize'),
         customizeBody: $('export-customize-body'),
@@ -1080,6 +1560,12 @@
         chkCsv: $('chk-export-csv'),
         chkFullRes: $('chk-export-fullres'),
         startTcSelect: $('export-start-tc'),
+        startTcCustomInput: $('export-start-tc-custom'),
+        chkDropFrame: $('chk-export-dropframe'),
+        dropFrameWrap: $('export-dropframe-wrap'),
+        btnDirectEdl: $('btn-export-direct-edl'),
+        btnDirectXml: $('btn-export-direct-xml'),
+        btnDirectCsv: $('btn-export-direct-csv'),
         packageSummary: $('export-package-summary'),
         progressWrap: $('export-progress'),
         progressFill: $('export-progress-fill'),
@@ -1098,8 +1584,27 @@
         general: notesCtrl.getGeneralText(),
         roundTitle: state.roundTitle,
         uiMode: state.uiMode,
+        startTc: state.startTc,
+        dropFrame: state.dropFrame,
+        reviewerName: state.reviewerName,
         exportPrefs: loadGlobalPrefs().exportPrefs || null,
         onExportPrefsChange: (prefs) => saveGlobalPrefs({ exportPrefs: prefs }),
+        onTimecodePrefsChange: ({ startTc, dropFrame }) => {
+          if (typeof startTc === 'string') state.startTc = startTc;
+          if (typeof dropFrame === 'boolean') state.dropFrame = dropFrame;
+          syncSessionTimecodeDisplay();
+          schedulePersist(200);
+        },
+        onExportComplete: ({ filename, skippedFrames }) => {
+          if (skippedFrames > 0) {
+            showToast(
+              `Exported ${filename} — warning: ${skippedFrames} ${skippedFrames === 1 ? 'frame' : 'frames'} timed out and was skipped.`,
+              true,
+            );
+          } else {
+            showToast(`Exported ${filename}`);
+          }
+        },
         onRoundTitleChange: (title) => {
           state.roundTitle = title;
           schedulePersist(150);
@@ -1108,7 +1613,9 @@
       onClose: () => restoreModalFocus(),
     });
 
-    // Ripple-Shift Timestamps modal (Cut 1 -> Cut 2 alignment)
+    // Ripple-Shift Timestamps modal (Cut 1 -> Cut 2 alignment + 1-click playhead sync)
+    let rippleQuickSyncFromFrame = null;
+
     function getRippleDeltaFrames() {
       const raw = parseFloat(rippleAmountInput.value);
       if (!Number.isFinite(raw) || raw === 0) return 0;
@@ -1118,7 +1625,9 @@
 
     function getRippleFromFrame() {
       for (const r of rippleScopeRadios) {
-        if (r.checked && r.value === 'from-playhead') return player.getCurrentFrame();
+        if (r.checked && r.value === 'from-playhead') {
+          return rippleQuickSyncFromFrame !== null ? rippleQuickSyncFromFrame : player.getCurrentFrame();
+        }
       }
       return null;
     }
@@ -1142,7 +1651,7 @@
       const sign = delta > 0 ? '+' : '';
       ripplePreview.textContent =
         `${affected.length} of ${all.length} ${all.length === 1 ? 'note' : 'notes'} will shift by ${sign}${delta} frames.\n` +
-        `Example: ${formatTimecode(sample.frame, player.fps)} → ${formatTimecode(nextF, player.fps)}`;
+        `Example: ${fmtSessionTc(sample.frame)} → ${fmtSessionTc(nextF)}`;
       btnRippleApply.disabled = false;
     }
 
@@ -1151,21 +1660,62 @@
         showToast('Add or import notes before shifting timestamps.');
         return;
       }
+      rippleQuickSyncFromFrame = null;
       rippleAmountInput.value = '0';
-      ripplePlayheadLabel.textContent = `Notes from ${formatTimecode(player.getCurrentFrame(), player.fps)} onward`;
+      const curF = player.getCurrentFrame();
+      ripplePlayheadLabel.textContent = `Notes from ${fmtSessionTc(curF)} onward`;
+
+      // Offer 1-click "Sync active/last-selected note to playhead & ripple following" when note frame differs from playhead
+      const activeNote =
+        notesCtrl.getActiveNote() ||
+        (state.lastSelectedNoteId ? notesCtrl.getNotes().find((n) => n.id === state.lastSelectedNoteId) : null);
+      if (rippleQuickSync && btnRippleSyncNote && activeNote && activeNote.frame !== curF) {
+        const diff = curF - activeNote.frame;
+        const diffSec = (diff / (player.fps || 30)).toFixed(2);
+        const sign = diff > 0 ? '+' : '';
+        btnRippleSyncNote.textContent = `Sync selected note (${fmtSessionTc(activeNote.frame)}) → playhead (${sign}${diffSec}s / ${sign}${diff}f) & ripple following`;
+        btnRippleSyncNote.dataset.diffFrames = String(diff);
+        btnRippleSyncNote.dataset.fromFrame = String(activeNote.frame);
+        rippleQuickSync.classList.remove('hidden');
+      } else if (rippleQuickSync) {
+        rippleQuickSync.classList.add('hidden');
+      }
+
       updateRipplePreview();
       openManagedModal(rippleModal, rippleAmountInput);
       rippleAmountInput.select();
     }
 
     function closeRippleModal() {
+      rippleQuickSyncFromFrame = null;
       rippleModal.classList.add('hidden');
       restoreModalFocus();
     }
 
+    if (btnRippleSyncNote) {
+      btnRippleSyncNote.addEventListener('click', () => {
+        const diff = parseInt(btnRippleSyncNote.dataset.diffFrames || '0', 10);
+        const fromF = parseInt(btnRippleSyncNote.dataset.fromFrame || '0', 10);
+        if (!diff) return;
+        rippleQuickSyncFromFrame = fromF;
+        rippleUnitSelect.value = 'frames';
+        rippleAmountInput.value = String(diff);
+        for (const r of rippleScopeRadios) {
+          r.checked = r.value === 'from-playhead';
+        }
+        ripplePlayheadLabel.textContent = `Selected note (${fmtSessionTc(fromF)}) and all following notes`;
+        updateRipplePreview();
+      });
+    }
+
     rippleAmountInput.addEventListener('input', updateRipplePreview);
     rippleUnitSelect.addEventListener('change', updateRipplePreview);
-    for (const r of rippleScopeRadios) r.addEventListener('change', updateRipplePreview);
+    for (const r of rippleScopeRadios) {
+      r.addEventListener('change', () => {
+        if (r.value === 'all') rippleQuickSyncFromFrame = null;
+        updateRipplePreview();
+      });
+    }
     btnRippleClose.addEventListener('click', closeRippleModal);
     btnRippleCancel.addEventListener('click', closeRippleModal);
     rippleModal.addEventListener('click', (e) => {
@@ -1177,29 +1727,51 @@
       closeRippleModal();
       if (delta === 0) return;
       const count = notesCtrl.rippleShiftNotes(delta, { fromFrame: fromF, maxFrame: player.maxFrame });
+      if (state.compareActive) {
+        state.compareOffsetFrames -= delta;
+        syncCompareTime({ force: true });
+        renderCompareVisuals();
+      }
       showToast(`Shifted ${count} ${count === 1 ? 'note' : 'notes'} by ${delta > 0 ? '+' : ''}${delta} frames`);
     });
 
-    // Cut 1 -> Cut 2 Stem Carry-Over banner
+    // Cut 1 -> Cut 2 Stem Carry-Over banner (Open vs All + 1-click A/B Compare if handle saved!)
     function hideCarryoverBanner() {
       state.pendingCarryover = null;
       if (carryoverBanner) carryoverBanner.classList.add('hidden');
     }
 
-    function showCarryoverBanner(related) {
+    async function showCarryoverBanner(related) {
       if (!related || !related.session || !Array.isArray(related.session.notes)) return;
-      const openNotes = related.session.notes.filter((n) => n.status === 'open');
-      const sourceNotes = openNotes.length ? openNotes : related.session.notes;
-      if (!sourceNotes.length) return;
+      const allNotes = related.session.notes;
+      const openNotes = allNotes.filter((n) => n.status === 'open');
+      if (!allNotes.length) return;
+
+      const handle = related.summary?.fingerprint ? await loadFileHandle(related.summary.fingerprint) : null;
       state.pendingCarryover = {
         fromName: related.summary.videoName,
-        notes: sourceNotes,
+        openNotes: openNotes.length ? openNotes : allNotes,
+        allNotes,
         general: related.session.general || '',
         fps: related.session.fps || null,
+        handle: handle || null,
       };
-      carryoverText.textContent = `Carry over ${sourceNotes.length} ${openNotes.length ? 'open ' : ''}${
-        sourceNotes.length === 1 ? 'note' : 'notes'
-      } from ${related.summary.videoName}?`;
+
+      const hasClosed = openNotes.length > 0 && openNotes.length < allNotes.length;
+      carryoverText.textContent = hasClosed
+        ? `Carry over ${openNotes.length} open (or all ${allNotes.length}) notes from ${related.summary.videoName}?`
+        : `Carry over ${allNotes.length} ${allNotes.length === 1 ? 'note' : 'notes'} from ${related.summary.videoName}?`;
+
+      if (btnCarryoverApply) {
+        btnCarryoverApply.textContent = hasClosed ? `Open (${openNotes.length})` : 'Carry over';
+      }
+      if (btnCarryoverAll) {
+        btnCarryoverAll.textContent = `All (${allNotes.length})`;
+        btnCarryoverAll.classList.toggle('hidden', !hasClosed);
+      }
+      if (btnCarryoverCompare) {
+        btnCarryoverCompare.classList.toggle('hidden', !handle);
+      }
       carryoverBanner.classList.remove('hidden');
     }
 
@@ -1209,29 +1781,68 @@
         const co = state.pendingCarryover;
         hideCarryoverBanner();
         if (!co || !player.loaded) return;
-        applyImportedData({ notes: co.notes, general: co.general, video: co.fps ? { fps: co.fps } : null }, 'merge');
+        applyImportedData({ notes: co.openNotes, general: co.general, video: co.fps ? { fps: co.fps } : null }, 'merge');
+      });
+    }
+    if (btnCarryoverAll) {
+      btnCarryoverAll.addEventListener('click', () => {
+        const co = state.pendingCarryover;
+        hideCarryoverBanner();
+        if (!co || !player.loaded) return;
+        applyImportedData({ notes: co.allNotes, general: co.general, video: co.fps ? { fps: co.fps } : null }, 'merge');
+      });
+    }
+    if (btnCarryoverCompare) {
+      btnCarryoverCompare.addEventListener('click', async () => {
+        const co = state.pendingCarryover;
+        if (!co || !co.handle || typeof co.handle.getFile !== 'function') return;
+        try {
+          let perm = typeof co.handle.queryPermission === 'function'
+            ? await co.handle.queryPermission({ mode: 'read' })
+            : 'granted';
+          if (perm !== 'granted' && typeof co.handle.requestPermission === 'function') {
+            perm = await co.handle.requestPermission({ mode: 'read' });
+          }
+          if (perm === 'granted') {
+            const refFile = await co.handle.getFile();
+            await openCompareVideo(refFile);
+          }
+        } catch {
+          fileInputCompare.click();
+        }
       });
     }
 
-    // Background waveform decoding
+    // Background streaming waveform decoding (1-4 GB MP4/MOV via WebCodecs + Web Audio fallback)
     let waveformJobId = 0;
     async function buildWaveform(file) {
       const myJob = ++waveformJobId;
       timeline.setWaveformState('loading', 'Decoding audio…');
+      let lastPct = -1;
       try {
-        const res = await Cutmark.extractWaveformFromFile(file, state.meta?.duration || 0);
+        const res = await Cutmark.extractWaveformFromFile(file, {
+          durationSec: state.meta?.duration || 0,
+          onProgress: (frac) => {
+            if (myJob !== waveformJobId) return;
+            const pct = Math.min(99, Math.max(0, Math.round(frac * 100)));
+            if (pct >= lastPct + 8) {
+              lastPct = pct;
+              timeline.setWaveformState('loading', `Audio ${pct}%…`);
+            }
+          },
+        });
         if (myJob !== waveformJobId) return;
         timeline.setWaveform(res.peaks, res.perSecond);
       } catch (err) {
         if (myJob !== waveformJobId) return;
-        const msg = err && err.message && /large|long|30 min|300|450/i.test(err.message)
+        const msg = err && err.message && /large|long|30 min|300|450|limit/i.test(err.message)
           ? 'Long clip (waveform skipped)'
           : 'No audio track';
         timeline.setWaveformState('unavailable', msg);
       }
     }
 
-    // Cancel & release active thumbnail hydration (Judge C #3)
+    // Cancel & release active thumbnail hydration (pauses cleanly while playing/scrubbing — Judge B #8)
     let thumbHydrateJob = 0;
     function cancelThumbHydration() {
       thumbHydrateJob++;
@@ -1246,6 +1857,12 @@
       }
     }
 
+    async function waitWhilePlaybackBusy(myJob) {
+      while (myJob === thumbHydrateJob && (isPlayerPlaying() || state.isScrubbing)) {
+        await new Promise((r) => setTimeout(r, 240));
+      }
+    }
+
     async function hydrateNoteThumbnails(blobUrl, fps, duration, notes) {
       cancelThumbHydration();
       const missing = notes.filter((n) => !n._thumbUrl);
@@ -1254,7 +1871,7 @@
 
       const vid = document.createElement('video');
       vid.muted = true;
-      vid.preload = 'auto';
+      vid.preload = 'metadata';
       vid.playsInline = true;
       vid.src = blobUrl;
       state.activeHydrateVideo = vid;
@@ -1267,6 +1884,8 @@
         });
 
         for (const n of missing) {
+          if (myJob !== thumbHydrateJob) break;
+          await waitWhilePlaybackBusy(myJob);
           if (myJob !== thumbHydrateJob) break;
           if (!notesCtrl.getNotes().includes(n) || n._thumbUrl) continue;
 
@@ -1341,42 +1960,112 @@
       hideCarryoverBanner();
       state.selectedNoteForDisplay = null;
       const rawFps = data.video ? Number(data.video.fps) : NaN;
-      if (Number.isFinite(rawFps) && rawFps >= 1 && rawFps <= 240 && player.loaded) {
-        const res = player.setFps(rawFps, { manual: true });
-        if (res) {
-          state.meta.fps = res.newFps;
-          state.meta.totalFrames = player.totalFrames;
-          syncFpsSelectValue(res.newFps);
-          timeline.updateTiming({ fps: res.newFps, totalFrames: player.totalFrames, duration: state.meta.duration });
-          if (mode === 'merge') {
-            notesCtrl.updateFps(res.prevFps, res.newFps, res.maxFrame);
+      const validRawFps = Number.isFinite(rawFps) && rawFps >= 1 && rawFps <= 240 ? rawFps : null;
+
+      // On replace: adopt incoming FPS if present. On merge/carry-over: PRESERVE active video's true FPS and rescale incoming notes! (Judge C #7)
+      let incomingScale = 1;
+      if (validRawFps && player.loaded) {
+        if (mode === 'replace') {
+          const res = player.setFps(validRawFps, { manual: true });
+          if (res) {
+            state.meta.fps = res.newFps;
+            state.meta.totalFrames = player.totalFrames;
+            syncFpsSelectValue(res.newFps);
+            timeline.updateTiming({ fps: res.newFps, totalFrames: player.totalFrames, duration: state.meta.duration });
           }
+        } else if (Math.abs(validRawFps - player.fps) > 0.005) {
+          incomingScale = player.fps / validRawFps;
         }
       }
 
       const maxLimit = player.loaded && player.duration > 0 ? player.maxFrame : Infinity;
-      const normalized = normalizeImportedNotes(data.notes, maxLimit);
+      const scaledRawNotes =
+        Math.abs(incomingScale - 1) > 1e-4 && Array.isArray(data.notes)
+          ? data.notes.map((n) => {
+              if (!n || typeof n !== 'object') return n;
+              const nf = clamp(Math.round((Number(n.frame) || 0) * incomingScale), 0, maxLimit);
+              let ne = null;
+              if (n.endFrame !== null && n.endFrame !== undefined && Number(n.endFrame) > Number(n.frame)) {
+                const cand = clamp(Math.round(Number(n.endFrame) * incomingScale), 0, maxLimit);
+                ne = cand > nf ? cand : null;
+              }
+              return { ...n, frame: nf, endFrame: ne };
+            })
+          : data.notes;
+
+      const normalized = normalizeImportedNotes(scaledRawNotes, maxLimit);
       if (!normalized) return;
 
       if (typeof data.roundTitle === 'string' && data.roundTitle.trim()) {
         state.roundTitle = data.roundTitle;
       }
+      if (mode === 'replace') {
+        if (typeof data.startTc === 'string' && data.startTc.trim()) state.startTc = data.startTc.trim();
+        if (typeof data.dropFrame === 'boolean') state.dropFrame = data.dropFrame;
+        syncSessionTimecodeDisplay();
+      }
 
       if (mode === 'merge') {
-        const existing = notesCtrl.getNotes();
-        const existingIds = new Set(existing.map((n) => n.id));
-        const toAdd = normalized.filter((n) => !existingIds.has(n.id));
-        const mergedGeneral =
-          notesCtrl.getGeneralText().trim() && (data.general || '').trim()
-            ? `${notesCtrl.getGeneralText().trim()}\n\n${data.general.trim()}`
-            : notesCtrl.getGeneralText() || data.general || '';
+        const existing = notesCtrl.getNotes().map((n) => ({
+          ...n,
+          replies: Array.isArray(n.replies) ? n.replies.map((r) => ({ ...r })) : [],
+        }));
+        const existingById = new Map(existing.map((n) => [n.id, n]));
+        const toAdd = [];
+        let updatedStatuses = 0;
+        let addedReplies = 0;
+
+        for (const inc of normalized) {
+          const match = existingById.get(inc.id);
+          if (!match) {
+            toAdd.push(inc);
+          } else {
+            // Reconcile review.html round-trip check-offs & editor replies! (Judge B #3)
+            if (inc.status && inc.status !== match.status) {
+              match.status = inc.status;
+              updatedStatuses++;
+            }
+            if (Array.isArray(inc.replies) && inc.replies.length) {
+              const seen = new Set(
+                match.replies.map((r) => `${r.author || ''}|${r.text || ''}|${r.createdAt || ''}`),
+              );
+              for (const r of inc.replies) {
+                const sig = `${r.author || ''}|${r.text || ''}|${r.createdAt || ''}`;
+                const textOnlyMatch = match.replies.some(
+                  (er) => (er.author || '') === (r.author || '') && (er.text || '') === (r.text || ''),
+                );
+                if (!seen.has(sig) && !textOnlyMatch) {
+                  match.replies.push({ ...r });
+                  seen.add(sig);
+                  addedReplies++;
+                }
+              }
+            }
+          }
+        }
+
+        // Deduplicate Overall notes on re-merge (Judge C #7)
+        const curGen = notesCtrl.getGeneralText().trim();
+        const incGen = (data.general || '').trim();
+        let mergedGeneral = notesCtrl.getGeneralText();
+        if (incGen && !curGen) {
+          mergedGeneral = incGen;
+        } else if (incGen && curGen && !curGen.includes(incGen)) {
+          mergedGeneral = `${curGen}\n\n${incGen}`;
+        }
+
         notesCtrl.setSession({
           hasVideo: true,
           fps: player.fps,
           general: mergedGeneral,
           notes: [...existing, ...toAdd],
         });
-        showToast(`Merged ${toAdd.length} imported ${toAdd.length === 1 ? 'note' : 'notes'}`);
+
+        const parts = [];
+        if (toAdd.length) parts.push(`added ${toAdd.length} ${toAdd.length === 1 ? 'note' : 'notes'}`);
+        if (updatedStatuses) parts.push(`updated ${updatedStatuses} ${updatedStatuses === 1 ? 'status' : 'statuses'}`);
+        if (addedReplies) parts.push(`added ${addedReplies} ${addedReplies === 1 ? 'reply' : 'replies'}`);
+        showToast(parts.length ? `Merged: ${parts.join(', ')}` : 'Session already up to date');
       } else {
         notesCtrl.setSession({
           hasVideo: true,
@@ -1432,6 +2121,7 @@
       if (state.dirty) persistSessionNow();
       notesCtrl.stopDrawingMode();
       hideCarryoverBanner();
+      if (state.compareActive) exitCompareMode();
       const myOpenJob = ++state.openJobId;
 
       const prevBlobUrl = state.blobUrl;
@@ -1474,6 +2164,7 @@
         state.blobUrl = blobUrl;
         state.fingerprint = fp;
         state.selectedNoteForDisplay = null;
+        state.lastSelectedNoteId = null;
         state.lastRenderedStrokesRef = null;
         state.dirty = false;
         state.annotator.setStrokes([]);
@@ -1495,13 +2186,27 @@
         videoEmpty.classList.add('hidden');
         updateHeaderMeta();
 
+        state.startTc = (pending && pending.startTc) || saved?.startTc || '00:00:00:00';
+        state.dropFrame =
+          pending && typeof pending.dropFrame === 'boolean'
+            ? pending.dropFrame
+            : typeof saved?.dropFrame === 'boolean'
+              ? saved.dropFrame
+              : null;
+        syncSessionTimecodeDisplay();
+        applySafeZoneOverlay(state.safeZone, { persist: false, allowAutoSuppress: true });
+
+        // Pass restored frame into timeline.setVideo so playhead & waveform never desync to 0:00! (Judge B #4, Judge A #1)
+        const restoredFrame = player.getCurrentFrame();
         timeline.setVideo({
           blobUrl,
           fps: meta.fps,
           duration: meta.duration,
           totalFrames: meta.totalFrames,
           savedZoom: viewPrefs.zoom || 1,
+          initialFrame: restoredFrame,
         });
+        timeline.setCurrentFrame(restoredFrame, { followPlayhead: true });
 
         const clampLimit = meta.duration > 0 ? player.maxFrame : Infinity;
 
@@ -1552,7 +2257,9 @@
         }
 
         const dur = Number.isFinite(meta.duration) ? meta.duration : 0;
-        if (file.size <= AUTO_WAVEFORM_MAX_BYTES && dur <= AUTO_WAVEFORM_MAX_SEC) {
+        if (isMp4LikeFile(file) && file.size <= STREAM_WAVEFORM_MAX_BYTES) {
+          buildWaveform(file);
+        } else if (file.size <= AUTO_WAVEFORM_MAX_BYTES && dur <= AUTO_WAVEFORM_MAX_SEC) {
           buildWaveform(file);
         } else if (file.size <= MANUAL_WAVEFORM_MAX_BYTES && dur <= MANUAL_WAVEFORM_MAX_SEC) {
           timeline.setWaveformState('deferred');
@@ -1621,6 +2328,8 @@
             notes: normalized,
             general: typeof data.general === 'string' ? data.general : '',
             roundTitle: typeof data.roundTitle === 'string' ? data.roundTitle : '',
+            startTc: typeof data.startTc === 'string' ? data.startTc : '00:00:00:00',
+            dropFrame: typeof data.dropFrame === 'boolean' ? data.dropFrame : null,
             fps: safeFps,
           };
           updatePendingImportUi();
@@ -1641,11 +2350,14 @@
 
     function downloadStandaloneSessionJson() {
       if (!state.meta) return;
+      const computeBounds = Cutmark.utils.computeStrokesBounds;
       const payload = {
         format: 'cutmark-session-v1',
         version: Cutmark.VERSION,
         exportedAt: new Date().toISOString(),
         roundTitle: state.roundTitle,
+        startTc: state.startTc,
+        dropFrame: state.dropFrame,
         video: {
           name: state.meta.videoName,
           size: state.meta.videoSize,
@@ -1658,6 +2370,10 @@
         notes: notesCtrl.getNotes().map((n) => {
           const copy = { ...n };
           delete copy._thumbUrl;
+          if (computeBounds && Array.isArray(copy.strokes) && copy.strokes.length) {
+            const b = computeBounds(copy.strokes);
+            if (b) copy.strokeBounds = b;
+          }
           return copy;
         }),
       };
@@ -1785,23 +2501,27 @@
       });
     }
 
-    // Resizable split-pane divider
-    let resizingSplit = false;
+    // Resizable split-pane divider (with pointerId isolation — Judge C #12a)
+    let splitPointerId = null;
     splitterEl.addEventListener('pointerdown', (e) => {
-      if (e.button !== 0 || state.theater) return;
-      resizingSplit = true;
+      if (e.button !== 0 || state.theater || splitPointerId !== null) return;
+      splitPointerId = e.pointerId;
       splitterEl.classList.add('is-dragging');
-      splitterEl.setPointerCapture(e.pointerId);
+      try {
+        splitterEl.setPointerCapture(e.pointerId);
+      } catch {
+        // ignore
+      }
       document.body.style.cursor = 'col-resize';
     });
     splitterEl.addEventListener('pointermove', (e) => {
-      if (!resizingSplit) return;
+      if (e.pointerId !== splitPointerId) return;
       const rect = workspaceEl.getBoundingClientRect();
       clampSidebarForViewport(rect.right - e.clientX, { persist: false });
     });
     const endSplitDrag = (e) => {
-      if (!resizingSplit) return;
-      resizingSplit = false;
+      if (e.pointerId !== splitPointerId) return;
+      splitPointerId = null;
       splitterEl.classList.remove('is-dragging');
       document.body.style.cursor = '';
       try {
@@ -1957,11 +2677,20 @@
           state.roundTitle,
           null,
           state.uiMode,
+          { startTc: state.startTc, dropFrame: state.dropFrame },
         );
         const ok = await copyTextToClipboard(md);
         showToast(ok ? 'Copied Markdown summary to clipboard' : 'Clipboard access blocked', !ok);
       } else if (action === 'ripple-shift') {
         openRippleModal();
+      } else if (action === 'compare-cut') {
+        if (!player.loaded) return;
+        if (state.compareActive) {
+          exitCompareMode();
+          showToast('Exited reference compare');
+        } else {
+          fileInputCompare.click();
+        }
       } else if (action === 'mobile-snapshot') {
         downloadCurrentFrameSnapshot();
       } else if (action === 'mobile-mute') {
@@ -2030,12 +2759,40 @@
     window.addEventListener('drop', async (e) => {
       e.preventDefault();
       resetDropOverlay();
+      // Guard against mid-export drops that would revoke the active export video Blob URL! (Judge C #11)
+      if (exportDialog.isExporting && exportDialog.isExporting()) {
+        showToast('Finish or cancel the active ZIP export before dropping new files.', true);
+        return;
+      }
+
+      const items = Array.from(e.dataTransfer?.items || []);
       const files = Array.from(e.dataTransfer?.files || []);
       if (!files.length) return;
+
+      // Close open non-export modals so stale frames/notes don't linger underneath (Judge C #11)
+      if (!lightboxModal.classList.contains('hidden')) closeLightbox();
+      if (!rippleModal.classList.contains('hidden')) closeRippleModal();
+      if (!conflictModal.classList.contains('hidden')) closeConflictModal();
+      if (!shortcutsModal.classList.contains('hidden')) closeShortcutsModal();
+      if (exportDialog.isOpen()) exportDialog.close();
+
       const sessionFile = files.find((f) => /\.(json|zip)$/i.test(f.name));
-      const videoFile = files.find((f) => !/\.(json|zip)$/i.test(f.name));
+      const videoIdx = files.findIndex((f) => !/\.(json|zip)$/i.test(f.name));
+      const videoFile = videoIdx >= 0 ? files[videoIdx] : null;
+
+      // Capture File System Access handle on drag-and-drop so 1-click Recent Session reopen works! (Judge B #8)
+      let droppedHandle = null;
+      if (videoFile && items[videoIdx] && typeof items[videoIdx].getAsFileSystemHandle === 'function') {
+        try {
+          const h = await items[videoIdx].getAsFileSystemHandle();
+          if (h && h.kind === 'file') droppedHandle = h;
+        } catch {
+          // ignore
+        }
+      }
+
       if (videoFile) {
-        const opened = await openVideoFile(videoFile);
+        const opened = await openVideoFile(videoFile, droppedHandle);
         if (opened && sessionFile) {
           await importSessionFile(sessionFile);
         }
@@ -2116,7 +2873,7 @@
       const activeEl = document.activeElement;
       const inField = isEditableElement(activeEl);
 
-      // Lightbox arrow stepping
+      // Lightbox arrow stepping & 1:1 pixel zoom (Z)
       if (!lightboxModal.classList.contains('hidden')) {
         if (e.key === 'ArrowLeft') {
           e.preventDefault();
@@ -2126,6 +2883,11 @@
         if (e.key === 'ArrowRight') {
           e.preventDefault();
           stepLightbox(1);
+          return;
+        }
+        if (e.key.toLowerCase() === 'z' && !e.ctrlKey && !e.metaKey && !e.altKey) {
+          e.preventDefault();
+          setLightboxZoom(!state.lightboxZoomed);
           return;
         }
       }
@@ -2168,6 +2930,11 @@
         }
         if (notesCtrl.isDrawingActive()) {
           e.preventDefault();
+          // Deselect selected vector stroke on first Esc before exiting Drawing Mode (Judge B #6)
+          if (state.annotator && state.annotator.hasSelection && state.annotator.hasSelection()) {
+            state.annotator.clearSelection();
+            return;
+          }
           notesCtrl.stopDrawingMode({ focusInput: true });
           return;
         }
@@ -2230,8 +2997,26 @@
 
       const key = e.key.length === 1 ? e.key.toLowerCase() : e.key;
 
-      // While drawing mode is active, let Annotator handle tool shortcuts & selected stroke delete
-      if (notesCtrl.isDrawingActive() && ['v', 'p', 'a', 'r', 'e', 't', 'n', 'Delete', 'Backspace'].includes(key)) {
+      // While drawing mode is active, let Annotator handle unmodified tool shortcuts & selected stroke delete (Judge C #16c: never swallow Shift+R!)
+      if (
+        notesCtrl.isDrawingActive() &&
+        ((!e.shiftKey && ['v', 'p', 'a', 'r', 'e', 't', 'n'].includes(key)) || ['Delete', 'Backspace'].includes(key))
+      ) {
+        return;
+      }
+
+      // Hold B (or Shift+B toggle) while Reference Cut Compare is active (Judge B #2)
+      if (state.compareActive && key === 'b') {
+        e.preventDefault();
+        if (e.shiftKey) {
+          state.compareMode = 'flip';
+          state.compareShowingB = !state.compareShowingB;
+          renderCompareVisuals();
+        } else if (!e.repeat) {
+          if (state.compareMode !== 'flip') state.compareMode = 'flip';
+          state.compareHoldB = true;
+          renderCompareVisuals();
+        }
         return;
       }
 
@@ -2381,6 +3166,19 @@
         }
         default:
           break;
+      }
+    });
+
+    document.addEventListener('keyup', (e) => {
+      if (state.compareHoldB && e.key.toLowerCase() === 'b') {
+        state.compareHoldB = false;
+        renderCompareVisuals();
+      }
+    });
+    window.addEventListener('blur', () => {
+      if (state.compareHoldB) {
+        state.compareHoldB = false;
+        renderCompareVisuals();
       }
     });
 

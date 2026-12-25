@@ -9,6 +9,73 @@
   const REVERSE_SHUTTLE = [-1, -2, -4, -8];
   const SPEED_STEPS = [0.25, 0.5, 0.75, 1, 1.25, 1.5, 1.75, 2, 2.5];
   const STANDARD_RATES = [23.976, 24, 25, 29.97, 30, 50, 59.94, 60];
+  const SMPTE_4PART_RE = /^(\d{1,2}):(\d{1,2}):(\d{1,2})([:;])(\d{1,2})$/;
+
+  function getDropFrameInfo(fps) {
+    const fpsNum = Number(fps) > 0 ? Number(fps) : 30;
+    if (Math.abs(fpsNum - 29.97) < 0.015 || Math.abs(fpsNum - 30000 / 1001) < 0.015) {
+      return { supported: true, nominalFps: 30, dropFrames: 2 };
+    }
+    if (Math.abs(fpsNum - 59.94) < 0.015 || Math.abs(fpsNum - 60000 / 1001) < 0.015) {
+      return { supported: true, nominalFps: 60, dropFrames: 4 };
+    }
+    return { supported: false, nominalFps: Math.max(1, Math.round(fpsNum)), dropFrames: 0 };
+  }
+
+  function formatFallbackSmpte(frame, fps, { startTcFrames = 0, dropFrame = false } = {}) {
+    const dfInfo = getDropFrameInfo(fps);
+    const nominalFps = dfInfo.nominalFps;
+    const offset = Number.isFinite(Number(startTcFrames)) ? Math.max(0, Math.round(Number(startTcFrames))) : 0;
+    const f = Math.max(0, Math.round(frame || 0) + offset);
+    const pad2 = (n) => String(n).padStart(2, '0');
+
+    if (dropFrame && dfInfo.supported) {
+      const dropFrames = dfInfo.dropFrames;
+      const framesPer10Min = nominalFps * 600 - dropFrames * 9;
+      const framesPerMin = nominalFps * 60 - dropFrames;
+      const framesPer24Hr = framesPer10Min * 144;
+      const f24 = f % framesPer24Hr;
+      const d = Math.floor(f24 / framesPer10Min);
+      const m = f24 % framesPer10Min;
+      const extraDrops = m < dropFrames ? 0 : Math.floor((m - dropFrames) / framesPerMin);
+      const adjusted = f24 + dropFrames * 9 * d + dropFrames * extraDrops;
+
+      const remFrames = adjusted % nominalFps;
+      const totalSec = Math.floor(adjusted / nominalFps);
+      const secs = totalSec % 60;
+      const mins = Math.floor(totalSec / 60) % 60;
+      const hrs = Math.floor(totalSec / 3600) % 24;
+      return `${pad2(hrs)}:${pad2(mins)}:${pad2(secs)};${pad2(remFrames)}`;
+    }
+
+    const totalSec = Math.floor(f / nominalFps);
+    const hrs = Math.floor(totalSec / 3600) % 24;
+    const mins = Math.floor((totalSec % 3600) / 60);
+    const secs = totalSec % 60;
+    const remFrames = Math.min(99, f % nominalFps);
+    return `${pad2(hrs)}:${pad2(mins)}:${pad2(secs)}:${pad2(remFrames)}`;
+  }
+
+  function parseFallbackStartTcToFrames(str, fps, dropFrame) {
+    if (typeof str !== 'string') return 0;
+    const match = str.trim().match(SMPTE_4PART_RE);
+    if (!match) return 0;
+    const hrs = Math.max(0, parseInt(match[1], 10) % 24);
+    const mins = clamp(parseInt(match[2], 10), 0, 59);
+    const secs = clamp(parseInt(match[3], 10), 0, 59);
+    const sep = match[4];
+    const dfInfo = getDropFrameInfo(fps);
+    const nominalFps = dfInfo.nominalFps;
+    const frames = clamp(parseInt(match[5], 10), 0, Math.max(0, nominalFps - 1));
+    const useDf = dfInfo.supported && (sep === ';' || Boolean(dropFrame));
+    const totalMinutes = hrs * 60 + mins;
+    const rawFrames = (hrs * 3600 + mins * 60 + secs) * nominalFps + frames;
+    if (useDf) {
+      const dropped = dfInfo.dropFrames * (totalMinutes - Math.floor(totalMinutes / 10));
+      return Math.max(0, rawFrames - dropped);
+    }
+    return Math.max(0, rawFrames);
+  }
 
   function snapFps(measured) {
     if (!Number.isFinite(measured) || measured < 10 || measured > 125) return null;
@@ -34,10 +101,10 @@
     let w = vw;
     let h = vh;
     let scale = 1;
-    if (options.maxEdge > 0 && Math.max(vw, vh) > options.maxEdge) {
+    if (Number.isFinite(options.maxEdge) && options.maxEdge > 0 && Math.max(vw, vh) > options.maxEdge) {
       scale = Math.min(scale, options.maxEdge / Math.max(vw, vh));
     }
-    if (options.maxWidth > 0 && vw > options.maxWidth) {
+    if (Number.isFinite(options.maxWidth) && options.maxWidth > 0 && vw > options.maxWidth) {
       scale = Math.min(scale, options.maxWidth / vw);
     }
     if (scale < 1) {
@@ -235,6 +302,8 @@
       this.totalFrames = 1;
       this.duration = 0;
       this.currentFrame = 0;
+      this.startTcFrames = 0;
+      this.dropFrame = false;
 
       this._abortPendingLoad = null;
       this._probingDuration = false;
@@ -277,8 +346,72 @@
       return Math.max(0, this.totalFrames - 1);
     }
 
-    get isPlaying() {
-      return (!this.videoEl.paused && !this.videoEl.ended) || this._shuttleRate < 0;
+    isPlaying() {
+      return Boolean(this.loaded && ((!this.videoEl.paused && !this.videoEl.ended) || this._shuttleRate < 0));
+    }
+
+    setTimecodeDisplay({ startTcFrames, dropFrame } = {}) {
+      if (startTcFrames !== undefined) {
+        const n = Number(startTcFrames);
+        this.startTcFrames = Number.isFinite(n) && n > 0 ? Math.round(n) : 0;
+      }
+      if (dropFrame !== undefined) {
+        this.dropFrame = Boolean(dropFrame);
+      }
+      this._refreshAllTimecodeUi();
+    }
+
+    getTimecodeDisplay() {
+      return {
+        startTcFrames: this.startTcFrames,
+        dropFrame: this.dropFrame,
+      };
+    }
+
+    _formatDisplayTimecode(frame) {
+      if (this.startTcFrames > 0 || this.dropFrame) {
+        const utils = Cutmark.utils;
+        if (utils && typeof utils.formatSessionTimecode === 'function') {
+          return utils.formatSessionTimecode(frame, this.fps, {
+            startTcFrames: this.startTcFrames,
+            dropFrame: this.dropFrame,
+          });
+        }
+        return formatFallbackSmpte(frame, this.fps, {
+          startTcFrames: this.startTcFrames,
+          dropFrame: this.dropFrame,
+        });
+      }
+      return formatTimecode(frame, this.fps);
+    }
+
+    parseTimecodeInput(raw) {
+      if (typeof raw !== 'string') return null;
+      const str = raw.trim();
+      if (!str) return null;
+
+      if (SMPTE_4PART_RE.test(str)) {
+        const useDf = str.includes(';') || this.dropFrame;
+        const utils = Cutmark.utils;
+        const absFrames =
+          utils && typeof utils.parseStartTcToFrames === 'function'
+            ? utils.parseStartTcToFrames(str, this.fps, useDf)
+            : parseFallbackStartTcToFrames(str, this.fps, useDf);
+        const rel = this.startTcFrames > 0 ? absFrames - this.startTcFrames : absFrames;
+        return clamp(Math.round(rel), 0, this.maxFrame);
+      }
+
+      return parseTimecode(str, this.fps, this.maxFrame);
+    }
+
+    _refreshAllTimecodeUi() {
+      this._updateTimecodeUi(this.currentFrame);
+      if (this.loaded && this.controls && this.controls.tcTotal) {
+        this.controls.tcTotal.textContent = `/ ${this._formatDisplayTimecode(this.maxFrame)}`;
+      }
+      if (this.controls && this.controls.rangeReadout) {
+        this._syncRangeUi();
+      }
     }
 
     frameToMidpointTime(frame) {
@@ -382,7 +515,9 @@
           }
           this.duration = resolvedDuration;
           this.totalFrames = Math.max(1, Math.round(this.duration * this.fps));
-          this.controls.tcTotal.textContent = `/ ${formatTimecode(this.maxFrame, this.fps)}`;
+          if (this.controls && this.controls.tcTotal) {
+            this.controls.tcTotal.textContent = `/ ${this._formatDisplayTimecode(this.maxFrame)}`;
+          }
           this.updateAnnotRect();
           this.seekToFrame(clamp(startFrame, 0, this.maxFrame), { pause: true });
           this._scheduleFrameMonitor();
@@ -467,7 +602,9 @@
         if (!this._hasValidRange()) {
           this.loopRange = false;
         }
-        this.controls.tcTotal.textContent = `/ ${formatTimecode(this.maxFrame, this.fps)}`;
+        if (this.controls && this.controls.tcTotal) {
+          this.controls.tcTotal.textContent = `/ ${this._formatDisplayTimecode(this.maxFrame)}`;
+        }
         this._syncRangeUi();
         this.onRangeChange(this.getRange());
         this._setCurrentFrame(this.currentTimeToFrame(curTime));
@@ -579,7 +716,7 @@
           }
         }
         this._syncPlayUi();
-        this.onPlayStateChange(this.isPlaying);
+        this.onPlayStateChange(this.isPlaying());
       });
 
       v.addEventListener('ended', () => {
@@ -624,7 +761,7 @@
           this.duration = v.duration;
           this.totalFrames = Math.max(1, Math.round(this.duration * this.fps));
           if (this.controls && this.controls.tcTotal) {
-            this.controls.tcTotal.textContent = `/ ${formatTimecode(this.maxFrame, this.fps)}`;
+            this.controls.tcTotal.textContent = `/ ${this._formatDisplayTimecode(this.maxFrame)}`;
           }
           this.onDurationChange({ duration: this.duration, totalFrames: this.totalFrames });
         }
@@ -730,8 +867,12 @@
     }
 
     _updateTimecodeUi(frame) {
-      this.controls.tcTime.textContent = formatTimecode(frame, this.fps);
-      this.controls.tcFrame.textContent = `#${frame}`;
+      if (this.controls && this.controls.tcTime) {
+        this.controls.tcTime.textContent = this._formatDisplayTimecode(frame);
+      }
+      if (this.controls && this.controls.tcFrame) {
+        this.controls.tcFrame.textContent = `#${frame}`;
+      }
     }
 
     play() {
@@ -763,12 +904,12 @@
       if (isRange) {
         this._stopAtFrame = clamp(note.endFrame, 0, this.maxFrame);
         this.seekToFrame(note.frame, { pause: false });
-        this.showHud(`Playing range ${formatTimecode(note.frame, this.fps)}–${formatTimecode(note.endFrame, this.fps)}`);
+        this.showHud(`Playing range ${this._formatDisplayTimecode(note.frame)}–${this._formatDisplayTimecode(note.endFrame)}`);
       } else {
         const preRoll = Math.max(0, note.frame - Math.round(this.fps * 1.0));
         this._stopAtFrame = null;
         this.seekToFrame(preRoll, { pause: false });
-        this.showHud(`1s pre-roll to ${formatTimecode(note.frame, this.fps)}`);
+        this.showHud(`1s pre-roll to ${this._formatDisplayTimecode(note.frame)}`);
       }
       this.videoEl.play().catch(() => {});
     }
@@ -787,7 +928,7 @@
     }
 
     togglePlay() {
-      if (this.isPlaying) this.pause();
+      if (this.isPlaying()) this.pause();
       else this.play();
     }
 
@@ -996,7 +1137,7 @@
       if (!this._hasValidRange()) this.loopRange = false;
       this._syncRangeUi();
       if (!silent && this._hasValidRange()) {
-        this.showHud(`Range ${formatTimecode(this.inFrame, this.fps)}–${formatTimecode(this.outFrame, this.fps)}`);
+        this.showHud(`Range ${this._formatDisplayTimecode(this.inFrame)}–${this._formatDisplayTimecode(this.outFrame)}`);
       }
       this.onRangeChange(this.getRange());
     }
@@ -1007,7 +1148,7 @@
       this.inFrame = f;
       if (this.outFrame !== null && this.outFrame < f) this.outFrame = null;
       this._syncRangeUi();
-      this.showHud(`In ${formatTimecode(f, this.fps)}`);
+      this.showHud(`In ${this._formatDisplayTimecode(f)}`);
       this.onRangeChange(this.getRange());
     }
 
@@ -1021,7 +1162,7 @@
         this.outFrame = f;
       }
       this._syncRangeUi();
-      this.showHud(`Out ${formatTimecode(this.outFrame, this.fps)}`);
+      this.showHud(`Out ${this._formatDisplayTimecode(this.outFrame)}`);
       this.onRangeChange(this.getRange());
     }
 
@@ -1068,7 +1209,7 @@
     }
 
     _syncPlayUi() {
-      const playing = this.isPlaying;
+      const playing = this.isPlaying();
       this.controls.btnPlay.querySelector('.icon-play').classList.toggle('hidden', playing);
       this.controls.btnPlay.querySelector('.icon-pause').classList.toggle('hidden', !playing);
     }
@@ -1091,8 +1232,8 @@
       btnLoop.setAttribute('aria-pressed', String(this.loopRange && hasBoth));
 
       if (hasAny) {
-        const a = this.inFrame !== null ? formatTimecode(this.inFrame, this.fps) : '…';
-        const b = this.outFrame !== null ? formatTimecode(this.outFrame, this.fps) : '…';
+        const a = this.inFrame !== null ? this._formatDisplayTimecode(this.inFrame) : '…';
+        const b = this.outFrame !== null ? this._formatDisplayTimecode(this.outFrame) : '…';
         rangeReadout.textContent = `${a}–${b}`;
         rangeReadout.classList.remove('hidden');
       } else {
@@ -1107,7 +1248,7 @@
       this.pause();
       c.tcDisplay.classList.add('hidden');
       c.tcInput.classList.remove('hidden');
-      c.tcInput.value = formatTimecode(this.currentFrame, this.fps);
+      c.tcInput.value = this._formatDisplayTimecode(this.currentFrame);
       c.tcInput.focus();
       c.tcInput.select();
     }
@@ -1148,7 +1289,7 @@
       const closeTcInput = (apply) => {
         if (c.tcInput.classList.contains('hidden')) return;
         if (apply) {
-          const parsed = parseTimecode(c.tcInput.value, this.fps, this.maxFrame);
+          const parsed = this.parseTimecodeInput(c.tcInput.value);
           if (parsed !== null) this.seekToFrame(parsed, { pause: true });
         }
         c.tcInput.blur();

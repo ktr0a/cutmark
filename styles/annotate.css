@@ -31,22 +31,42 @@
   cursor: move;
 }
 
+.an-canvas.an-enabled.an-handle-nwse,
+.an-canvas.an-enabled.an-tool-select.an-handle-nwse,
+.an-canvas.an-enabled.an-tool-select.an-dragging.an-handle-nwse {
+  cursor: nwse-resize;
+}
+
+.an-canvas.an-enabled.an-handle-nesw,
+.an-canvas.an-enabled.an-tool-select.an-handle-nesw,
+.an-canvas.an-enabled.an-tool-select.an-dragging.an-handle-nesw {
+  cursor: nesw-resize;
+}
+
+.an-canvas.an-enabled.an-handle-move,
+.an-canvas.an-enabled.an-tool-select.an-handle-move,
+.an-canvas.an-enabled.an-tool-select.an-dragging.an-handle-move {
+  cursor: move;
+}
+
 .an-text-input {
   position: absolute;
   z-index: 20;
   pointer-events: auto;
   margin: 0;
-  padding: 2px 6px;
-  min-width: min(110px, calc(100% - 8px));
+  padding: 3px 7px;
+  min-width: 68px;
   max-width: calc(100% - 8px);
-  background: var(--surface-1, #14161a);
-  background: color-mix(in srgb, var(--surface-1, #14161a) 90%, transparent);
-  border: 1px solid var(--accent, #2eb8a6);
-  border-radius: 3px;
+  background: rgba(11, 13, 17, 0.86);
+  border: 1px solid rgba(255, 255, 255, 0.28);
+  border-radius: 5px;
   outline: none;
+  resize: none;
+  overflow: hidden;
+  white-space: pre;
   font-family: "Bahnschrift", "DIN Alternate", system-ui, sans-serif;
   font-weight: 600;
-  line-height: 1.2;
+  line-height: 1.25;
   text-shadow: 0 1px 3px rgba(0, 0, 0, 0.95);
   box-sizing: border-box;
 }
