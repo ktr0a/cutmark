@@ -37,6 +37,7 @@
 
           <div id="header-specs" class="file-specs hidden" aria-label="Video specifications">
             <span id="spec-res" class="spec-cell"></span>
+            <span id="spec-fps-ro" class="spec-cell hidden" title="Timeline frame rate (switch to Advanced to override)">30 fps</span>
             <select id="fps-select" class="fps-select studio-select" title="Timeline frame rate" aria-label="Frame rate" disabled>
               <option value="23.976">23.976 fps</option>
               <option value="24">24 fps</option>
@@ -158,7 +159,7 @@
         </button>
 
         <button id="btn-export" class="btn btn-primary btn-sm only-loaded" type="button" disabled>
-          <span>Export ZIP</span>
+          <span id="export-btn-label">Export ZIP</span>
           <span id="export-count" class="count-pill">0</span>
         </button>
       </div>
@@ -252,6 +253,7 @@
                 <button class="seg-btn" type="button" data-compare-mode="diff" aria-pressed="false" title="Difference blend mode (identical pixels appear black)">Diff</button>
               </div>
               <button id="btn-compare-flip" class="btn btn-xs btn-ghost compare-util-btn" type="button" title="Hold B or click to toggle Reference B">Showing A</button>
+              <button id="btn-compare-diff-gain" class="btn btn-xs btn-ghost compare-util-btn hidden" type="button" title="Boost subtle grade or compression differences in Diff mode" aria-pressed="false">Gain 1×</button>
               <span class="compare-sep" aria-hidden="true"></span>
               <button id="btn-compare-audio" class="btn btn-xs btn-ghost compare-util-btn" type="button" title="Switch audio between Cut A and Reference B (Shift+A)">Audio: A</button>
             </div>
@@ -282,7 +284,10 @@
               <span id="draw-live-label">Drawing</span>
             </div>
             <div id="annot-tools" class="annot-tools"></div>
-            <button id="btn-annot-done" class="btn btn-sm btn-bone" type="button" title="Finish drawing (Esc)">Done</button>
+            <div class="annot-done-group">
+              <button id="btn-annot-save-note" class="btn btn-sm btn-secondary hidden" type="button" title="Save drawing immediately as a note">Save drawing</button>
+              <button id="btn-annot-done" class="btn btn-sm btn-bone" type="button" title="Finish drawing (Esc)">Done</button>
+            </div>
           </div>
 
           <!-- Transport Bar -->
@@ -421,8 +426,11 @@
               </svg>
             </button>
             <button id="btn-compact-toggle" class="tbtn tbtn-xs hidden" type="button" title="Toggle compact note list" aria-label="Toggle compact note list" aria-pressed="false">
-              <svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true">
-                <line x1="2.5" y1="4.2" x2="13.5" y2="4.2"/><line x1="2.5" y1="8" x2="13.5" y2="8"/><line x1="2.5" y1="11.8" x2="13.5" y2="11.8"/>
+              <svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <rect x="2.2" y="2.6" width="4.4" height="4.4" rx="0.8"/>
+                <line x1="8.6" y1="3.8" x2="13.8" y2="3.8"/><line x1="8.6" y1="6" x2="12.2" y2="6"/>
+                <rect x="2.2" y="9" width="4.4" height="4.4" rx="0.8"/>
+                <line x1="8.6" y1="10.2" x2="13.8" y2="10.2"/><line x1="8.6" y1="12.4" x2="12.2" y2="12.4"/>
               </svg>
             </button>
             <button id="btn-collapse-sidebar" class="tbtn tbtn-xs" type="button" title="Hide sidebar (\)" aria-label="Hide sidebar">
@@ -658,13 +666,12 @@
 
         <div id="export-breakdown" class="export-breakdown"></div>
 
-        <!-- Clean 3-Preset Button Tiles (zero empty radio circles when Custom is active) -->
+        <!-- Clean Preset Button Tiles -->
         <div class="field-block">
           <div class="field-label-row">
             <span class="field-label">Package preset</span>
-            <span id="export-custom-badge" class="custom-badge hidden">Custom</span>
           </div>
-          <div class="preset-grid" role="group" aria-label="Export preset">
+          <div id="export-preset-grid" class="preset-grid" role="group" aria-label="Export preset">
             <button class="preset-tile is-active" type="button" data-preset="full" aria-pressed="true">
               <span class="preset-title">Full review ZIP</span>
               <span class="preset-sub">All frames + all reports</span>
@@ -673,7 +680,7 @@
               <span class="preset-title">Quick visual share</span>
               <span class="preset-sub">Drawn frames + HTML</span>
             </button>
-            <button class="preset-tile" type="button" data-preset="brief" aria-pressed="false">
+            <button id="preset-tile-brief" class="preset-tile" type="button" data-preset="brief" aria-pressed="false">
               <span class="preset-title">AI / text brief</span>
               <span class="preset-sub">Drawn frames + MD</span>
             </button>
@@ -681,12 +688,13 @@
         </div>
 
         <!-- Expandable Custom File & NLE Marker Options -->
-        <div class="customize-section">
+        <div id="export-customize-section" class="customize-section">
           <button id="btn-export-customize" class="customize-toggle" type="button" aria-expanded="false" aria-controls="export-customize-body">
             <svg class="customize-chev" viewBox="0 0 12 12" width="10" height="10" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
               <polyline points="4 2.5 8 6 4 9.5"/>
             </svg>
             <span>Customize screenshots, NLE markers &amp; files</span>
+            <span id="export-custom-badge" class="custom-badge hidden">Custom</span>
           </button>
 
           <div id="export-customize-body" class="customize-body hidden">
@@ -706,14 +714,16 @@
                   <span>Reports only (no screenshots)</span>
                 </label>
               </div>
-              <label class="check-item check-item-plain">
-                <input id="chk-export-fullres" class="studio-check" type="checkbox">
-                <span>Export full native resolution (default caps at 1920px edge for faster ZIPs)</span>
-              </label>
-              <label class="check-item check-item-plain">
-                <input id="chk-export-unredacted-clean" class="studio-check" type="checkbox">
-                <span>Include unredacted clean frames (default keeps Blur / Blackout redactions applied)</span>
-              </label>
+              <div class="customize-opts-sep">
+                <label class="check-item check-item-plain">
+                  <input id="chk-export-fullres" class="studio-check" type="checkbox">
+                  <span>Full native resolution (default caps at 1920px edge)</span>
+                </label>
+                <label class="check-item check-item-plain">
+                  <input id="chk-export-unredacted-clean" class="studio-check" type="checkbox">
+                  <span>Include unredacted clean frames (default keeps Blur / Blackout applied)</span>
+                </label>
+              </div>
             </div>
 
             <div class="field-block">
@@ -752,12 +762,15 @@
         </div>
 
         <div id="direct-marker-row" class="direct-export-row">
-          <span class="field-label direct-export-label">
-            <svg viewBox="0 0 14 14" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-              <path d="M7 2.2v6.6M4.3 6.3 7 9l2.7-2.7M2.5 11.5h9"/>
-            </svg>
-            <span>Download marker only</span>
-          </span>
+          <div class="direct-export-left">
+            <span class="field-label direct-export-label">
+              <svg viewBox="0 0 14 14" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M7 2.2v6.6M4.3 6.3 7 9l2.7-2.7M2.5 11.5h9"/>
+              </svg>
+              <span>Marker only</span>
+            </span>
+            <button id="btn-direct-marker-tc" class="direct-tc-btn" type="button" title="Change timeline start timecode for NLE marker exports">Start 00:00:00:00 · Change</button>
+          </div>
           <div class="direct-export-btns">
             <button id="btn-export-direct-edl" class="btn btn-xs btn-secondary" type="button" title="Download DaVinci Resolve EDL markers without zipping">.edl</button>
             <button id="btn-export-direct-xml" class="btn btn-xs btn-secondary" type="button" title="Download Premiere Pro XML markers without zipping">.xml</button>
@@ -877,6 +890,10 @@
         </div>
         <div class="lightbox-controls">
           <div class="lightbox-util-group">
+            <button id="btn-lightbox-play" class="btn btn-xs btn-ghost" type="button" title="Play note context (Shift+Space)">
+              <svg viewBox="0 0 12 12" width="10" height="10" fill="currentColor" aria-hidden="true"><path d="M2.5 1.8v8.4l7.2-4.2z"/></svg>
+              <span>Play</span>
+            </button>
             <button id="btn-lightbox-zoom" class="btn btn-xs btn-ghost lightbox-zoom-pill" type="button" title="Toggle Fit / 1:1 pixel zoom (Z)">
               <svg viewBox="0 0 14 14" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" aria-hidden="true">
                 <circle cx="6.1" cy="6.1" r="4.1"/><line x1="9.2" y1="9.2" x2="12.4" y2="12.4"/>
@@ -913,6 +930,7 @@
 
       <div class="lightbox-footer">
         <p id="lightbox-caption" class="lightbox-caption"></p>
+        <div id="lightbox-replies" class="lightbox-replies hidden"></div>
       </div>
     </div>
   </div>
@@ -932,13 +950,15 @@
           <dl class="shortcut-list">
             <div><dt><kbd>Space</kbd> / <kbd>K</kbd></dt><dd>Play or pause</dd></div>
             <div><dt><kbd>Shift</kbd>+<kbd>Space</kbd></dt><dd>Play active note context</dd></div>
-            <div><dt><kbd>J</kbd> / <kbd>L</kbd></dt><dd>Shuttle reverse or forward</dd></div>
+            <div><dt><kbd>J</kbd> / <kbd>L</kbd></dt><dd>Shuttle reverse or forward (up to 8×)</dd></div>
+            <div><dt><kbd>K</kbd>+<kbd>J</kbd> / <kbd>K</kbd>+<kbd>L</kbd></dt><dd>Slow-jog 0.5× reverse or forward</dd></div>
             <div><dt><kbd>[</kbd> / <kbd>]</kbd></dt><dd>Decrease or increase speed</dd></div>
             <div><dt><kbd>←</kbd> / <kbd>→</kbd></dt><dd>Step 1 frame</dd></div>
             <div><dt><kbd>Shift</kbd>+<kbd>←</kbd> / <kbd>→</kbd></dt><dd>Step 10 frames</dd></div>
             <div><dt><kbd>Alt</kbd>+<kbd>←</kbd> / <kbd>→</kbd></dt><dd>Jump 5 seconds</dd></div>
+            <div><dt><kbd>Home</kbd> / <kbd>End</kbd></dt><dd>Jump to clip start or end</dd></div>
             <div><dt><kbd>G</kbd></dt><dd>Jump to TC, 8-digit NLE TC, or +30f / -2s</dd></div>
-            <div><dt><kbd>I</kbd> / <kbd>O</kbd> / <kbd>X</kbd></dt><dd>Set In / Out / Clear range</dd></div>
+            <div><dt><kbd>I</kbd> / <kbd>O</kbd> / <kbd>X</kbd></dt><dd>Set In / Out / Clear range (<kbd>Shift</kbd>+<kbd>I</kbd>/<kbd>O</kbd> jump)</dd></div>
             <div><dt><kbd>Shift</kbd>+<kbd>L</kbd></dt><dd>Loop In/Out range</dd></div>
             <div><dt><kbd>Shift</kbd>+Drag</dt><dd>Paint range on timeline</dd></div>
             <div><dt><kbd>Alt</kbd>+Drag</dt><dd>Pan zoomed timeline (drag marker to re-time)</dd></div>
@@ -951,15 +971,16 @@
         <div class="shortcut-section">
           <h3>Notes and drawing</h3>
           <dl class="shortcut-list">
-            <div><dt><kbd>C</kbd></dt><dd>Pause, pin frame, and write note</dd></div>
+            <div><dt><kbd>C</kbd> / <kbd>Shift</kbd>+<kbd>C</kbd></dt><dd>Write note / re-pin draft to playhead</dd></div>
             <div><dt id="sc-submit-keys"><kbd>Enter</kbd></dt><dd id="sc-submit-desc">Add note (Shift+Enter new line)</dd></div>
             <div><dt><kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>Enter</kbd></dt><dd>Add note &amp; resume playback</dd></div>
             <div><dt><kbd>↑</kbd> / <kbd>↓</kbd></dt><dd>Previous or next note</dd></div>
             <div><dt><kbd>Shift</kbd>+<kbd>↑</kbd> / <kbd>↓</kbd></dt><dd>Prev / next open note (Advanced)</dd></div>
+            <div><dt><kbd>E</kbd> / <kbd>R</kbd> / <kbd>Enter</kbd></dt><dd>Edit / Reply (Adv) / Zoom active note</dd></div>
             <div><dt><kbd>Shift</kbd>+<kbd>R</kbd></dt><dd>Resolve / reopen note (Advanced &amp; Lightbox)</dd></div>
             <div><dt id="sc-type-keys"><kbd>1</kbd> / <kbd>2</kbd></dt><dd id="sc-type-desc">Change / Praise (Alt+1–2 while typing)</dd></div>
             <div><dt><kbd>Alt</kbd>+<kbd>C</kbd> / <code>#sound</code></dt><dd>Cycle or tag category while typing (Advanced)</dd></div>
-            <div><dt><kbd>D</kbd> / <kbd>Alt</kbd>+<kbd>D</kbd></dt><dd>Toggle frame drawing (Alt+D while typing)</dd></div>
+            <div><dt><kbd>D</kbd> / <kbd>Shift</kbd>+<kbd>D</kbd></dt><dd>Draw on active note / new drawing (<kbd>Alt</kbd>+<kbd>D</kbd> typing)</dd></div>
             <div><dt><kbd>V</kbd> <kbd>A</kbd> <kbd>P</kbd> <kbd>R</kbd> <kbd>E</kbd> <kbd>B</kbd> <kbd>T</kbd> <kbd>N</kbd></dt><dd>Select, Arrow, Pen, Rect, Ellipse, Blur, Text, Pin</dd></div>
             <div><dt><kbd>←</kbd><kbd>↑</kbd><kbd>↓</kbd><kbd>→</kbd> (Select)</dt><dd>Nudge selected mark 1px (Shift = 10px)</dd></div>
             <div><dt><kbd>Z</kbd> / <kbd>C</kbd> (Lightbox)</dt><dd>1:1 pixel zoom / Clean vs. Annotated</dd></div>

@@ -283,27 +283,36 @@
     return false;
   }
 
-  function drawLiveBlurFrame(ctx, rx, ry, rw, rh) {
-    const x = rx + 0.5;
-    const y = ry + 0.5;
-    const w = Math.max(0, rw - 1);
-    const h = Math.max(0, rh - 1);
+  function drawDualContrastMarquee(ctx, x, y, w, h) {
     ctx.save();
-    ctx.lineWidth = 1;
+    // 1. Solid dark backing so marquee stays unmistakable over bright yellow/cyan/white bars
     if (typeof ctx.setLineDash === 'function') {
       ctx.setLineDash([]);
     }
-    ctx.strokeStyle = 'rgba(0, 0, 0, 0.65)';
+    ctx.lineDashOffset = 0;
+    ctx.lineWidth = 2;
+    ctx.strokeStyle = 'rgba(11, 13, 17, 0.85)';
     ctx.strokeRect(x, y, w, h);
+    // 2. Crisp light dash overlay so marquee stays unmistakable over black/dark shadows
     if (typeof ctx.setLineDash === 'function') {
       ctx.setLineDash([5, 4]);
     }
-    ctx.strokeStyle = 'rgba(255, 255, 255, 0.90)';
+    ctx.lineDashOffset = 0;
+    ctx.lineWidth = 1.25;
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.94)';
     ctx.strokeRect(x, y, w, h);
     if (typeof ctx.setLineDash === 'function') {
       ctx.setLineDash([]);
     }
     ctx.restore();
+  }
+
+  function drawLiveBlurFrame(ctx, rx, ry, rw, rh) {
+    const x = rx + 0.5;
+    const y = ry + 0.5;
+    const w = Math.max(0, rw - 1);
+    const h = Math.max(0, rh - 1);
+    drawDualContrastMarquee(ctx, x, y, w, h);
   }
 
   function drawRoundedRectPath(ctx, x, y, width, height, radius) {
@@ -576,7 +585,9 @@
       this._textInput = null;
       this._toolbar = null;
       this._colorGroupEl = null;
+      this._colorSepEl = null;
       this._widthGroupEl = null;
+      this._blurGroupEl = null;
       this._cssW = 0;
       this._cssH = 0;
       this._dpr = 1;
@@ -673,8 +684,8 @@
         input.style.borderColor = 'rgba(11, 13, 17, 0.24)';
         input.style.textShadow = 'none';
       } else {
-        input.style.color = col.toLowerCase() === '#ff453a' ? '#ff857d' : col;
-        input.style.background = 'rgba(11, 13, 17, 0.90)';
+        input.style.color = col.toLowerCase() === '#ff453a' ? '#ff968f' : col;
+        input.style.background = 'rgba(11, 13, 17, 0.92)';
         input.style.borderColor = 'rgba(255, 255, 255, 0.28)';
         input.style.textShadow = '0 1px 3px rgba(0, 0, 0, 0.95)';
       }
@@ -884,7 +895,7 @@
       const preventBlur = (e) => e.preventDefault();
 
       const colorGroup = document.createElement('div');
-      colorGroup.className = 'an-group';
+      colorGroup.className = 'an-group an-color-group';
       const colorButtons = new Map();
       for (const col of COLORS) {
         const btn = document.createElement('button');
@@ -904,10 +915,11 @@
         colorButtons.set(col.css.toLowerCase(), btn);
       }
       bar.appendChild(colorGroup);
-      bar.appendChild(this._makeSep());
+      const colorSep = this._makeSep();
+      bar.appendChild(colorSep);
 
       const widthGroup = document.createElement('div');
-      widthGroup.className = 'an-group';
+      widthGroup.className = 'an-group an-width-group';
       const widthButtons = [];
       for (const w of WIDTHS) {
         const btn = document.createElement('button');
@@ -929,14 +941,34 @@
           rel: w.rel,
           btn,
           dotEl: dot,
-          blurPill: w.blurPill,
-          blurSvg: w.blurSvg,
-          blurLabel: w.blurLabel,
           strokeLabel: `${w.label} stroke`,
-          isBlurMode: false,
         });
       }
       bar.appendChild(widthGroup);
+
+      const blurGroup = document.createElement('div');
+      blurGroup.className = 'an-group an-blur-group an-width-blur-mode an-group-hidden';
+      const blurButtons = [];
+      for (const w of WIDTHS) {
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'an-btn an-width-btn an-blur-style-btn';
+        btn.dataset.width = String(w.rel);
+        btn.dataset.blurStyle = widthRelToBlurStyle(w.rel);
+        btn.title = w.blurLabel;
+        btn.setAttribute('aria-label', w.blurLabel);
+        btn.innerHTML = `${w.blurSvg}<span class="an-blur-pill-label">${w.blurPill}</span>`;
+        btn.addEventListener('pointerdown', preventBlur);
+        btn.addEventListener('mousedown', preventBlur);
+        btn.addEventListener('click', () => this.setWidth(w.rel));
+        blurGroup.appendChild(btn);
+        blurButtons.push({
+          rel: w.rel,
+          btn,
+          blurLabel: w.blurLabel,
+        });
+      }
+      bar.appendChild(blurGroup);
       bar.appendChild(this._makeSep());
 
       const actionGroup = document.createElement('div');
@@ -982,12 +1014,15 @@
       containerEl.appendChild(bar);
 
       this._colorGroupEl = colorGroup;
+      this._colorSepEl = colorSep;
       this._widthGroupEl = widthGroup;
+      this._blurGroupEl = blurGroup;
       this._toolbar = {
         root: bar,
         toolButtons,
         colorButtons,
         widthButtons,
+        blurButtons,
         undoBtn,
         redoBtn,
         clearBtn,
@@ -1367,7 +1402,7 @@
               ctx.shadowOffsetX = 0;
               ctx.shadowOffsetY = 2;
               drawRoundedRectPath(ctx, layout.pillX, layout.pillY, layout.pillW, layout.pillH, layout.radius);
-              ctx.fillStyle = darkInk ? 'rgba(238, 236, 230, 0.94)' : 'rgba(11, 13, 17, 0.90)';
+              ctx.fillStyle = darkInk ? 'rgba(238, 236, 230, 0.94)' : 'rgba(11, 13, 17, 0.92)';
               ctx.fill();
 
               ctx.shadowColor = 'transparent';
@@ -1375,7 +1410,7 @@
               ctx.shadowOffsetX = 0;
               ctx.shadowOffsetY = 0;
               ctx.lineWidth = 1;
-              ctx.strokeStyle = darkInk ? 'rgba(11, 13, 17, 0.24)' : 'rgba(255, 255, 255, 0.16)';
+              ctx.strokeStyle = darkInk ? 'rgba(11, 13, 17, 0.24)' : 'rgba(255, 255, 255, 0.14)';
               ctx.stroke();
 
               ctx.save();
@@ -1396,7 +1431,7 @@
                 ctx.shadowBlur = Math.max(1.5, layout.fontSize * 0.12);
                 ctx.shadowOffsetX = 0;
                 ctx.shadowOffsetY = 1;
-                ctx.fillStyle = color.trim().toLowerCase() === '#ff453a' ? '#ff857d' : color;
+                ctx.fillStyle = color.trim().toLowerCase() === '#ff453a' ? '#ff968f' : color;
               }
 
               for (let i = 0; i < layout.lines.length; i++) {
@@ -1480,7 +1515,7 @@
 
     _syncToolbar() {
       if (!this._toolbar) return;
-      const { toolButtons, colorButtons, widthButtons, undoBtn, redoBtn, clearBtn } = this._toolbar;
+      const { toolButtons, colorButtons, widthButtons, blurButtons, undoBtn, redoBtn, clearBtn } = this._toolbar;
       for (const [id, btn] of toolButtons) {
         const active = id === this._tool;
         btn.classList.toggle('an-btn-active', active);
@@ -1519,32 +1554,34 @@
       }
       for (let i = 0; i < widthButtons.length; i++) {
         const item = widthButtons[i];
-        const active = Math.abs(item.rel - displayWidth) < 1e-6;
+        const active = !blurOnly && Math.abs(item.rel - displayWidth) < 1e-6;
         item.btn.classList.toggle('an-btn-active', active);
         item.btn.setAttribute('aria-pressed', String(active));
-        const tip = blurOnly ? item.blurLabel : item.strokeLabel;
-        if (tip) {
-          item.btn.title = tip;
-          item.btn.setAttribute('aria-label', tip);
-        }
-        if (item.isBlurMode !== blurOnly) {
-          item.isBlurMode = blurOnly;
-          if (blurOnly) {
-            item.btn.innerHTML = `${item.blurSvg}<span class="an-blur-pill-label">${item.blurPill}</span>`;
-          } else {
-            item.btn.innerHTML = '';
-            item.btn.appendChild(item.dotEl);
-          }
+      }
+      if (Array.isArray(blurButtons)) {
+        for (let i = 0; i < blurButtons.length; i++) {
+          const item = blurButtons[i];
+          const active = blurOnly && Math.abs(item.rel - displayWidth) < 1e-6;
+          item.btn.classList.toggle('an-btn-active', active);
+          item.btn.setAttribute('aria-pressed', String(active));
         }
       }
       if (this._colorGroupEl) {
-        this._colorGroupEl.classList.toggle('an-group-disabled', blurOnly);
-        this._colorGroupEl.setAttribute('aria-disabled', String(blurOnly));
+        this._colorGroupEl.classList.remove('an-group-disabled');
+        this._colorGroupEl.classList.toggle('an-group-hidden', blurOnly);
+        this._colorGroupEl.setAttribute('aria-hidden', String(blurOnly));
+      }
+      if (this._colorSepEl) {
+        this._colorSepEl.classList.toggle('an-group-hidden', blurOnly);
       }
       if (this._widthGroupEl) {
-        this._widthGroupEl.classList.remove('an-group-disabled');
-        this._widthGroupEl.setAttribute('aria-disabled', 'false');
-        this._widthGroupEl.classList.toggle('an-width-blur-mode', blurOnly);
+        this._widthGroupEl.classList.remove('an-group-disabled', 'an-width-blur-mode');
+        this._widthGroupEl.classList.toggle('an-group-hidden', blurOnly);
+        this._widthGroupEl.setAttribute('aria-hidden', String(blurOnly));
+      }
+      if (this._blurGroupEl) {
+        this._blurGroupEl.classList.toggle('an-group-hidden', !blurOnly);
+        this._blurGroupEl.setAttribute('aria-hidden', String(!blurOnly));
       }
       const empty = this._strokes.length === 0;
       undoBtn.disabled = this._undoStack.length === 0 && empty && !this._textInput;
@@ -1791,15 +1828,7 @@
       const bh = box.height + pad * 2;
 
       ctx.save();
-      if (typeof ctx.setLineDash === 'function') {
-        ctx.setLineDash([5, 4]);
-      }
-      ctx.lineWidth = 3;
-      ctx.strokeStyle = 'rgba(10, 11, 13, 0.78)';
-      ctx.strokeRect(bx, by, bw, bh);
-      ctx.lineWidth = 1.5;
-      ctx.strokeStyle = 'rgba(238, 236, 230, 0.85)';
-      ctx.strokeRect(bx, by, bw, bh);
+      drawDualContrastMarquee(ctx, bx, by, bw, bh);
 
       const handles = this._getHandlesForStroke(stroke, w, h);
       if (handles.length > 0) {

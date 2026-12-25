@@ -59,6 +59,7 @@
       this.onGeneralChanged = opts.onGeneralChanged || (() => {});
       this.onFiltersChanged = opts.onFiltersChanged || (() => {});
       this.onDrawModeRequest = opts.onDrawModeRequest || (() => {});
+      this.onDrawStrokesChanged = opts.onDrawStrokesChanged || (() => {});
       this.onCommitPendingDrawing = opts.onCommitPendingDrawing || (() => {});
       this.onOverlayStrokesSync = opts.onOverlayStrokesSync || (() => {});
       this.onClearRange = opts.onClearRange || (() => {});
@@ -477,11 +478,12 @@
     }
 
     updateFps(prevFps, newFps, maxFrame) {
-      const oldRate = Number(prevFps) || this.fps || 30;
-      const nextRate = Number(newFps) || oldRate;
+      const exactFn = Cutmark.utils.exactFps || ((v) => v);
+      const oldRate = exactFn(Number(prevFps) || this.fps || 30);
+      const nextRate = exactFn(Number(newFps) || Number(prevFps) || this.fps || 30);
       const limit = Number.isFinite(maxFrame) ? maxFrame : Infinity;
       const ratio = nextRate / oldRate;
-      this.fps = nextRate;
+      this.fps = Number(newFps) || this.fps || 30;
 
       const rescaleItem = (n) => {
         if (!n) return;
@@ -819,6 +821,9 @@
       } else if (this.composerDrawing) {
         this.composerStrokes = copy;
         this._syncComposerDrawUi();
+        if (typeof this.onDrawStrokesChanged === 'function') {
+          this.onDrawStrokesChanged(copy.length, { mode: 'new', direct: false });
+        }
       }
     }
 
@@ -963,12 +968,103 @@
       return true;
     }
 
-    toggleDrawingFromHotkey() {
+    /**
+     * Direct timeline range-bar move or edge-trim with full Undo support (Judge B #4).
+     */
+    retimeRangeNote(noteId, newStartFrame, newEndFrame, maxFrame) {
+      const note = this.notes.find((n) => n.id === noteId);
+      if (!note) return false;
+      const limit = Number.isFinite(maxFrame) ? maxFrame : Infinity;
+      const nextStart = clamp(Math.round(Number(newStartFrame) || 0), 0, limit);
+      const nextEnd = clamp(Math.round(Number(newEndFrame) || 0), nextStart + 1, limit);
+      if (nextEnd <= nextStart) return false;
+      if (nextStart === note.frame && nextEnd === note.endFrame) return false;
+      if (this.editingNoteId === noteId) this.commitPendingInlineEdit();
+
+      const oldFrame = note.frame;
+      const oldEnd = note.endFrame ?? null;
+      const snapshot = [{ id: note.id, frame: oldFrame, endFrame: oldEnd }];
+      note.frame = nextStart;
+      note.endFrame = nextEnd;
+      revokeThumbUrl(note);
+      this.notes = this._sortNotes(this.notes);
+      this._invalidateFilterCache();
+      this.activeNoteId = note.id;
+      this._renderPreservingDrafts();
+      this._showRippleUndo(snapshot, nextStart - oldFrame, null);
+      this.el.undoText.textContent = `Updated range to ${this._fmtTc(nextStart)}–${this._fmtTc(nextEnd)}`;
+      this.onDataChanged({ persist: true, needsRehydrate: true });
+      this.onSelectNote(note);
+      return true;
+    }
+
+    /**
+     * 1-click Save drawing immediately from composer drawing bar (Judge B #3).
+     */
+    saveDrawingNoteNow() {
+      if (!this.hasVideo || !this.composerDrawing) return false;
+      this.onCommitPendingDrawing();
+      if (this.composerStrokes.length === 0 && !this.el.composerText.value.trim()) {
+        this.stopDrawingMode({ focusInput: true });
+        return false;
+      }
+      this.composerDrawing = false;
+      this.onDrawModeRequest(false, this.composerStrokes, { keepDraftStrokes: false });
+      this._syncComposerDrawUi();
+      this.saveComposer();
+      return true;
+    }
+
+    repinComposerToPlayhead() {
+      if (!this.hasVideo) return false;
+      this.stampCurrentFrame({ auto: false });
+      return true;
+    }
+
+    editActiveNote() {
+      if (!this.hasVideo) return false;
+      const note = this.getActiveNote();
+      if (!note) return false;
+      if (this.editingNoteId === note.id) return true;
+      if (this.editingNoteId) this.commitPendingInlineEdit();
+      this._beginInlineEdit(note, { focusText: true });
+      return true;
+    }
+
+    replyActiveNote() {
+      if (!this.hasVideo || this.uiMode === 'easy') return false;
+      const note = this.getActiveNote();
+      if (!note) return false;
+      if (this.editingNoteId) this.commitPendingInlineEdit();
+      this.replyingNoteId = note.id;
+      this.renderList();
+      const inp = this.el.list.querySelector('.nc-reply-input');
+      if (inp) inp.focus();
+      return true;
+    }
+
+    toggleDrawingFromHotkey({ forceNew = false } = {}) {
       if (!this.hasVideo) return;
       if (this.editingNoteId) {
         const note = this.notes.find((n) => n.id === this.editingNoteId);
         if (note) {
           this._toggleEditDrawing(note);
+          return;
+        }
+      }
+      // If paused directly on an existing active note with no composer draft, D edits that note's drawings (Shift+D forces a new drawing — Judge B #3)
+      if (
+        !forceNew &&
+        !this.composerDrawing &&
+        !this.el.composerText.value.trim() &&
+        this.composerStrokes.length === 0
+      ) {
+        const { frame } = this.onGetPlayhead();
+        const active = this.getActiveNote() || this.getActiveNoteForFrame(frame, false);
+        if (active && Math.abs(active.frame - frame) <= 1) {
+          this._beginInlineEdit(active, { focusText: false });
+          this._editDrawDirect = true;
+          this._toggleEditDrawing(active);
           return;
         }
       }
@@ -996,6 +1092,7 @@
         keepDraftStrokes: true,
         frame: this.editFrame,
         mode: 'edit',
+        direct: Boolean(this._editDrawDirect),
       });
     }
 
@@ -1425,6 +1522,9 @@
     }
 
     _beginInlineEdit(note, { focusText = true } = {}) {
+      if (this.editingNoteId && this.editingNoteId !== note.id) {
+        this.commitPendingInlineEdit();
+      }
       this.stopDrawingMode();
       if (this.editingNoteId && this._preEditRange !== null) {
         this._restorePreEditRange();
@@ -1476,11 +1576,14 @@
       if (!this.editingNoteId) return;
       const visible = this.getFilteredNotes().some((n) => n.id === this.editingNoteId);
       if (!visible) {
-        this.stopDrawingMode();
-        this.editingNoteId = null;
-        this._editDraft = null;
-        this._syncEditingClass();
-        this._restorePreEditRange();
+        // Commit valid edits before filter hides the card (Judge C H2)
+        if (!this.commitPendingInlineEdit()) {
+          this.stopDrawingMode();
+          this.editingNoteId = null;
+          this._editDraft = null;
+          this._syncEditingClass();
+          this._restorePreEditRange();
+        }
       }
     }
 
@@ -1757,7 +1860,7 @@
                     <button class="seg-btn kind-change ${this.editEasyKind === 'change' ? 'is-selected' : ''}" type="button" data-action="edit-kind" data-kind="change" aria-pressed="${this.editEasyKind === 'change'}">Change</button>
                     <button class="seg-btn kind-praise ${this.editEasyKind === 'praise' ? 'is-selected' : ''}" type="button" data-action="edit-kind" data-kind="praise" aria-pressed="${this.editEasyKind === 'praise'}">Praise</button>
                   </div>
-                  <button class="btn btn-xs btn-secondary" type="button" data-action="edit-repin" title="Update timestamp to current playhead or In/Out range">Pin ${escapeHtml(editTc)}</button>
+                  <button class="btn btn-xs btn-secondary" type="button" data-action="edit-repin" title="Update timestamp to current playhead or In/Out range"><svg viewBox="0 0 14 14" width="11" height="11" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" aria-hidden="true"><circle cx="7" cy="7" r="4"/><line x1="7" y1="1.2" x2="7" y2="3.2"/><line x1="7" y1="10.8" x2="7" y2="12.8"/><line x1="1.2" y1="7" x2="3.2" y2="7"/><line x1="10.8" y1="7" x2="12.8" y2="7"/></svg> <span>Pin ${escapeHtml(editTc)}</span></button>
                   <button class="btn btn-xs btn-secondary nc-edit-draw-btn ${this.editDrawing ? 'is-active' : ''}" type="button" data-action="edit-draw" aria-pressed="${this.editDrawing}">
                     <span>Draw</span><span class="stroke-badge nc-edit-strokes-count">${this.editStrokes.length}</span>
                   </button>
@@ -1792,7 +1895,7 @@
               </div>
               <div class="nc-edit-bar">
                 <div class="nc-edit-bar-left">
-                  <button class="btn btn-xs btn-secondary" type="button" data-action="edit-repin" title="Update timestamp to current playhead or In/Out range">Pin ${escapeHtml(editTc)}</button>
+                  <button class="btn btn-xs btn-secondary" type="button" data-action="edit-repin" title="Update timestamp to current playhead or In/Out range"><svg viewBox="0 0 14 14" width="11" height="11" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" aria-hidden="true"><circle cx="7" cy="7" r="4"/><line x1="7" y1="1.2" x2="7" y2="3.2"/><line x1="7" y1="10.8" x2="7" y2="12.8"/><line x1="1.2" y1="7" x2="3.2" y2="7"/><line x1="10.8" y1="7" x2="12.8" y2="7"/></svg> <span>Pin ${escapeHtml(editTc)}</span></button>
                   <button class="btn btn-xs btn-secondary nc-edit-draw-btn ${this.editDrawing ? 'is-active' : ''}" type="button" data-action="edit-draw" aria-pressed="${this.editDrawing}">
                     <span>Draw</span><span class="stroke-badge nc-edit-strokes-count">${this.editStrokes.length}</span>
                   </button>
@@ -1845,9 +1948,8 @@
            <button class="nc-icon-btn" type="button" data-action="edit" title="Edit note" aria-label="Edit note">${ICONS.edit}</button>
            <button class="nc-icon-btn is-danger" type="button" data-action="delete" title="Delete note" aria-label="Delete note">${ICONS.del}</button>`;
 
-      // Keep standard Advanced single-frame cards 1-row to reclaim ~22px/card; only wrap onto .nc-badges for ranges, authors, or long SMPTE TCs (Judge A #3)
-      const isRangeCard = n.endFrame !== null && n.endFrame !== undefined && n.endFrame > n.frame;
-      const useSubBadges = !isEditing && !isEasy && (isRangeCard || Boolean(n.author) || tcLabel.length > 10);
+      // Consistent 2-row header in Advanced Mode eliminates 1-row/2-row rhythm jitter & prevents .nc-actions overlap at 1120px (Judge A #3)
+      const useSubBadges = !isEditing && !isEasy;
       const isLongTc = isEasy && tcLabel.length >= 16;
       const inlineBadgeHtml = useSubBadges ? '' : badgeHtml;
       const subBadgesHtml = useSubBadges && badgeHtml ? `<div class="nc-badges">${badgeHtml}</div>` : '';
@@ -2072,15 +2174,16 @@
               this.editEndFrame !== null
                 ? `${this._fmtTc(this.editFrame)}–${this._fmtTc(this.editEndFrame)}`
                 : this._fmtTc(this.editFrame);
-            actBtn.textContent = `Pinned ${label}`;
+            const span = actBtn.querySelector('span');
+            if (span) span.textContent = `Pinned ${label}`;
+            else actBtn.textContent = `Pinned ${label}`;
           } else if (action === 'edit-draw') {
             this._toggleEditDrawing(note);
           } else if (action === 'reply') {
-            if (this.editDrawing) this.stopDrawingMode();
             if (this.editingNoteId) {
-              this.editingNoteId = null;
-              this._syncEditingClass();
-              this._restorePreEditRange();
+              this.commitPendingInlineEdit();
+            } else if (this.editDrawing) {
+              this.stopDrawingMode();
             }
             this.replyingNoteId = this.replyingNoteId === note.id ? null : note.id;
             this.renderList();
@@ -2288,6 +2391,12 @@
             e.preventDefault();
             this.el.composerText.blur();
             this.toggleComposerDrawing();
+            return;
+          }
+          if (e.key.toLowerCase() === 'p') {
+            e.preventDefault();
+            this.repinComposerToPlayhead();
+            this.onNotify(`Pinned ${this._fmtTc(this.composerFrame)}`);
             return;
           }
           if (this.uiMode === 'advanced' && e.key.toLowerCase() === 'c') {

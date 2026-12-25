@@ -4,7 +4,7 @@
 
   const Cutmark = (global.Cutmark = global.Cutmark || {});
 
-  Cutmark.VERSION = '10.0.0';
+  Cutmark.VERSION = '11.0.0';
 
   Cutmark.PRIORITIES = [
     { id: 'must', label: 'Must', color: '#e05252', shortcut: '1' },
@@ -270,7 +270,7 @@
     const str = raw.trim();
     if (!str) return null;
 
-    const fpsNum = fps > 0 ? fps : 30;
+    const fpsNum = exactFps(fps);
     const fpsInt = Math.max(1, Math.round(fpsNum));
     const limit = Number.isFinite(maxFrame) ? maxFrame : Infinity;
 

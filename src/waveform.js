@@ -803,7 +803,7 @@
     let sawAudioTrack = false;
     const audioTracks = [];
     let tmcd = null;
-    let videoFps = null;
+    const videoCandidates = [];
 
     for (let i = 0; i < moovChildren.length; i++) {
       const trak = moovChildren[i];
@@ -838,7 +838,7 @@
       }
 
       if (handlerType === 'vide') {
-        if (!videoFps && mdhdBox) {
+        if (mdhdBox) {
           const vMdhd = parseMdhd(moovBytes, view, mdhdBox);
           if (vMdhd.timescale > 0) {
             const vSttsBox = findFirstBox(stblChildren, 'stts');
@@ -856,16 +856,25 @@
               }
             }
             let rawVideoFps = 0;
+            let fromTrex = false;
             if (totalSamples > 0 && totalTicks > 0) {
               rawVideoFps = (vMdhd.timescale * totalSamples) / totalTicks;
             } else if (trackId > 0 && trexMap && trexMap.has(trackId)) {
               const vTrex = trexMap.get(trackId);
               if (vTrex && vTrex.defaultSampleDuration > 0) {
                 rawVideoFps = vMdhd.timescale / vTrex.defaultSampleDuration;
+                fromTrex = true;
               }
             }
             if (rawVideoFps > 0) {
-              videoFps = snapBroadcastFps(rawVideoFps, false, 0);
+              const snapped = snapBroadcastFps(rawVideoFps, false, 0);
+              if (Number.isFinite(snapped) && snapped >= 1 && snapped <= 240) {
+                videoCandidates.push({
+                  fps: snapped,
+                  sampleCount: totalSamples,
+                  fromTrex,
+                });
+              }
             }
           }
         }
@@ -907,7 +916,8 @@
 
       const timescale = mdhd.timescale || stsd.sampleRate || 48000;
       const isPcm = PCM_FOURCCS.has(stsd.fourcc);
-      const pcmFrameBytes = isPcm ? resolvePcmFormat(stsd).frameBytes : 0;
+      const pcmFormat = isPcm ? resolvePcmFormat(stsd) : null;
+      const pcmFrameBytes = pcmFormat ? pcmFormat.frameBytes : 0;
       const effectiveUniformSize =
         isPcm && stsz.uniformSize === 1 && pcmFrameBytes > 1 ? pcmFrameBytes : stsz.uniformSize;
 
@@ -1005,6 +1015,32 @@
         totalAudioBytes,
         totalTrackDurSec,
       });
+    }
+
+    // Select the primary video track FPS, avoiding 1-frame cover-art / poster tracks
+    let videoFps = null;
+    const validVideoCandidates = videoCandidates.filter(
+      (c) => c && Number.isFinite(c.fps) && c.fps >= 1 && c.fps <= 240,
+    );
+    const multiSampleCandidates = validVideoCandidates.filter((c) => c.sampleCount > 1);
+    if (multiSampleCandidates.length > 0) {
+      let best = multiSampleCandidates[0];
+      for (let i = 1; i < multiSampleCandidates.length; i++) {
+        if (multiSampleCandidates[i].sampleCount > best.sampleCount) {
+          best = multiSampleCandidates[i];
+        }
+      }
+      videoFps = best.fps;
+    } else if (validVideoCandidates.length > 0) {
+      const eligible = validVideoCandidates.filter((c) => {
+        if (c.fromTrex) return c.fps >= 5;
+        if (c.sampleCount <= 1 && c.fps <= 2) return false;
+        return true;
+      });
+      if (eligible.length > 0) {
+        const trexCandidate = eligible.find((c) => c.fromTrex);
+        videoFps = (trexCandidate || eligible[0]).fps;
+      }
     }
 
     // Prioritize supported codecs (PCM & WebCodecs) ahead of unsupported codecs like ac-3 / ec-3
@@ -1759,6 +1795,7 @@
   }
 
   function resolvePcmFormat(stsd) {
+    if (!stsd) return null;
     const fourcc = stsd.fourcc;
     const channels = Math.max(1, stsd.channelCount || 1);
     let bits = stsd.sampleSize || 16;
@@ -1801,6 +1838,10 @@
       if (stsd.littleEndianFlag !== null) isLittleEndian = stsd.littleEndianFlag;
     }
 
+    if (isFloat && bits !== 32 && bits !== 64) {
+      return null;
+    }
+
     const bytesPerSample = Math.max(1, Math.ceil(bits / 8));
     const minFrameBytes = isNonInterleaved ? bytesPerSample : bytesPerSample * channels;
     const frameBytes =
@@ -1829,19 +1870,30 @@
   }
 
   function readPcmSampleAbs(view, offset, fmt) {
+    if (!view || !fmt || offset < 0) return 0;
     if (fmt.isFloat) {
-      if (fmt.bits === 64) return Math.min(1, Math.abs(view.getFloat64(offset, fmt.isLittleEndian)));
-      return Math.min(1, Math.abs(view.getFloat32(offset, fmt.isLittleEndian)));
+      if (fmt.bits === 64) {
+        if (offset + 8 > view.byteLength) return 0;
+        const v = Math.abs(view.getFloat64(offset, fmt.isLittleEndian));
+        return Number.isFinite(v) ? Math.min(1, v) : 0;
+      }
+      if (fmt.bits !== undefined && fmt.bits !== 32) return 0;
+      if (offset + 4 > view.byteLength) return 0;
+      const v = Math.abs(view.getFloat32(offset, fmt.isLittleEndian));
+      return Number.isFinite(v) ? Math.min(1, v) : 0;
     }
     if (fmt.bytesPerSample === 1) {
+      if (offset + 1 > view.byteLength) return 0;
       if (fmt.isSigned) return Math.abs(view.getInt8(offset)) / 128;
       return Math.abs(view.getUint8(offset) - 128) / 128;
     }
     if (fmt.bytesPerSample === 2) {
+      if (offset + 2 > view.byteLength) return 0;
       if (fmt.isSigned) return Math.abs(view.getInt16(offset, fmt.isLittleEndian)) / 32768;
       return Math.abs(view.getUint16(offset, fmt.isLittleEndian) - 32768) / 32768;
     }
     if (fmt.bytesPerSample === 3) {
+      if (offset + 3 > view.byteLength) return 0;
       const b0 = view.getUint8(offset);
       const b1 = view.getUint8(offset + 1);
       const b2 = view.getUint8(offset + 2);
@@ -1850,6 +1902,7 @@
       return Math.abs(fmt.isSigned ? val : val - 0x800000) / 8388608;
     }
     if (fmt.bytesPerSample === 4) {
+      if (offset + 4 > view.byteLength) return 0;
       if (fmt.isSigned) return Math.abs(view.getInt32(offset, fmt.isLittleEndian)) / 2147483648;
       return Math.abs(view.getUint32(offset, fmt.isLittleEndian) - 2147483648) / 2147483648;
     }
@@ -1857,6 +1910,7 @@
   }
 
   function scanPcmSliceIntoPeaks(view, relOff, sliceBytes, fmt, startSec, durSecSlice, dur, totalBins, peaks, sampledBins) {
+    if (!fmt || fmt.frameBytes <= 0) return;
     const numFrames = Math.floor(sliceBytes / fmt.frameBytes);
     if (numFrames <= 0) return;
 
@@ -2047,8 +2101,9 @@
     if (track.stsd && track.stsd.fourcc === 'lpcm' && ((track.stsd.lpcmFlags || 0) & 0x20) !== 0) {
       return null;
     }
-    const { dur, totalBins, peaks } = computeBins(track, durationSec);
     const fmt = resolvePcmFormat(track.stsd);
+    if (!fmt) return null;
+    const { dur, totalBins, peaks } = computeBins(track, durationSec);
     const sr = track.stsd.sampleRate || track.timescale || 48000;
     const subsampled = track.totalAudioBytes > MAX_PCM_STREAM_BYTES;
     const sampledBins = subsampled ? new Uint8Array(totalBins) : null;
@@ -2760,6 +2815,7 @@
     parseEsds,
     buildWebCodecsCandidates,
     resolvePcmFormat,
+    readPcmSampleAbs,
     scanPcmSliceIntoPeaks,
     extractPcmPath,
     extractWebCodecsPath,

@@ -57,7 +57,7 @@
   padding: 3px 7px;
   min-width: 68px;
   max-width: calc(100% - 8px);
-  background: rgba(11, 13, 17, 0.90);
+  background: rgba(11, 13, 17, 0.92);
   border: 1px solid rgba(255, 255, 255, 0.28);
   border-radius: 5px;
   box-shadow: 0 2px 8px rgba(0, 0, 0, 0.45);
@@ -124,6 +124,12 @@
   opacity: 0.28;
   pointer-events: none;
   transition: opacity 120ms ease;
+}
+
+.an-group-hidden,
+.an-group.an-group-hidden,
+.an-sep.an-group-hidden {
+  display: none !important;
 }
 
 .an-sep {

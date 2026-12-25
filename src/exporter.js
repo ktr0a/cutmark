@@ -333,19 +333,26 @@
         .replace(/[\u2018\u2019]/g, "'")
         .replace(/[\u201C\u201D]/g, '"')
         .replace(/[\u2013\u2014]/g, '-')
+        .replace(/\u00b7/g, '/')
         .replace(/\u2026/g, '...')
         .replace(/[^\x20-\x7e]/g, ''),
     );
   }
 
-  function buildScannableMarkerTitle(num, note, simple, maxLen = 56) {
-    const safeMax = Number.isFinite(Number(maxLen)) && Number(maxLen) >= 8 ? Math.floor(Number(maxLen)) : 56;
+  function buildScannableMarkerTitle(num, note, simple, maxLen = 72) {
+    const safeMax = Number.isFinite(Number(maxLen)) && Number(maxLen) >= 8 ? Math.floor(Number(maxLen)) : 72;
+    const prioLabel = simple
+      ? noteEasyKind(note) === 'praise'
+        ? 'Praise'
+        : 'Change'
+      : (Cutmark.PRIORITY_MAP[note && note.priority] || Cutmark.PRIORITY_MAP.should).label;
     const catRaw = !simple && note && typeof note.category === 'string' ? note.category.trim() : '';
-    const catPart =
+    const catLabel =
       catRaw && catRaw.toLowerCase() !== 'other'
-        ? ` [${sanitizeLine(catRaw[0].toUpperCase() + catRaw.slice(1))}]`
+        ? sanitizeLine(catRaw[0].toUpperCase() + catRaw.slice(1))
         : '';
-    const prefix = `#${num}${catPart}`;
+    const badge = catLabel ? `[${prioLabel} · ${catLabel}]` : `[${prioLabel}]`;
+    const prefix = `#${num} ${badge}`;
     const rawText = note && typeof note.text === 'string' ? sanitizeLine(note.text).replace(/\s+/g, ' ') : '';
     const excerpt = rawText || 'Drawing markup';
     const full = `${prefix} ${excerpt}`.trim();
@@ -361,6 +368,80 @@
     }
     clipped = clipped.replace(/[\s.,;:!?-]+$/, '') || full.slice(0, budget).trimEnd();
     return `${clipped}...`;
+  }
+
+  /**
+   * Collect all blur/blackout redaction strokes from every note in allNotes covering `frame`
+   * (either exact co-located frame or spanning [n.frame, n.endFrame]).
+   */
+  function collectRedactionBlursForFrame(allNotes, frame) {
+    if (!Array.isArray(allNotes) || frame === null || frame === undefined || !Number.isFinite(Number(frame))) {
+      return [];
+    }
+    const targetFrame = Math.round(Number(frame));
+    const blurs = [];
+    for (const n of allNotes) {
+      if (!n || !Array.isArray(n.strokes) || n.strokes.length === 0) continue;
+      if (n.frame === null || n.frame === undefined || !Number.isFinite(Number(n.frame))) continue;
+      const startF = Math.round(Number(n.frame));
+      const hasEnd = n.endFrame !== null && n.endFrame !== undefined && Number.isFinite(Number(n.endFrame));
+      const endF = hasEnd ? Math.round(Number(n.endFrame)) : null;
+      const covers =
+        startF === targetFrame ||
+        (endF !== null && endF >= startF && targetFrame >= startF && targetFrame <= endF);
+      if (!covers) continue;
+      for (const s of n.strokes) {
+        if (s && s.tool === 'blur') {
+          blurs.push(s);
+        }
+      }
+    }
+    return blurs;
+  }
+
+  function planNoteCapture(n, allSessionNotes, shotMode, includeUnredactedClean) {
+    const ownStrokes = Array.isArray(n && n.strokes) ? n.strokes : [];
+    const ownBlurStrokes = ownStrokes.filter((s) => s && s.tool === 'blur');
+    const ownNonBlurStrokes = ownStrokes.filter((s) => s && s.tool !== 'blur');
+    const hasOwnStrokes = ownBlurStrokes.length > 0 || ownNonBlurStrokes.length > 0;
+    const isRange = n && n.endFrame !== null && n.endFrame !== undefined && n.endFrame > n.frame;
+
+    const frameBlurs = !includeUnredactedClean
+      ? collectRedactionBlursForFrame(allSessionNotes, n.frame)
+      : [];
+    const endFrameBlurs =
+      isRange && !includeUnredactedClean
+        ? collectRedactionBlursForFrame(allSessionNotes, n.endFrame)
+        : [];
+
+    const redactClean = frameBlurs.length > 0 && !includeUnredactedClean;
+    const redactedOnly = redactClean && ownNonBlurStrokes.length === 0;
+
+    const wantClean = shotMode !== 'none' && (shotMode === 'all' || (shotMode === 'drawn' && hasOwnStrokes));
+    const wantAnnotated = shotMode !== 'none' && hasOwnStrokes && !redactedOnly;
+    const wantEnd = shotMode !== 'none' && isRange && (shotMode === 'all' || (shotMode === 'drawn' && hasOwnStrokes));
+
+    let annotatedStrokes = ownStrokes;
+    if (wantAnnotated && redactClean) {
+      const ownSet = new Set(ownStrokes);
+      const siblingBlurs = frameBlurs.filter((b) => !ownSet.has(b));
+      if (siblingBlurs.length > 0) {
+        annotatedStrokes = siblingBlurs.concat(ownStrokes);
+      }
+    }
+
+    return {
+      hasOwnStrokes,
+      isRange,
+      frameBlurs,
+      endFrameBlurs,
+      redactClean,
+      redactedOnly,
+      wantClean,
+      wantAnnotated,
+      wantEnd,
+      annotatedStrokes,
+    };
   }
 
   function escapeXml(str) {
@@ -519,7 +600,7 @@
           ...singleNote,
           text: sanitizeEdlAscii(singleNote && singleNote.text ? singleNote.text : ''),
         };
-        shortMarkerName = sanitizeEdlAscii(buildScannableMarkerTitle(singleNum, edlCleanNote, simple, 56));
+        shortMarkerName = sanitizeEdlAscii(buildScannableMarkerTitle(singleNum, edlCleanNote, simple, 64));
       } else {
         const firstNum = String(group.items[0].idx + 1).padStart(padWidth, '0');
         const lastNum = String(group.items[group.items.length - 1].idx + 1).padStart(padWidth, '0');
@@ -577,12 +658,19 @@
       const outFrame = isRange ? Math.round(n.endFrame) + 1 : -1;
 
       const color = noteMarkerColor(n, simple);
-      const markerName = buildScannableMarkerTitle(num, n, simple, 56);
+      const markerName = buildScannableMarkerTitle(num, n, simple, 72);
+      const prioLabel = simple
+        ? noteEasyKind(n) === 'praise'
+          ? 'Praise'
+          : 'Change'
+        : (Cutmark.PRIORITY_MAP[n.priority] || Cutmark.PRIORITY_MAP.should).label;
+      const catLabel =
+        n.category && n.category !== 'other'
+          ? n.category[0].toUpperCase() + n.category.slice(1)
+          : '';
+      const headerTag = catLabel ? `[${prioLabel} · ${catLabel}]` : `[${prioLabel}]`;
 
-      const commentParts = [];
-      if (n.category && n.category !== 'other') {
-        commentParts.push(`[${n.category[0].toUpperCase() + n.category.slice(1)}]`);
-      }
+      const commentParts = [headerTag];
       const cleanAuthor = typeof n.author === 'string' ? sanitizeLine(n.author) : '';
       const noteBody = n.text ? String(n.text) : '(drawing only)';
       commentParts.push(cleanAuthor ? `(${cleanAuthor}) ${noteBody}` : noteBody);
@@ -685,16 +773,11 @@
       '                </video>',
       '              </media>',
       '            </file>',
-    ];
-
-    appendXmlMarkers(lines, '            ');
-
-    lines.push(
       '          </clipitem>',
       '        </track>',
       '      </video>',
       '    </media>',
-    );
+    ];
 
     appendXmlMarkers(lines, '    ');
 
@@ -812,12 +895,19 @@
       const markerStartStr = fcpxmlFramesToTime(offsetFrames + startFrame, rate);
       const markerDurStr = fcpxmlFramesToTime(durationFrames, rate);
 
-      const markerValue = buildScannableMarkerTitle(num, n, simple, 56);
+      const markerValue = buildScannableMarkerTitle(num, n, simple, 72);
+      const prioLabel = simple
+        ? noteEasyKind(n) === 'praise'
+          ? 'Praise'
+          : 'Change'
+        : (Cutmark.PRIORITY_MAP[n.priority] || Cutmark.PRIORITY_MAP.should).label;
+      const catLabel =
+        n.category && n.category !== 'other'
+          ? n.category[0].toUpperCase() + n.category.slice(1)
+          : '';
+      const headerTag = catLabel ? `[${prioLabel} · ${catLabel}]` : `[${prioLabel}]`;
 
-      const noteParts = [];
-      if (n.category && n.category !== 'other') {
-        noteParts.push(`[${n.category[0].toUpperCase() + n.category.slice(1)}]`);
-      }
+      const noteParts = [headerTag];
       const cleanAuthor = typeof n.author === 'string' ? sanitizeLine(n.author) : '';
       if (cleanAuthor) {
         noteParts.push(`(${cleanAuthor})`);
@@ -1241,6 +1331,8 @@
       }
     };
 
+    const isEasyExport = uiMode === 'easy';
+
     const noteCardsHtml = notes
       .map((n, idx) => {
         const num = String(idx + 1).padStart(padWidth, '0');
@@ -1269,21 +1361,15 @@
         const cleanAuthor = typeof n.author === 'string' ? n.author.trim() : '';
 
         const toneClass = primaryTagTone(n);
-        const tagParts = [];
-        if (simple) {
-          tagParts.push(noteEasyKind(n) === 'praise' ? 'Praise' : 'Change');
-        } else {
-          const prio = (Cutmark.PRIORITY_MAP[n.priority] || Cutmark.PRIORITY_MAP.should).label;
-          tagParts.push(prio);
-        }
-        if (n.category && n.category !== 'other') {
-          tagParts.push(n.category[0].toUpperCase() + n.category.slice(1));
-        }
-        const authorTagHtml = cleanAuthor ? `<span class="tag tag-author">${escapeHtml(cleanAuthor)}</span>` : '';
-        const tagsHtml =
-          tagParts
-            .map((t, i) => `<span class="tag ${i === 0 ? `tag-primary ${toneClass}` : ''}">${escapeHtml(t)}</span>`)
-            .join('') + authorTagHtml;
+        const primaryLabel = simple
+          ? noteEasyKind(n) === 'praise'
+            ? 'Praise'
+            : 'Change'
+          : (Cutmark.PRIORITY_MAP[n.priority] || Cutmark.PRIORITY_MAP.should).label;
+        const catLabel = n.category && n.category !== 'other' ? n.category[0].toUpperCase() + n.category.slice(1) : '';
+        const catHtml = catLabel ? `<span class="tag-cat">${escapeHtml(catLabel)}</span>` : '';
+        const authorTagHtml = cleanAuthor ? `<span class="tag-author">${escapeHtml(cleanAuthor)}</span>` : '';
+        const tagsHtml = `<span class="tag tag-primary ${toneClass}">${escapeHtml(primaryLabel)}</span>${catHtml}${authorTagHtml}`;
 
         const files = frameManifest ? frameManifest.get(n.id) : null;
         const hasMedia = Boolean(files && (files.annotated || files.clean || files.end));
@@ -1302,10 +1388,10 @@
               : 'Clean frame';
           const endLabel = `Range end (${endTc})${files.endRedacted ? ' · redacted' : ''}`;
           const endImgHtml = files.end
-            ? `<figure class="frame-fig"><img class="zoomable-img" src="${escapeHtml(files.end)}" alt="Range end frame" data-caption="#${num} · ${escapeHtml(endLabel)}"><figcaption><span>${escapeHtml(endLabel)}</span></figcaption></figure>`
+            ? `<figure class="frame-fig frame-box"><img class="zoomable-img" src="${escapeHtml(files.end)}" alt="Range end frame" data-caption="#${num} · ${escapeHtml(endLabel)}"><figcaption><span>${escapeHtml(endLabel)}</span></figcaption></figure>`
             : '';
           mediaHtml = `<div class="note-media${files.end ? '' : ' is-single'}">
-            <figure class="frame-fig">
+            <figure class="frame-fig frame-box">
               <img class="main-img zoomable-img" src="${escapeHtml(primaryImg)}" alt="Frame at ${escapeHtml(startTc)}" data-caption="#${num} · ${escapeHtml(tcDisplay)}">
               <figcaption><span>${mainFigLabel}</span>${toggleBtn}</figcaption>
             </figure>
@@ -1346,20 +1432,27 @@
           ${replyFormHtml}
           ${mediaHtml}`;
 
+        const leftCheckHtml = isEasyExport
+          ? `<label class="note-check" title="Mark as addressed"><input class="note-check-input studio-check" type="checkbox" data-note-id="${escapeHtml(noteKey)}" aria-label="Mark note #${num} as addressed"></label>`
+          : '';
+        const statusSelectHtml = isEasyExport
+          ? ''
+          : `<select class="status-select studio-select" data-note-id="${escapeHtml(noteKey)}" aria-label="Status for note #${num}">
+                <option value="open"${initialStatus === 'open' ? ' selected' : ''}>Open</option>
+                <option value="resolved"${initialStatus === 'resolved' ? ' selected' : ''}>Addressed</option>
+                <option value="skipped"${initialStatus === 'skipped' ? ' selected' : ''}>Skipped</option>
+              </select>`;
+
         return `<article class="note" data-note-id="${escapeHtml(noteKey)}" data-initial-status="${escapeHtml(initialStatus)}" data-priority="${escapeHtml(notePriority)}" data-category="${escapeHtml(noteCategory)}" data-author="${escapeHtml(cleanAuthor)}">
           <header class="note-head">
-            <label class="note-check" title="Mark as addressed"><input class="note-check-input studio-check" type="checkbox" data-note-id="${escapeHtml(noteKey)}" aria-label="Mark note #${num} as addressed"></label>
+            ${leftCheckHtml}
             <span class="note-dot" style="background:${badgeColor}" aria-hidden="true"></span>
             <span class="num">#${num}</span>
             <button class="tc" type="button" data-tc="${escapeHtml(tcDisplay)}" data-smpte-tc="${escapeHtml(smpteTc)}" title="Click to copy NLE timecode (${escapeHtml(smpteTc)})">${escapeHtml(tcDisplay)}</button>
             <span class="frame-meta">${escapeHtml(frameMeta)}</span>
             <div class="note-head-right">
               <div class="tags">${tagsHtml}</div>
-              <select class="status-select studio-select" data-note-id="${escapeHtml(noteKey)}" aria-label="Status for note #${num}">
-                <option value="open"${initialStatus === 'open' ? ' selected' : ''}>Open</option>
-                <option value="resolved"${initialStatus === 'resolved' ? ' selected' : ''}>Addressed</option>
-                <option value="skipped"${initialStatus === 'skipped' ? ' selected' : ''}>Skipped</option>
-              </select>
+              ${statusSelectHtml}
               <button class="btn-reply-toggle" type="button" data-note-id="${escapeHtml(noteKey)}" aria-expanded="false">Reply</button>
             </div>
           </header>
@@ -1469,8 +1562,9 @@
   header.top { padding-bottom: 18px; border-bottom: 1px solid rgba(255, 255, 255, 0.08); margin-bottom: 18px; }
   .top-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px 16px; flex-wrap: wrap; margin-bottom: 10px; }
   .top-title { min-width: 0; }
-  .top-actions { display: inline-flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-left: auto; }
-  .download-hint { margin-top: 8px; font-size: 12px; color: #7ae5d7; }
+  .top-actions { display: inline-flex; align-items: center; gap: 12px; flex-wrap: wrap; margin-left: auto; }
+  .download-hint { margin-top: 8px; font-size: 12px; color: #9ea5b1; }
+  .download-hint.is-saved { color: #7ae5d7; }
   .download-hint[hidden] { display: none; }
   .eyebrow { font-size: 11px; font-weight: 600; letter-spacing: 0.08em; text-transform: uppercase; color: #2eb8a6; margin-bottom: 4px; }
   h1 { margin: 0 0 6px; font-family: "Bahnschrift", "DIN Alternate", system-ui, sans-serif; font-size: 24px; font-weight: 600; letter-spacing: -0.01em; color: #eeece6; }
@@ -1482,7 +1576,7 @@
   .spec-strip { display: inline-flex; align-items: center; font-family: "Cascadia Mono", Consolas, monospace; font-size: 11.5px; color: #cfd3da; background: rgba(255, 255, 255, 0.04); border: 1px solid rgba(255, 255, 255, 0.08); border-radius: 4px; overflow: hidden; }
   .spec-item { padding: 2px 8px; border-right: 1px solid rgba(255, 255, 255, 0.08); }
   .spec-item:last-child { border-right: none; }
-  .check-progress { display: inline-flex; align-items: center; gap: 7px; height: 28px; font-family: "Cascadia Mono", Consolas, monospace; font-size: 12px; color: #cfd3da; background: rgba(255, 255, 255, 0.04); border: 1px solid rgba(255, 255, 255, 0.10); padding: 0 9px; border-radius: 4px; white-space: nowrap; }
+  .check-progress { display: inline-flex; align-items: center; gap: 7px; height: 28px; font-family: "Cascadia Mono", Consolas, monospace; font-size: 12px; color: #b6bdc8; background: transparent; border: none; padding: 0 4px; white-space: nowrap; }
   .prog-dot { width: 6px; height: 6px; border-radius: 50%; background: #2eb8a6; flex-shrink: 0; display: inline-block; }
   .studio-select { appearance: none; -webkit-appearance: none; background-color: #14161a; background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='10' viewBox='0 0 12 12' fill='none' stroke='%23a9b0bc' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpolyline points='3 4.5 6 7.5 9 4.5'/%3E%3C/svg%3E"); background-repeat: no-repeat; background-position: right 7px center; background-size: 10px 10px; padding-right: 22px; }
   .studio-select option { background: #1a1d22; color: #eeece6; }
@@ -1498,44 +1592,50 @@
   .review-select { height: 28px; max-width: 112px; border: 1px solid rgba(255, 255, 255, 0.14); border-radius: 3px; color: #cfd3da; font-size: 12px; padding: 0 22px 0 7px; cursor: pointer; outline: none; text-overflow: ellipsis; }
   .review-select:hover, .review-select:focus { border-color: rgba(46, 184, 166, 0.55); }
   .toolbar-right { display: inline-flex; flex-wrap: nowrap; align-items: center; gap: 8px; margin-left: auto; flex-shrink: 0; }
-  .author-field { display: inline-flex; align-items: center; gap: 5px; font-size: 11.5px; color: #9ea5b1; }
+  .author-field { display: inline-flex; align-items: center; gap: 6px; font-size: 11.5px; color: #9ea5b1; }
   .author-label { white-space: nowrap; }
-  .author-input { height: 28px; width: 96px; background: #14161a; border: 1px solid rgba(255, 255, 255, 0.14); border-radius: 3px; color: #eeece6; font-size: 12px; padding: 0 7px; outline: none; }
+  .author-input { height: 28px; width: 148px; background: #14161a; border: 1px solid rgba(255, 255, 255, 0.14); border-radius: 3px; color: #eeece6; font-size: 12px; padding: 0 8px; outline: none; }
   .author-input::placeholder { color: #8b93a2; opacity: 1; }
   .author-input:focus { border-color: rgba(46, 184, 166, 0.6); }
   .triage-hint { display: inline-flex; align-items: center; gap: 3px; font-family: "Cascadia Mono", Consolas, monospace; font-size: 10.5px; color: #8b93a2; white-space: nowrap; }
   .triage-hint kbd { font-family: inherit; font-size: 10px; line-height: 1; padding: 2px 4px; background: #14161a; border: 1px solid rgba(255, 255, 255, 0.14); border-radius: 3px; color: #b6bdc8; }
-  .btn-download-json { appearance: none; display: inline-flex; align-items: center; height: 28px; border: 1px solid rgba(255, 255, 255, 0.14); background: #22262e; color: #eeece6; font-size: 12px; font-weight: 500; padding: 0 11px; border-radius: 4px; cursor: pointer; white-space: nowrap; transition: border-color 0.12s ease, background 0.12s ease, color 0.12s ease; }
-  .btn-download-json:hover { border-color: #2eb8a6; background: #282d36; }
-  .btn-download-json.has-edits { background: #2eb8a6; border-color: #2eb8a6; color: #0b0d10; font-weight: 600; }
-  .btn-download-json.has-edits:hover { background: #38c9b7; border-color: #38c9b7; color: #0b0d10; }
+  .btn-download-json { appearance: none; display: inline-flex; align-items: center; gap: 6px; height: 30px; border: 1px solid rgba(238, 236, 230, 0.28); background: #262930; color: #eeece6; font-size: 12px; font-weight: 600; padding: 0 12px; border-radius: 5px; cursor: pointer; white-space: nowrap; box-shadow: 0 1px 2px rgba(0, 0, 0, 0.35), inset 0 1px 0 rgba(255, 255, 255, 0.06); transition: border-color 0.12s ease, background 0.12s ease, color 0.12s ease, box-shadow 0.12s ease; }
+  .btn-download-json:hover { border-color: rgba(238, 236, 230, 0.55); background: #2f333c; }
+  .btn-download-json.has-edits { background: #eeece6; border-color: #eeece6; color: #111317; font-weight: 600; box-shadow: 0 2px 8px rgba(0, 0, 0, 0.35); }
+  .btn-download-json.has-edits:hover { background: #ffffff; border-color: #ffffff; color: #0b0d10; }
+  .btn-download-icon { flex-shrink: 0; }
   .general { background: #1a1d22; border: 1px solid rgba(255, 255, 255, 0.08); padding: 14px 16px; border-radius: 4px; margin-bottom: 18px; }
   .general.is-empty:not(.has-general-replies):not(.is-composing) { padding: 8px 14px; background: rgba(255, 255, 255, 0.02); }
   .general-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
   .general h2 { margin: 0; font-size: 12.5px; color: #a9b0bc; font-weight: 600; }
   .general-text { margin: 6px 0 0; white-space: pre-wrap; }
   .general-replies { margin-top: 8px; }
-  .note { background: #1a1d22; border: 1px solid rgba(255, 255, 255, 0.08); border-radius: 4px; padding: 14px 16px; margin-bottom: 14px; break-inside: avoid; transition: border-color 0.12s ease, box-shadow 0.12s ease; }
+  .note { background: #1a1d22; border: 1px solid rgba(255, 255, 255, 0.08); border-radius: 4px; padding: 14px 16px; margin-bottom: 14px; break-inside: avoid; transition: border-color 0.12s ease, box-shadow 0.12s ease, opacity 0.12s ease; }
   .note.is-hidden { display: none; }
   .note.is-focused { border-color: rgba(46, 184, 166, 0.55); box-shadow: 0 0 0 1px rgba(46, 184, 166, 0.22); }
+  .note.is-checked { border-left: 3px solid #2eb8a6; }
+  .note.is-checked .note-dot { background: #2eb8a6 !important; box-shadow: 0 0 0 2px rgba(46, 184, 166, 0.25); }
   .note.is-checked .note-text { text-decoration: line-through; color: #858d9c; }
+  .note.is-skipped { border-left: 3px solid rgba(255, 255, 255, 0.18); opacity: 0.85; }
+  .note.is-skipped .note-dot { opacity: 0.45; }
   .note.is-skipped .note-text { color: #858d9c; }
   .note-head { display: flex; align-items: center; flex-wrap: wrap; gap: 9px; margin-bottom: 8px; }
-  .note-head-right { margin-left: auto; display: inline-flex; align-items: center; flex-wrap: wrap; gap: 6px; }
+  .note-head-right { margin-left: auto; display: inline-flex; align-items: center; flex-wrap: wrap; gap: 8px; }
   .note-check { display: inline-flex; align-items: center; cursor: pointer; }
   .studio-check { appearance: none; -webkit-appearance: none; flex-shrink: 0; width: 15px; height: 15px; margin: 0; background: #14161a; border: 1.5px solid rgba(255, 255, 255, 0.24); border-radius: 3px; cursor: pointer; position: relative; display: inline-grid; place-content: center; transition: border-color 0.1s ease, background-color 0.1s ease; }
   .studio-check:hover { border-color: rgba(255, 255, 255, 0.45); }
   .studio-check:checked { border-color: rgba(238, 236, 230, 0.68); background-color: rgba(238, 236, 230, 0.16); background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12' fill='none' stroke='%23eeece6' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpolyline points='2.25 6.25 4.75 8.75 9.75 3.25'/%3E%3C/svg%3E"); background-repeat: no-repeat; background-position: center; background-size: 11px 11px; }
   .note-dot { width: 8px; height: 8px; border-radius: 50%; flex-shrink: 0; display: inline-block; }
   .num { font-family: "Cascadia Mono", Consolas, monospace; font-size: 12px; color: #7e8694; }
-  .tc { font-family: "Cascadia Mono", Consolas, monospace; font-size: 13px; font-weight: 600; color: #eeece6; background: rgba(255, 255, 255, 0.04); border: 1px solid rgba(255, 255, 255, 0.08); border-radius: 3px; padding: 1px 7px; cursor: pointer; line-height: 1.4; transition: border-color 0.12s ease, background 0.12s ease, color 0.12s ease; }
-  .tc:hover { border-color: rgba(46, 184, 166, 0.55); background: rgba(46, 184, 166, 0.1); }
+  .tc { font-family: "Cascadia Mono", Consolas, monospace; font-size: 13px; font-weight: 600; color: #eeece6; background: transparent; border: 1px solid transparent; border-radius: 3px; padding: 1px 5px; margin-left: -5px; cursor: pointer; line-height: 1.4; transition: border-color 0.12s ease, background 0.12s ease, color 0.12s ease; }
+  .tc:hover, .tc:focus-visible { border-color: rgba(255, 255, 255, 0.14); background: rgba(255, 255, 255, 0.06); outline: none; }
   .tc.is-copied { border-color: #2eb8a6; background: rgba(46, 184, 166, 0.18); color: #7ae5d7; }
   .frame-meta { font-family: "Cascadia Mono", Consolas, monospace; font-size: 11.5px; color: #8c93a0; }
-  .tags { display: inline-flex; align-items: center; gap: 6px; }
+  .tags { display: inline-flex; align-items: center; gap: 7px; }
   .tag { display: inline-flex; align-items: center; height: 22px; font-size: 11.5px; padding: 0 7px; border-radius: 3px; background: rgba(255, 255, 255, 0.06); border: 1px solid rgba(255, 255, 255, 0.08); color: #c4c9d1; }
   .tag-primary { font-weight: 600; }
-  .tag-author { color: #eeece6; background: rgba(255, 255, 255, 0.08); border-color: rgba(255, 255, 255, 0.14); }
+  .tag-cat { font-size: 11.5px; color: #8c93a0; }
+  .tag-author { font-size: 11.5px; color: #a9b0bc; }
   .tag-must { color: #f48787; background: rgba(224, 82, 82, 0.14); border-color: rgba(224, 82, 82, 0.3); }
   .tag-should { color: #f0bc65; background: rgba(227, 160, 56, 0.14); border-color: rgba(227, 160, 56, 0.3); }
   .tag-nice { color: #7cc0f5; background: rgba(86, 168, 232, 0.14); border-color: rgba(86, 168, 232, 0.3); }
@@ -1570,14 +1670,15 @@
   .note-content { min-width: 0; }
   .note-media { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 12px; margin-top: 12px; }
   .note-split .note-media { margin-top: 0; }
-  .note-media.is-single { grid-template-columns: auto; justify-content: start; max-width: none; }
+  .note-media.is-single { grid-template-columns: 1fr; justify-content: start; max-width: none; }
   .frame-fig { margin: 0; background: #0b0c0f; border: 1px solid rgba(255, 255, 255, 0.08); border-radius: 4px; overflow: hidden; }
   .frame-fig img { display: block; width: 100%; height: auto; cursor: zoom-in; }
-  .note-media.is-single .frame-fig { width: fit-content; min-width: 240px; max-width: 100%; margin: 0; }
-  .note-media.is-single .frame-fig img { max-height: 280px; width: auto; max-width: 100%; margin: 0 auto; display: block; object-fit: contain; }
-  @media (min-width: 760px) {
-    .note-split { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 16px; align-items: start; margin-top: 10px; }
-    .note-media.is-single .frame-fig { width: fit-content; min-width: 240px; max-width: 440px; margin: 0; }
+  .note-media.is-single .frame-fig { width: 100%; max-width: 100%; margin: 0; }
+  .note-media.is-single .frame-fig img,
+  .note-split .frame-box img { max-height: 205px; width: 100%; margin: 0 auto; display: block; object-fit: contain; background: #08090c; }
+  @media (min-width: 720px) {
+    .note-split { display: grid; grid-template-columns: minmax(280px, 340px) minmax(0, 1fr); gap: 14px; align-items: start; margin-top: 10px; }
+    .note-split .note-media.is-single .frame-fig { width: 100%; max-width: 340px; margin: 0; }
   }
   .frame-fig figcaption { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 6px 10px; font-size: 11.5px; color: #9ea5b1; background: #14161a; border-top: 1px solid rgba(255, 255, 255, 0.08); }
   .img-toggle { border: 1px solid rgba(255, 255, 255, 0.14); background: #22262e; color: #eeece6; border-radius: 3px; padding: 2px 8px; font-size: 11px; cursor: pointer; }
@@ -1605,8 +1706,9 @@
     .note.is-checked .note-text, .note.is-skipped .note-text { color: #444; }
     .tc { background: transparent; border: none; padding: 0; color: #111; }
     .spec-strip, .subtitle code, .general h2, .replies, .reply, .draw-meta, .tag, .tag-primary { color: #111; }
-    .tag, .spec-strip, .check-progress { background: #eee; border-color: #ccc; color: #111; }
-    .meta, .subtitle, .frame-meta, .num { color: #555; }
+    .tag, .spec-strip { background: #eee; border-color: #ccc; color: #111; }
+    .check-progress { background: transparent; border: none; color: #111; }
+    .meta, .subtitle, .frame-meta, .num, .tag-cat, .tag-author { color: #555; }
   }
 </style>
 </head>
@@ -1623,7 +1725,7 @@
             ? `<span id="progress-badge" class="check-progress" aria-live="polite"><span class="prog-dot" aria-hidden="true"></span><span id="progress-text">${initialResolvedCount} / ${notes.length} addressed</span></span>`
             : ''
         }
-        <button id="btn-download-json" class="btn-download-json" type="button">Download updated session.json</button>
+        <button id="btn-download-json" class="btn-download-json" type="button"><svg class="btn-download-icon" viewBox="0 0 14 14" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M7 2.2v6.6M4.3 6.3 7 9l2.7-2.7M2.5 11.5h9"/></svg><span id="download-btn-label">Save replies to send back</span></button>
       </div>
     </div>
     <div class="meta">
@@ -1632,11 +1734,11 @@
       <span>Exported ${escapeHtml(formatExportTimestampShort(exportedAt))}</span>
       ${
         notes.length
-          ? '<span class="triage-hint" title="Keyboard triage: J/K navigate · Space done · S skip · R reply · Y copy TC · Esc close"><kbd>J</kbd>/<kbd>K</kbd> nav · <kbd>Space</kbd> done</span>'
+          ? '<span class="triage-hint" title="Keyboard triage: J/K or ↑/↓ navigate · Space done · Enter zoom · S skip · R reply · Y copy TC · Esc close"><kbd>J</kbd>/<kbd>K</kbd> or <kbd>↑</kbd>/<kbd>↓</kbd> nav · <kbd>Space</kbd> done · <kbd>Enter</kbd> zoom</span>'
           : ''
       }
     </div>
-    <div id="download-hint" class="download-hint" hidden>Saved — send this file back or drop it onto Cutmark to merge.</div>
+    <div id="download-hint" class="download-hint" hidden>Downloads a small reply file — email or drop it back into Cutmark</div>
   </header>
   ${
     notes.length
@@ -1654,8 +1756,8 @@
     </div>
     <div class="toolbar-right">
       <label class="author-field" title="Name attached to your replies">
-        <span class="author-label">Your name</span>
-        <input id="editor-author-input" class="author-input" type="text" value="" placeholder="Your name" maxlength="40" aria-label="Your name for replies">
+        <span class="author-label">Reviewer</span>
+        <input id="editor-author-input" class="author-input" type="text" value="" placeholder="Your name (optional)" maxlength="40" aria-label="Reviewer name for replies">
       </label>
     </div>
   </div>`
@@ -1713,6 +1815,7 @@
   var lightboxToggleBtn = document.getElementById('review-lightbox-toggle');
   var lightboxClose = document.getElementById('review-lightbox-close');
   var downloadBtn = document.getElementById('btn-download-json');
+  var downloadBtnLabel = document.getElementById('download-btn-label');
   var downloadHintEl = document.getElementById('download-hint');
   var authorInput = document.getElementById('editor-author-input');
   var searchInput = document.getElementById('review-search-input');
@@ -1790,11 +1893,10 @@
   function markUnsaved() {
     hasUnsavedChanges = true;
     downloadedJustNow = false;
-    if (downloadBtn) {
-      downloadBtn.textContent = 'Download updated session.json';
-    }
-    if (downloadHintEl) {
-      downloadHintEl.hidden = true;
+    if (downloadBtnLabel) {
+      downloadBtnLabel.textContent = 'Save replies to send back';
+    } else if (downloadBtn) {
+      downloadBtn.textContent = 'Save replies to send back';
     }
   }
 
@@ -2055,12 +2157,28 @@
   }
 
   function syncHasEditsUi() {
-    if (!downloadBtn) return;
-    if (downloadedJustNow && !hasUnsavedChanges) {
-      downloadBtn.classList.remove('has-edits');
-      return;
+    var dirty = hasLocalEdits();
+    if (downloadBtn) {
+      if (downloadedJustNow && !hasUnsavedChanges) {
+        downloadBtn.classList.remove('has-edits');
+      } else {
+        downloadBtn.classList.toggle('has-edits', dirty);
+      }
     }
-    downloadBtn.classList.toggle('has-edits', hasLocalEdits());
+    if (downloadHintEl) {
+      if (downloadedJustNow && !hasUnsavedChanges) {
+        downloadHintEl.textContent = 'Saved \u2014 email this reply file back or drop it into Cutmark to merge.';
+        downloadHintEl.classList.add('is-saved');
+        downloadHintEl.hidden = false;
+      } else if (dirty) {
+        downloadHintEl.textContent = 'Downloads a small reply file \u2014 email or drop it back into Cutmark';
+        downloadHintEl.classList.remove('is-saved');
+        downloadHintEl.hidden = false;
+      } else {
+        downloadHintEl.classList.remove('is-saved');
+        downloadHintEl.hidden = true;
+      }
+    }
   }
 
   function syncChecksUi() {
@@ -2369,13 +2487,12 @@
       }, 30000);
       hasUnsavedChanges = false;
       downloadedJustNow = true;
-      if (downloadBtn) {
-        downloadBtn.textContent = 'Downloaded \u2713';
-        downloadBtn.classList.remove('has-edits');
+      if (downloadBtnLabel) {
+        downloadBtnLabel.textContent = 'Reply file saved \u2713';
+      } else if (downloadBtn) {
+        downloadBtn.textContent = 'Reply file saved \u2713';
       }
-      if (downloadHintEl) {
-        downloadHintEl.hidden = false;
-      }
+      syncHasEditsUi();
     } catch (e) {}
   }
 
@@ -2437,18 +2554,21 @@
   if (priorityFilterEl) {
     priorityFilterEl.addEventListener('change', function () {
       activePriority = priorityFilterEl.value || 'all';
+      priorityFilterEl.blur();
       syncChecksUi();
     });
   }
   if (categoryFilterEl) {
     categoryFilterEl.addEventListener('change', function () {
       activeCategory = categoryFilterEl.value || 'all';
+      categoryFilterEl.blur();
       syncChecksUi();
     });
   }
   if (authorFilterEl) {
     authorFilterEl.addEventListener('change', function () {
       activeAuthor = authorFilterEl.value || 'all';
+      authorFilterEl.blur();
       syncChecksUi();
     });
   }
@@ -2543,17 +2663,42 @@
     }
     if (e.metaKey || e.ctrlKey || e.altKey) return;
 
+    function isEditableTarget(el) {
+      if (!el) return false;
+      if (el.isContentEditable) return true;
+      var elTag = el.tagName ? el.tagName.toUpperCase() : '';
+      if (elTag === 'TEXTAREA') return true;
+      if (elTag === 'INPUT') {
+        var inpType = String(el.type || 'text').toLowerCase();
+        return (
+          inpType !== 'checkbox' &&
+          inpType !== 'radio' &&
+          inpType !== 'button' &&
+          inpType !== 'submit' &&
+          inpType !== 'reset' &&
+          inpType !== 'range' &&
+          inpType !== 'color'
+        );
+      }
+      return false;
+    }
+
     var tag = active && active.tagName ? active.tagName.toUpperCase() : '';
-    var inEditable = Boolean(
-      active && (active.isContentEditable || tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT')
-    );
-    if (inEditable) return;
+    if (isEditableTarget(active)) return;
 
     var key = e.key;
-    if (key === 'j' || key === 'J' || key === 'k' || key === 'K') {
+    // Allow J / K card navigation even when a status/filter <select> holds focus (blurring it cleanly), while preserving native Arrow/Space/Enter on <select>
+    if (tag === 'SELECT') {
+      if (key !== 'j' && key !== 'J' && key !== 'k' && key !== 'K') return;
+      if (typeof active.blur === 'function') active.blur();
+    }
+    if (key === 'j' || key === 'J' || key === 'k' || key === 'K' || key === 'ArrowDown' || key === 'ArrowUp') {
       var visible = getVisibleCards();
       if (!visible.length) return;
       e.preventDefault();
+      if (active && tag === 'INPUT' && typeof active.blur === 'function') {
+        active.blur();
+      }
       var curIdx = -1;
       for (var i = 0; i < visible.length; i++) {
         if (visible[i].getAttribute('data-note-id') === focusedNoteId) {
@@ -2562,7 +2707,7 @@
         }
       }
       var nextIdx;
-      if (key === 'j' || key === 'J') {
+      if (key === 'j' || key === 'J' || key === 'ArrowDown') {
         nextIdx = curIdx === -1 ? 0 : Math.min(visible.length - 1, curIdx + 1);
       } else {
         nextIdx = curIdx === -1 ? visible.length - 1 : Math.max(0, curIdx - 1);
@@ -2571,8 +2716,27 @@
       return;
     }
 
+    if (key === 'Enter' && tag !== 'BUTTON' && tag !== 'A' && tag !== 'INPUT' && tag !== 'SELECT') {
+      var enterCard = getFocusedVisibleCard();
+      if (!enterCard) return;
+      var enterImg = enterCard.querySelector('.zoomable-img');
+      if (enterImg) {
+        e.preventDefault();
+        openLightbox(enterImg);
+      }
+      return;
+    }
+
     if (key === ' ' && tag !== 'BUTTON' && tag !== 'A') {
       var spaceCard = getFocusedVisibleCard();
+      if (!spaceCard && active && active.closest) {
+        spaceCard = active.closest('.note');
+        if (spaceCard && !spaceCard.classList.contains('is-hidden')) {
+          setFocusedCard(spaceCard, false);
+        } else {
+          spaceCard = null;
+        }
+      }
       if (!spaceCard) return;
       e.preventDefault();
       var curSt = hasOwn.call(statusMap, focusedNoteId) ? normalizeStatus(statusMap[focusedNoteId]) : 'open';
@@ -2623,6 +2787,7 @@
       var sCard = sel.closest('.note');
       if (sCard) setFocusedCard(sCard, false);
       setNoteStatus(sid, sel.value);
+      sel.blur();
       return;
     }
 
@@ -3005,12 +3170,143 @@
       );
     }
 
+    _getDirectMarkerTcBtn() {
+      return (
+        this.el.directMarkerTcBtn ||
+        (typeof document !== 'undefined' && typeof document.getElementById === 'function'
+          ? document.getElementById('btn-direct-marker-tc')
+          : null)
+      );
+    }
+
+    _getAdvancedDetails() {
+      if (this.el.advancedDetails) return this.el.advancedDetails;
+      if (this.el.customizeBody && typeof this.el.customizeBody.closest === 'function') {
+        const closestDetails = this.el.customizeBody.closest('details');
+        if (closestDetails) return closestDetails;
+      }
+      if (this.el.backdrop && typeof this.el.backdrop.querySelector === 'function') {
+        return (
+          this.el.backdrop.querySelector(
+            'details.customize-section, details#export-customize-details, .customize-section',
+          ) || null
+        );
+      }
+      return null;
+    }
+
+    _syncDirectMarkerTcBtn(fps) {
+      const btn = this._getDirectMarkerTcBtn();
+      if (!btn) return;
+      const effectiveFps =
+        Number(fps) > 0
+          ? Number(fps)
+          : (() => {
+              const ctx = this.onGetExportContext ? this.onGetExportContext() : null;
+              return (ctx && ctx.meta && ctx.meta.fps) || 30;
+            })();
+      const tc = this._getEffectiveTimecodeSettings(effectiveFps);
+      btn.textContent = `Start ${tc.startTc}${tc.dropFrame ? ' DF' : ''} · Change`;
+    }
+
+    _openCustomizeAndFocusStartTc() {
+      const detailsEl = this._getAdvancedDetails();
+      if (detailsEl && 'open' in detailsEl) {
+        detailsEl.open = true;
+      }
+      if (this.el.customizeBody && this.el.customizeBody.classList) {
+        this.el.customizeBody.classList.remove('hidden');
+      }
+      if (this.el.btnCustomizeToggle && typeof this.el.btnCustomizeToggle.setAttribute === 'function') {
+        this.el.btnCustomizeToggle.setAttribute('aria-expanded', 'true');
+      }
+      const customVisible = Boolean(
+        this.el.startTcCustomInput &&
+          this.el.startTcCustomInput.classList &&
+          !this.el.startTcCustomInput.classList.contains('hidden'),
+      );
+      const target =
+        (customVisible && this.el.startTcCustomInput) ||
+        this.el.startTcInput ||
+        this.el.startTcSelect ||
+        this.el.startTcCustomInput ||
+        (typeof document !== 'undefined' && typeof document.getElementById === 'function'
+          ? document.getElementById('export-start-tc')
+          : null);
+      if (target) {
+        if (typeof target.scrollIntoView === 'function') {
+          try {
+            target.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+          } catch {
+            target.scrollIntoView();
+          }
+        }
+        if (typeof target.focus === 'function') {
+          target.focus();
+        }
+        if (typeof target.select === 'function') {
+          try {
+            target.select();
+          } catch {
+            // ignore non-text inputs
+          }
+        }
+      }
+    }
+
     _syncDirectMarkerRowUi(uiMode) {
       this.uiMode = uiMode === 'advanced' ? 'advanced' : 'easy';
+      const isEasy = this.uiMode === 'easy';
+
       const row = this._getDirectMarkerRow();
       if (row && row.classList) {
-        row.classList.remove('hidden');
+        row.classList.toggle('hidden', isEasy);
       }
+
+      const aiTiles = [];
+      if (this.el.presetAi) aiTiles.push(this.el.presetAi);
+      if (this.el.presetButtons) {
+        for (const btn of this.el.presetButtons) {
+          const val =
+            (btn.dataset && btn.dataset.preset) ||
+            (typeof btn.getAttribute === 'function' ? btn.getAttribute('data-preset') : null) ||
+            btn.value;
+          if ((val === 'ai' || val === 'brief') && !aiTiles.includes(btn)) {
+            aiTiles.push(btn);
+          }
+        }
+      }
+      if (this.el.backdrop && typeof this.el.backdrop.querySelectorAll === 'function') {
+        const extraAi = this.el.backdrop.querySelectorAll('[data-preset="ai"], [data-preset="brief"]');
+        for (const tile of extraAi) {
+          if (!aiTiles.includes(tile)) aiTiles.push(tile);
+        }
+      }
+      for (const tile of aiTiles) {
+        if (tile && tile.classList) {
+          tile.classList.toggle('hidden', isEasy);
+        }
+      }
+
+      const presetGrid =
+        this.el.presetGrid ||
+        (this.el.backdrop && typeof this.el.backdrop.querySelector === 'function'
+          ? this.el.backdrop.querySelector('.preset-grid')
+          : null);
+      if (presetGrid && presetGrid.classList) {
+        presetGrid.classList.toggle('is-easy-grid', isEasy);
+      }
+
+      const copyMdBtn =
+        this.el.btnCopyMd ||
+        (typeof document !== 'undefined' && typeof document.getElementById === 'function'
+          ? document.getElementById('btn-export-copy-md')
+          : null);
+      if (copyMdBtn && copyMdBtn.classList) {
+        copyMdBtn.classList.toggle('hidden', isEasy);
+      }
+
+      this._syncDirectMarkerTcBtn();
     }
 
     _normalizeStartTcInputsForDropFrame(isDropFrame) {
@@ -3080,6 +3376,7 @@
       } else {
         this.el.startTcSelect.value = normalizeStartTcSeparator('00:00:00:00', isDf);
       }
+      this._syncDirectMarkerTcBtn();
     }
 
     _syncDropFrameUi(fps, preferredDropFrame) {
@@ -3128,6 +3425,7 @@
         }
       }
       this._normalizeStartTcInputsForDropFrame(activeDf);
+      this._syncDirectMarkerTcBtn(fps);
     }
 
     _getEffectiveTimecodeSettings(fps) {
@@ -3359,18 +3657,25 @@
             (btn.dataset && btn.dataset.preset) ||
             (typeof btn.getAttribute === 'function' ? btn.getAttribute('data-preset') : null) ||
             btn.value;
-          const isActive = matchedPreset !== null && val === matchedPreset;
+          const isActive =
+            matchedPreset !== null && (val === matchedPreset || (matchedPreset === 'brief' && val === 'ai'));
           if (btn.classList) btn.classList.toggle('is-active', isActive);
           if (typeof btn.setAttribute === 'function') btn.setAttribute('aria-pressed', String(isActive));
         }
       }
+      const isCustom = matchedPreset === null;
       if (this.el.customBadge) {
-        this.el.customBadge.classList.toggle('hidden', matchedPreset !== null);
+        this.el.customBadge.classList.toggle('hidden', !isCustom);
+      }
+      const detailsEl = this._getAdvancedDetails();
+      if (detailsEl && detailsEl.classList) {
+        detailsEl.classList.toggle('is-custom', isCustom);
       }
     }
 
     _applyPreset(presetId) {
-      const cfg = EXPORT_PRESETS[presetId];
+      const resolvedId = presetId === 'ai' ? 'brief' : presetId;
+      const cfg = EXPORT_PRESETS[resolvedId];
       if (!cfg) return;
       if (this.el.shotRadios) {
         for (const r of this.el.shotRadios) {
@@ -3417,23 +3722,26 @@
       return sortNotesForExport(filtered);
     }
 
-    _countPlannedFiles(chosen) {
+    _getAllSessionNotes(ctx, fallback) {
+      if (ctx && Array.isArray(ctx.allNotes)) return ctx.allNotes;
+      if (ctx && Array.isArray(ctx.notes)) return ctx.notes;
+      return Array.isArray(fallback) ? fallback : [];
+    }
+
+    _countPlannedFiles(chosen, allSessionNotes) {
       const shotMode = this._selectedScreenshotMode();
       const includeUnredactedClean = Boolean(
         this.el.chkIncludeUnredactedClean && this.el.chkIncludeUnredactedClean.checked,
       );
+      const ctx = !Array.isArray(allSessionNotes) && this.onGetExportContext ? this.onGetExportContext() : null;
+      const sessionNotes = Array.isArray(allSessionNotes)
+        ? allSessionNotes
+        : this._getAllSessionNotes(ctx, chosen);
       let frames = 0;
       if (shotMode !== 'none') {
         for (const n of chosen) {
-          const blurStrokes = Array.isArray(n.strokes) ? n.strokes.filter((s) => s && s.tool === 'blur') : [];
-          const nonBlurStrokes = Array.isArray(n.strokes) ? n.strokes.filter((s) => s && s.tool !== 'blur') : [];
-          const hasStrokes = blurStrokes.length > 0 || nonBlurStrokes.length > 0;
-          const isRange = n.endFrame !== null && n.endFrame !== undefined && n.endFrame > n.frame;
-          const redactedOnly = blurStrokes.length > 0 && !includeUnredactedClean && nonBlurStrokes.length === 0;
-          const wantClean = shotMode === 'all' || (shotMode === 'drawn' && hasStrokes);
-          const wantAnnotated = hasStrokes && !redactedOnly;
-          const wantEnd = isRange && (shotMode === 'all' || (shotMode === 'drawn' && hasStrokes));
-          frames += (wantClean ? 1 : 0) + (wantAnnotated ? 1 : 0) + (wantEnd ? 1 : 0);
+          const plan = planNoteCapture(n, sessionNotes, shotMode, includeUnredactedClean);
+          frames += (plan.wantClean ? 1 : 0) + (plan.wantAnnotated ? 1 : 0) + (plan.wantEnd ? 1 : 0);
         }
       }
       let reports = 0;
@@ -3478,10 +3786,12 @@
       if (!ctx) return;
       this._syncScopeUi(ctx);
       this._syncDirectMarkerRowUi(ctx.uiMode);
+      this._syncDirectMarkerTcBtn(ctx.meta && ctx.meta.fps);
       const chosen = this._getChosenNotes(ctx);
+      const allSessionNotes = this._getAllSessionNotes(ctx, chosen);
       const simple = usesSimpleBreakdown(chosen, ctx.uiMode);
       const drawnCount = chosen.filter((n) => Array.isArray(n.strokes) && n.strokes.length > 0).length;
-      const planned = this._countPlannedFiles(chosen);
+      const planned = this._countPlannedFiles(chosen, allSessionNotes);
 
       const hasAnythingToExport = (chosen.length > 0 || Boolean((ctx.general || '').trim())) && planned.total > 0;
 
@@ -3540,17 +3850,10 @@
         let htmlJobCount = 0;
         if (shotMode !== 'none') {
           for (const n of chosen) {
-            const blurStrokes = Array.isArray(n.strokes) ? n.strokes.filter((s) => s && s.tool === 'blur') : [];
-            const nonBlurStrokes = Array.isArray(n.strokes) ? n.strokes.filter((s) => s && s.tool !== 'blur') : [];
-            const hasStrokes = blurStrokes.length > 0 || nonBlurStrokes.length > 0;
-            const isRange = n.endFrame !== null && n.endFrame !== undefined && n.endFrame > n.frame;
-            const redactedOnly = blurStrokes.length > 0 && !includeUnredactedClean && nonBlurStrokes.length === 0;
-            const wantClean = shotMode === 'all' || (shotMode === 'drawn' && hasStrokes);
-            const wantAnnotated = hasStrokes && !redactedOnly;
-            const wantEnd = isRange && (shotMode === 'all' || (shotMode === 'drawn' && hasStrokes));
-            if (wantClean || wantAnnotated || wantEnd) {
+            const plan = planNoteCapture(n, allSessionNotes, shotMode, includeUnredactedClean);
+            if (plan.wantClean || plan.wantAnnotated || plan.wantEnd) {
               htmlJobCount++;
-              htmlFrames += (wantClean ? 1 : 0) + (wantAnnotated ? 1 : 0) + (wantEnd ? 1 : 0);
+              htmlFrames += (plan.wantClean ? 1 : 0) + (plan.wantAnnotated ? 1 : 0) + (plan.wantEnd ? 1 : 0);
             }
           }
         }
@@ -3705,28 +4008,23 @@
         const includeUnredactedClean = Boolean(
           this.el.chkIncludeUnredactedClean && this.el.chkIncludeUnredactedClean.checked,
         );
+        const allSessionNotes = this._getAllSessionNotes(ctx, chosen);
         const captureJobs = [];
         if (shotMode !== 'none') {
           chosen.forEach((n, idx) => {
-            const blurStrokes = Array.isArray(n.strokes) ? n.strokes.filter((s) => s && s.tool === 'blur') : [];
-            const nonBlurStrokes = Array.isArray(n.strokes) ? n.strokes.filter((s) => s && s.tool !== 'blur') : [];
-            const hasStrokes = blurStrokes.length > 0 || nonBlurStrokes.length > 0;
-            const isRange = n.endFrame !== null && n.endFrame !== undefined && n.endFrame > n.frame;
-            const redactClean = blurStrokes.length > 0 && !includeUnredactedClean;
-            const redactedOnly = redactClean && nonBlurStrokes.length === 0;
-            const wantClean = shotMode === 'all' || (shotMode === 'drawn' && hasStrokes);
-            const wantAnnotated = hasStrokes && !redactedOnly;
-            const wantEnd = isRange && (shotMode === 'all' || (shotMode === 'drawn' && hasStrokes));
-            if (wantClean || wantAnnotated || wantEnd) {
+            const plan = planNoteCapture(n, allSessionNotes, shotMode, includeUnredactedClean);
+            if (plan.wantClean || plan.wantAnnotated || plan.wantEnd) {
               captureJobs.push({
                 note: n,
                 idx,
-                wantClean,
-                wantAnnotated,
-                wantEnd,
-                blurStrokes,
-                redactClean,
-                redactedOnly,
+                wantClean: plan.wantClean,
+                wantAnnotated: plan.wantAnnotated,
+                wantEnd: plan.wantEnd,
+                frameBlurs: plan.frameBlurs,
+                endFrameBlurs: plan.endFrameBlurs,
+                annotatedStrokes: plan.annotatedStrokes,
+                redactClean: plan.redactClean,
+                redactedOnly: plan.redactedOnly,
               });
             }
           });
@@ -3760,7 +4058,7 @@
                   if (seekOk) {
                     let drewVideo = false;
                     if (job.wantClean) {
-                      const cleanStrokes = job.redactClean ? job.blurStrokes : null;
+                      const cleanStrokes = job.redactClean ? job.frameBlurs : null;
                       const bytes = await Cutmark.captureFrameJpegBytes(grabber.vid, cleanStrokes, {
                         canvas: exportCanvas,
                         maxEdge: embedMaxEdge,
@@ -3777,7 +4075,7 @@
                     }
 
                     if (job.wantAnnotated) {
-                      const bytes = await Cutmark.captureFrameJpegBytes(grabber.vid, n.strokes, {
+                      const bytes = await Cutmark.captureFrameJpegBytes(grabber.vid, job.annotatedStrokes, {
                         canvas: exportCanvas,
                         maxEdge: embedMaxEdge,
                         quality: embedQuality,
@@ -3800,7 +4098,7 @@
                     const endSeekOk = await grabber.seekToFrame(n.endFrame);
                     if (isAborted()) return;
                     if (endSeekOk) {
-                      const endBlurStrokes = job.redactClean ? job.blurStrokes : null;
+                      const endBlurStrokes = job.endFrameBlurs.length > 0 ? job.endFrameBlurs : null;
                       const bytes = await Cutmark.captureFrameJpegBytes(grabber.vid, endBlurStrokes, {
                         canvas: exportCanvas,
                         maxEdge: embedMaxEdge,
@@ -3929,7 +4227,8 @@
       if (!ctx || !ctx.meta) return;
 
       const chosen = this._getChosenNotes(ctx);
-      const planned = this._countPlannedFiles(chosen);
+      const allSessionNotes = this._getAllSessionNotes(ctx, chosen);
+      const planned = this._countPlannedFiles(chosen, allSessionNotes);
       if (planned.total === 0) {
         this.el.error.textContent = 'Select at least one report file or screenshot option.';
         this.el.error.classList.remove('hidden');
@@ -3993,25 +4292,19 @@
         const captureJobs = [];
         if (shotMode !== 'none') {
           chosen.forEach((n, idx) => {
-            const blurStrokes = Array.isArray(n.strokes) ? n.strokes.filter((s) => s && s.tool === 'blur') : [];
-            const nonBlurStrokes = Array.isArray(n.strokes) ? n.strokes.filter((s) => s && s.tool !== 'blur') : [];
-            const hasStrokes = blurStrokes.length > 0 || nonBlurStrokes.length > 0;
-            const isRange = n.endFrame !== null && n.endFrame !== undefined && n.endFrame > n.frame;
-            const redactClean = blurStrokes.length > 0 && !includeUnredactedClean;
-            const redactedOnly = redactClean && nonBlurStrokes.length === 0;
-            const wantClean = shotMode === 'all' || (shotMode === 'drawn' && hasStrokes);
-            const wantAnnotated = hasStrokes && !redactedOnly;
-            const wantEnd = isRange && (shotMode === 'all' || (shotMode === 'drawn' && hasStrokes));
-            if (wantClean || wantAnnotated || wantEnd) {
+            const plan = planNoteCapture(n, allSessionNotes, shotMode, includeUnredactedClean);
+            if (plan.wantClean || plan.wantAnnotated || plan.wantEnd) {
               captureJobs.push({
                 note: n,
                 idx,
-                wantClean,
-                wantAnnotated,
-                wantEnd,
-                blurStrokes,
-                redactClean,
-                redactedOnly,
+                wantClean: plan.wantClean,
+                wantAnnotated: plan.wantAnnotated,
+                wantEnd: plan.wantEnd,
+                frameBlurs: plan.frameBlurs,
+                endFrameBlurs: plan.endFrameBlurs,
+                annotatedStrokes: plan.annotatedStrokes,
+                redactClean: plan.redactClean,
+                redactedOnly: plan.redactedOnly,
               });
             }
           });
@@ -4044,7 +4337,7 @@
                   if (seekOk) {
                     let drewVideo = false;
                     if (job.wantClean) {
-                      const cleanStrokes = job.redactClean ? job.blurStrokes : null;
+                      const cleanStrokes = job.redactClean ? job.frameBlurs : null;
                       const bytes = await Cutmark.captureFrameJpegBytes(grabber.vid, cleanStrokes, {
                         canvas: exportCanvas,
                         maxEdge,
@@ -4062,7 +4355,7 @@
                     }
 
                     if (job.wantAnnotated) {
-                      const bytes = await Cutmark.captureFrameJpegBytes(grabber.vid, n.strokes, {
+                      const bytes = await Cutmark.captureFrameJpegBytes(grabber.vid, job.annotatedStrokes, {
                         canvas: exportCanvas,
                         maxEdge,
                         quality: 0.92,
@@ -4089,7 +4382,7 @@
                     const endSeekOk = await grabber.seekToFrame(n.endFrame);
                     if (isAborted()) return;
                     if (endSeekOk) {
-                      const endBlurStrokes = job.redactClean ? job.blurStrokes : null;
+                      const endBlurStrokes = job.endFrameBlurs.length > 0 ? job.endFrameBlurs : null;
                       const endSlug = formatTimecodeFilename(n.endFrame, fps);
                       const bytes = await Cutmark.captureFrameJpegBytes(grabber.vid, endBlurStrokes, {
                         canvas: exportCanvas,
@@ -4267,6 +4560,7 @@
             this.el.startTcCustomInput.value = '00:00:00:00';
           }
         }
+        this._syncDirectMarkerTcBtn();
         this._saveExportPrefs();
         this._notifyTimecodePrefsChange();
         this._updateBreakdown();
@@ -4339,8 +4633,18 @@
           btn.addEventListener('click', () => this._downloadDirectMarker(kind));
         }
       }
+      const directTcBtn = this._getDirectMarkerTcBtn();
+      if (directTcBtn) {
+        directTcBtn.addEventListener('click', () => this._openCustomizeAndFocusStartTc());
+      }
       if (this.el.backdrop) {
         this.el.backdrop.addEventListener('click', (e) => {
+          const tcTrigger =
+            e.target && typeof e.target.closest === 'function' ? e.target.closest('#btn-direct-marker-tc') : null;
+          if (tcTrigger && tcTrigger !== directTcBtn) {
+            this._openCustomizeAndFocusStartTc();
+            return;
+          }
           const btn =
             e.target && typeof e.target.closest === 'function' ? e.target.closest('[data-direct-marker]') : null;
           if (!btn || boundDirectBtns.has(btn)) return;
@@ -4380,6 +4684,7 @@
   }
 
   Cutmark.ExportDialog = ExportDialog;
+  Cutmark.collectRedactionBlursForFrame = collectRedactionBlursForFrame;
   Cutmark.buildScannableMarkerTitle = buildScannableMarkerTitle;
   Cutmark.resolveTimecodeOptions = resolveTimecodeOptions;
   Cutmark.validateCustomStartTc = validateCustomStartTc;

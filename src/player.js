@@ -5,11 +5,11 @@
   const Cutmark = (global.Cutmark = global.Cutmark || {});
   const { clamp, formatTimecode, parseTimecode } = Cutmark.utils;
 
-  const FORWARD_SHUTTLE = [1, 2, 4];
+  const FORWARD_SHUTTLE = [1, 2, 4, 8];
   const REVERSE_SHUTTLE = [-1, -2, -4, -8];
   const SPEED_STEPS = [0.25, 0.5, 0.75, 1, 1.25, 1.5, 1.75, 2, 2.5];
   const STANDARD_RATES = [23.976, 24, 25, 29.97, 30, 50, 59.94, 60];
-  const SMPTE_4PART_RE = /^(\d{1,2}):(\d{1,2}):(\d{1,2})([:;])(\d{1,2})$/;
+  const SMPTE_4PART_RE = /^(\d{1,2}):(\d{1,2}):(\d{1,2})([:;.])(\d{1,2})$/;
   const SMPTE_3PART_RE = /^(\d{1,2}):(\d{1,2}):(\d{1,2})$/;
 
   function _exactRate(fps) {
@@ -469,14 +469,20 @@
         return resolveRelative(absFrames);
       }
 
-      if (SMPTE_4PART_RE.test(str)) {
+      const m4 = str.match(SMPTE_4PART_RE);
+      if (m4) {
+        const sep = m4[4];
         const dfInfo = getDropFrameInfo(this.fps);
-        const dfArg = str.includes(';') && dfInfo.supported ? null : Boolean(this.dropFrame);
+        const dfArg = sep === ';' && dfInfo.supported ? true : Boolean(this.dropFrame);
+        const normalizedStr =
+          sep === '.'
+            ? `${m4[1]}:${m4[2]}:${m4[3]}${this.dropFrame ? ';' : ':'}${m4[5]}`
+            : str;
         const utils = Cutmark.utils;
         const absFrames =
           utils && typeof utils.parseStartTcToFrames === 'function'
-            ? utils.parseStartTcToFrames(str, this.fps, dfArg)
-            : parseFallbackStartTcToFrames(str, this.fps, dfArg);
+            ? utils.parseStartTcToFrames(normalizedStr, this.fps, dfArg)
+            : parseFallbackStartTcToFrames(normalizedStr, this.fps, dfArg);
         return resolveRelative(absFrames);
       }
 
@@ -1036,12 +1042,64 @@
       else this.play();
     }
 
+    _applyPlaybackRate(rate) {
+      const target = clamp(Number(rate) || 1, 0.25, 8);
+      try {
+        this.videoEl.playbackRate = target;
+        return Number.isFinite(this.videoEl.playbackRate) && this.videoEl.playbackRate > 0
+          ? this.videoEl.playbackRate
+          : target;
+      } catch {
+        const fallbacks = [4, 2, 1];
+        for (const fb of fallbacks) {
+          if (fb < target) {
+            try {
+              this.videoEl.playbackRate = fb;
+              return Number.isFinite(this.videoEl.playbackRate) && this.videoEl.playbackRate > 0
+                ? this.videoEl.playbackRate
+                : fb;
+            } catch {
+              // try next fallback rate
+            }
+          }
+        }
+        return Number.isFinite(this.videoEl.playbackRate) && this.videoEl.playbackRate > 0
+          ? this.videoEl.playbackRate
+          : 1;
+      }
+    }
+
     stopShuttle() {
+      const wasReverse = this._shuttleRate < 0;
       this._stopReverseShuttle();
       if (this._shuttleRate !== 0) {
         this._shuttleRate = 0;
         this.videoEl.playbackRate = this._normalSpeed;
       }
+      if (wasReverse) {
+        this._syncPlayUi();
+        this.onPlayStateChange(this.isPlaying());
+      }
+    }
+
+    slowJog(dir) {
+      if (!this.loaded) return;
+      const d = Number(dir);
+      if (!Number.isFinite(d) || d === 0) return;
+      this._stopAtFrame = null;
+      this._playingNoteContext = false;
+      if (d > 0) {
+        this._stopReverseShuttle();
+        const appliedRate = this._applyPlaybackRate(0.5);
+        this._shuttleRate = appliedRate;
+        this.videoEl.play().catch(() => {});
+        this.showHud(`${appliedRate}×`);
+        return;
+      }
+      if (!this.videoEl.paused) this.videoEl.pause();
+      this._shuttleRate = -0.5;
+      this.showHud('-0.5×');
+      this._startReverseShuttle(0.5);
     }
 
     shuttleForward() {
@@ -1069,16 +1127,18 @@
       this._stopReverseShuttle();
       let idx = FORWARD_SHUTTLE.indexOf(this._shuttleRate);
       if (idx === -1) {
-        // If already playing forward at >= 1x, immediately bump to 2x instead of no-op
-        idx = !this.videoEl.paused && this._shuttleRate >= 0 && this.videoEl.playbackRate >= 1 ? 1 : 0;
+        // If already playing normally at >= 1x (not slow-jogging), immediately bump to 2x instead of no-op
+        idx =
+          this._shuttleRate === 0 && !this.videoEl.paused && this.videoEl.playbackRate >= 1
+            ? 1
+            : 0;
       } else {
         idx = Math.min(idx + 1, FORWARD_SHUTTLE.length - 1);
       }
-      const rate = FORWARD_SHUTTLE[idx];
-      this._shuttleRate = rate;
-      this.videoEl.playbackRate = rate;
+      const appliedRate = this._applyPlaybackRate(FORWARD_SHUTTLE[idx]);
+      this._shuttleRate = appliedRate;
       this.videoEl.play().catch(() => {});
-      this.showHud(`${rate}×`);
+      this.showHud(`${appliedRate}×`);
     }
 
     shuttleBackward() {
@@ -1097,13 +1157,12 @@
         } else {
           fwdIdx = Math.max(0, fwdIdx - 1);
         }
-        const rate = FORWARD_SHUTTLE[fwdIdx];
-        this._shuttleRate = rate;
-        this.videoEl.playbackRate = rate;
+        const appliedRate = this._applyPlaybackRate(FORWARD_SHUTTLE[fwdIdx]);
+        this._shuttleRate = appliedRate;
         if (this.videoEl.paused) {
           this.videoEl.play().catch(() => {});
         }
-        this.showHud(`${rate}×`);
+        this.showHud(`${appliedRate}×`);
         return;
       }
       if (!this.videoEl.paused) this.videoEl.pause();
@@ -1115,7 +1174,10 @@
       this._startReverseShuttle();
     }
 
-    _startReverseShuttle() {
+    _startReverseShuttle(rate) {
+      if (Number.isFinite(rate) && rate > 0) {
+        this._shuttleRate = -Math.abs(rate);
+      }
       if (this._reverseTimer !== null) return;
       this._reverseLastTs = performance.now();
       this._reverseAccum = 0;
@@ -1131,9 +1193,11 @@
         const dt = Math.min(0.15, (ts - this._reverseLastTs) / 1000);
         this._reverseLastTs = ts;
         const exactFps = _exactRate(this.fps);
-        this._reverseAccum += dt * Math.abs(this._shuttleRate) * exactFps;
+        const speedAbs = Math.abs(this._shuttleRate);
+        this._reverseAccum += dt * speedAbs * exactFps;
 
-        if (this._reverseAccum >= Math.max(1, Math.round(exactFps / 20))) {
+        const minStepFrames = Math.max(1, Math.round((exactFps * Math.min(1, speedAbs)) / 20));
+        if (this._reverseAccum >= minStepFrames) {
           const framesBack = Math.floor(this._reverseAccum);
           this._reverseAccum -= framesBack;
           const next = Math.max(0, (this._pendingFrame ?? this.currentFrame) - framesBack);
@@ -1358,9 +1422,13 @@
     }
 
     _syncPlayUi() {
+      const btn = this.controls && this.controls.btnPlay;
+      if (!btn) return;
       const playing = this.isPlaying();
-      this.controls.btnPlay.querySelector('.icon-play').classList.toggle('hidden', playing);
-      this.controls.btnPlay.querySelector('.icon-pause').classList.toggle('hidden', !playing);
+      const iconPlay = btn.querySelector('.icon-play');
+      const iconPause = btn.querySelector('.icon-pause');
+      if (iconPlay) iconPlay.classList.toggle('hidden', playing);
+      if (iconPause) iconPause.classList.toggle('hidden', !playing);
     }
 
     syncMuteUi(overrideMuted) {

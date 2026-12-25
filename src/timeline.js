@@ -76,6 +76,7 @@
       this.onRangeDrag = opts.onRangeDrag || (() => {});
       this.onSelectNote = opts.onSelectNote || (() => {});
       this.onNoteRetimed = opts.onNoteRetimed || null;
+      this.onNoteRangeRetime = opts.onNoteRangeRetime || null;
       this.onZoomChange = opts.onZoomChange || (() => {});
       this.onRequestWaveform = opts.onRequestWaveform || (() => {});
       this.isMainPlaying = typeof opts.isMainPlaying === 'function' ? opts.isMainPlaying : () => false;
@@ -112,6 +113,7 @@
       // Cluster popover state
       this._clusterOpen = false;
       this._openClusterKey = null;
+      this._openClusterFrame = null;
       this._clusterFocusables = [];
 
       // Secondary hidden video for live offline hover preview
@@ -183,11 +185,12 @@
       this._dpr = (typeof window !== 'undefined' && window.devicePixelRatio) || 1;
       this._raf = null;
 
-      // Pointer drag state: 'scrub' | 'range-paint' | 'handle-in' | 'handle-out' | 'retime-note' | 'canvas-pan' | null
+      // Pointer drag state: 'scrub' | 'range-paint' | 'handle-in' | 'handle-out' | 'retime-note' | 'retime-range' | 'canvas-pan' | null
       this._dragMode = null;
       this._dragPointerId = null;
       this._rangeAnchorFrame = null;
       this._pendingRetime = null;
+      this._pendingRangeRetime = null;
       this._panStartX = 0;
       this._panStartViewStart = 0;
       this._panningOverview = false;
@@ -247,6 +250,12 @@
       this.requestRender();
     }
 
+    _exactFps() {
+      return Cutmark.utils && typeof Cutmark.utils.exactFps === 'function'
+        ? Cutmark.utils.exactFps(this.fps)
+        : this.fps || 30;
+    }
+
     _fmtTc(frame) {
       if (Cutmark.utils && typeof Cutmark.utils.formatSessionTimecode === 'function') {
         return Cutmark.utils.formatSessionTimecode(frame, this.fps, {
@@ -260,8 +269,9 @@
     setVideo({ blobUrl, fps, duration, totalFrames, savedZoom = 1, initialFrame = 0 }) {
       this.loaded = true;
       this.fps = fps || 30;
+      const rate = this._exactFps();
       this.duration = Number.isFinite(duration) && duration > 0 ? duration : 0;
-      this.totalFrames = Math.max(1, totalFrames || Math.round(this.duration * this.fps) || 1);
+      this.totalFrames = Math.max(1, totalFrames || Math.round(this.duration * rate) || 1);
       this.currentFrame = clamp(Math.round(initialFrame || 0), 0, this.maxFrame);
       this.range = { inFrame: null, outFrame: null };
       this.waveformPeaks = null;
@@ -269,6 +279,7 @@
       this._releaseWaveCache();
       this._closeClusterPopover();
       this._pendingRetime = null;
+      this._pendingRangeRetime = null;
       this.viewStart = 0;
       this.zoom = clamp(Number(savedZoom) || 1, 1, this.maxZoom);
       if (this.zoom > 1) {
@@ -315,6 +326,7 @@
       }
       this._closeClusterPopover();
       this._pendingRetime = null;
+      this._pendingRangeRetime = null;
       this._releaseWaveCache();
     }
 
@@ -740,6 +752,7 @@
       const midY = h / 2;
       const halfAmp = Math.max(1, h / 2 - 4);
       const perSec = this.waveformPerSecond;
+      const rate = this._exactFps();
       const stepPx = 2;
       const barW = Math.max(1, stepPx - 0.5);
       const xStart = TRACK_PAD_X;
@@ -749,8 +762,8 @@
       for (let x = xStart; x < xEnd; x += stepPx) {
         const f0 = this.viewStart + ((x - xStart) / usableW) * this.viewSpan;
         const f1 = this.viewStart + ((Math.min(xEnd, x + stepPx) - xStart) / usableW) * this.viewSpan;
-        const raw0 = Math.floor((f0 / this.fps) * perSec);
-        const raw1 = Math.ceil((f1 / this.fps) * perSec);
+        const raw0 = Math.floor((f0 / rate) * perSec);
+        const raw1 = Math.ceil((f1 / rate) * perSec);
 
         let peak = 0;
         if (raw1 > 0 && raw0 < peaks.length) {
@@ -818,9 +831,11 @@
 
     _getPointMarkerY(pointTop, pointH) {
       const canvasH = pointTop + pointH;
-      const maxMidY = canvasH - 4 - 6.5;
+      const bottomPad = this.zoom > 1.001 ? 7 : 4;
+      const maxMidY = canvasH - bottomPad - 6.5;
       const minMidY = Math.min(pointTop + 7, maxMidY);
-      return clamp(Math.round(pointTop + pointH * 0.46), minMidY, maxMidY);
+      const frac = this.zoom > 1.001 ? 0.40 : 0.46;
+      return clamp(Math.round(pointTop + pointH * frac), minMidY, maxMidY);
     }
 
     _renderNow() {
@@ -855,7 +870,7 @@
       ctx.fillStyle = COLOR_CANVAS_BG;
       ctx.fillRect(0, 0, w, h);
 
-      const markerBottomPad = 4;
+      const markerBottomPad = this.zoom > 1.001 ? 7 : 4;
       const waveTop = rulerH;
       const markerAreaH = rangeTrackH + MARKERS_H + markerBottomPad;
       const rangeTrackTop = Math.max(waveTop + 14, h - markerAreaH);
@@ -895,7 +910,7 @@
         if (nearPointMarker) {
           stemEndY = Math.min(stemEndY, pointLaneTop);
         }
-        ctx.strokeStyle = 'rgba(242, 240, 235, 0.92)';
+        ctx.strokeStyle = 'rgba(46, 184, 166, 0.78)';
         ctx.lineWidth = 1;
         ctx.beginPath();
         ctx.moveTo(playheadStemX, 10);
@@ -915,6 +930,80 @@
         pointNotes,
         pointClusters,
       );
+
+      if (
+        this._dragMode === 'retime-range' &&
+        this._pendingRangeRetime &&
+        this._pendingRangeRetime.active &&
+        this.loaded
+      ) {
+        const pr = this._pendingRangeRetime;
+        const gx0 = this.frameToX(pr.previewStart);
+        const gx1 = this.frameToX(pr.previewEnd);
+        if (gx1 >= -10 && gx0 <= w + 10) {
+          const grx = Math.max(-4, gx0);
+          const grw = Math.max(8, Math.min(w + 4, gx1) - grx);
+          const lane = clamp(Number(pr.lane) || 0, 0, Math.max(0, RANGE_MAX_LANES - 1));
+          const barY = rangeTrackTop + 2 + lane * RANGE_LANE_H;
+          const barH = 4;
+          const ghostColor = noteDisplayColor(pr.note, this.uiMode);
+
+          ctx.save();
+          ctx.fillStyle = ghostColor;
+          ctx.globalAlpha = 0.16;
+          ctx.fillRect(grx, waveTop, grw, Math.max(0, rangeTrackTop - waveTop));
+
+          ctx.strokeStyle = ghostColor;
+          ctx.globalAlpha = 0.65;
+          ctx.lineWidth = 1;
+          ctx.setLineDash([3, 3]);
+          if (gx0 >= 0 && gx0 <= w) {
+            const sx = Math.round(gx0) + 0.5;
+            ctx.beginPath();
+            ctx.moveTo(sx, rulerH);
+            ctx.lineTo(sx, barY);
+            ctx.stroke();
+          }
+          if (gx1 >= 0 && gx1 <= w) {
+            const ex = Math.round(gx1) + 0.5;
+            ctx.beginPath();
+            ctx.moveTo(ex, rulerH);
+            ctx.lineTo(ex, barY);
+            ctx.stroke();
+          }
+          ctx.setLineDash([]);
+
+          ctx.globalAlpha = 0.78;
+          ctx.fillStyle = ghostColor;
+          roundedRectPath(ctx, grx, barY, grw, barH, 2);
+          ctx.fill();
+          ctx.globalAlpha = 0.96;
+          ctx.strokeStyle = '#f2f0eb';
+          ctx.lineWidth = 1.4;
+          ctx.stroke();
+
+          const labelText = `${this._fmtTc(pr.previewStart)} – ${this._fmtTc(pr.previewEnd)}`;
+          ctx.font = '600 10px "Cascadia Mono", "SF Mono", Consolas, monospace';
+          const textW = ctx.measureText(labelText).width;
+          const pillW = Math.ceil(textW) + 12;
+          const pillH = 16;
+          const centerX = clamp((gx0 + gx1) / 2, pillW / 2 + 6, Math.max(pillW / 2 + 6, w - pillW / 2 - 6));
+          const pillX = Math.round(centerX - pillW / 2);
+          const pillY = Math.max(rulerH + 2, rangeTrackTop - pillH - 4);
+          ctx.globalAlpha = 1;
+          ctx.fillStyle = 'rgba(11, 13, 17, 0.90)';
+          roundedRectPath(ctx, pillX, pillY, pillW, pillH, 4);
+          ctx.fill();
+          ctx.strokeStyle = 'rgba(238, 236, 230, 0.28)';
+          ctx.lineWidth = 1;
+          ctx.stroke();
+          ctx.fillStyle = '#eeece6';
+          ctx.textAlign = 'center';
+          ctx.textBaseline = 'middle';
+          ctx.fillText(labelText, pillX + pillW / 2, pillY + pillH / 2 + 0.5);
+          ctx.restore();
+        }
+      }
 
       if (this._dragMode === 'retime-note' && this._pendingRetime && this._pendingRetime.active && this.loaded) {
         const pr = this._pendingRetime;
@@ -988,7 +1077,14 @@
 
       if (this.loaded) {
         const usableW = Math.max(1, w - TRACK_PAD_X * 2);
-        const viewSec = this.viewSpan / this.fps;
+        const rate = this._exactFps();
+        const fpsInt = Math.max(1, Math.round(this.fps || 30));
+        const dfInfo =
+          Cutmark.utils && typeof Cutmark.utils.getDropFrameInfo === 'function'
+            ? Cutmark.utils.getDropFrameInfo(this.fps)
+            : { supported: false, nominalFps: fpsInt, dropFrames: 0, framesPer24Hr: fpsInt * 86400 };
+        const isDropFrame = Boolean(this.dropFrame && dfInfo && dfInfo.supported);
+        const viewSec = this.viewSpan / rate;
         const pxPerSec = usableW / Math.max(0.001, viewSec);
         const useSessionTc = this.startTcFrames > 0 || this.dropFrame;
         const minStepPx = useSessionTc ? 96 : 82;
@@ -1001,19 +1097,87 @@
           }
         }
 
-        const startSec = this.viewStart / this.fps;
-        const endSec = (this.viewStart + this.viewSpan) / this.fps;
-        const firstTick = Math.ceil(startSec / stepSec) * stepSec;
         const rightSafeX = this._getRulerControlsClearance(w);
         const playheadX = this.frameToX(this.currentFrame);
         const labelClearance = useSessionTc ? (stepSec < 1 ? 72 : 56) : 36;
         const labelY = Math.max(4, Math.round((rulerH - 12) / 2));
 
+        const ticks = [];
+        const absStart = this.startTcFrames + this.viewStart;
+        const absEnd = this.startTcFrames + this.viewStart + this.viewSpan;
+
+        if (stepSec >= 1 && !isDropFrame) {
+          const stepFrames = Math.max(1, Math.round(stepSec)) * fpsInt;
+          const firstAbs = Math.ceil(absStart / stepFrames) * stepFrames;
+          for (let absF = firstAbs; absF <= absEnd + stepFrames * 0.01; absF += stepFrames) {
+            ticks.push(absF - this.startTcFrames);
+          }
+        } else if (stepSec >= 1 && isDropFrame) {
+          const stepSecInt = Math.max(1, Math.round(stepSec));
+          const nominalFps = dfInfo.nominalFps;
+          const dropFrames = dfInfo.dropFrames;
+          const framesPer10Min = nominalFps * 600 - dropFrames * 9;
+          const framesPerMin = nominalFps * 60 - dropFrames;
+          const framesPer24Hr = dfInfo.framesPer24Hr;
+
+          const dfFrameToNomSec = (af) => {
+            const safeAf = Math.max(0, Math.floor(af));
+            const days = Math.floor(safeAf / framesPer24Hr);
+            const f24 = safeAf % framesPer24Hr;
+            const d = Math.floor(f24 / framesPer10Min);
+            const m = f24 % framesPer10Min;
+            const extraDrops = m < dropFrames ? 0 : Math.floor((m - dropFrames) / framesPerMin);
+            const adjusted = f24 + dropFrames * 9 * d + dropFrames * extraDrops;
+            return Math.floor(adjusted / nominalFps) + days * 86400;
+          };
+
+          const nomSecToDfFrame = (s) => {
+            const safeS = Math.max(0, Math.floor(s));
+            const days = Math.floor(safeS / 86400);
+            const s24 = safeS % 86400;
+            const hrs = Math.floor(s24 / 3600);
+            const mins = Math.floor((s24 % 3600) / 60);
+            const secs = s24 % 60;
+            const totalMinutes = hrs * 60 + mins;
+            const remFrame = secs === 0 && mins % 10 !== 0 ? dropFrames : 0;
+            const rawFrames = s24 * nominalFps + remFrame;
+            const dropped = dropFrames * (totalMinutes - Math.floor(totalMinutes / 10));
+            return days * framesPer24Hr + (rawFrames - dropped);
+          };
+
+          const startNomSec = dfFrameToNomSec(absStart);
+          let nomSec = Math.floor(startNomSec / stepSecInt) * stepSecInt;
+          const absEndGuard = absEnd + stepSecInt * nominalFps * 0.01;
+          for (let guard = 0; guard < 2000; guard++) {
+            const absF = nomSecToDfFrame(nomSec);
+            if (absF > absEndGuard) break;
+            if (absF >= absStart - 0.5) {
+              ticks.push(absF - this.startTcFrames);
+            }
+            nomSec += stepSecInt;
+          }
+        } else {
+          const pxPerFrame = usableW / this.viewSpan;
+          const frameCandidates = fpsInt > 30 ? [1, 2, 5, 10, 15, 30] : [1, 2, 5, 10, 15];
+          let fStep = frameCandidates[frameCandidates.length - 1];
+          for (const cand of frameCandidates) {
+            if (cand * pxPerFrame >= minStepPx) {
+              fStep = cand;
+              break;
+            }
+          }
+          const firstAbs = Math.ceil(absStart / fStep) * fStep;
+          for (let absF = firstAbs; absF <= absEnd + fStep * 0.01; absF += fStep) {
+            ticks.push(absF - this.startTcFrames);
+          }
+        }
+
         ctx.font = '10px "Cascadia Mono", "SF Mono", Consolas, monospace';
         ctx.textBaseline = 'top';
+        let lastLabel = null;
 
-        for (let t = firstTick; t <= endSec + stepSec * 0.01; t += stepSec) {
-          const f = Math.round(t * this.fps);
+        for (let i = 0; i < ticks.length; i++) {
+          const f = ticks[i];
           const x = this.frameToX(f);
           if (x < -30 || x > w + 30) continue;
           if (rightSafeX > 0 && x >= w - rightSafeX + 4) continue;
@@ -1027,7 +1191,6 @@
 
           const overlapsPlayhead = x + 4 < playheadX + 8 && x + labelClearance > playheadX - 8;
           if (x + labelClearance <= w - rightSafeX && !overlapsPlayhead) {
-            ctx.fillStyle = COLOR_RULER_LABEL;
             let label;
             if (useSessionTc) {
               const smpte =
@@ -1042,7 +1205,11 @@
               const tc = formatTimecode(f, this.fps);
               label = stepSec >= 1 ? tc.replace(/\.\d+$/, '') : tc;
             }
-            ctx.fillText(label, x + 4, labelY);
+            if (label !== lastLabel) {
+              ctx.fillStyle = COLOR_RULER_LABEL;
+              ctx.fillText(label, x + 4, labelY);
+              lastLabel = label;
+            }
           }
         }
 
@@ -1109,6 +1276,7 @@
 
       // Direct fallback if offscreen canvases are unavailable
       const perSec = this.waveformPerSecond;
+      const rate = this._exactFps();
       const halfAmp = Math.max(1, h / 2 - 4);
       const stepPx = 2;
       const barW = Math.max(1, stepPx - 0.5);
@@ -1119,8 +1287,8 @@
       for (let x = xStart; x < xEnd; x += stepPx) {
         const f0 = this.viewStart + ((x - xStart) / usableW) * this.viewSpan;
         const f1 = this.viewStart + ((Math.min(xEnd, x + stepPx) - xStart) / usableW) * this.viewSpan;
-        const raw0 = Math.floor((f0 / this.fps) * perSec);
-        const raw1 = Math.ceil((f1 / this.fps) * perSec);
+        const raw0 = Math.floor((f0 / rate) * perSec);
+        const raw1 = Math.ceil((f1 / rate) * perSec);
 
         let peak = 0;
         if (raw1 > 0 && raw0 < peaks.length) {
@@ -1188,6 +1356,7 @@
     _drawMarkers(ctx, w, waveTop, rangeTop, rangeTrackH, pointTop, pointH, packedRanges, pointNotes, prebuiltClusters) {
       this._rangeHits = [];
       this._pointHits = [];
+      const playheadX = this.loaded ? this.frameToX(this.currentFrame) : null;
 
       // 1. Auto-stacked range sub-lanes (up to 3 lanes, 5px slot pitch) so overlapping ranges stay visible & clickable
       const renderOrderRanges = packedRanges.slice().sort((a, b) => {
@@ -1216,8 +1385,8 @@
           ctx.globalAlpha = 0.13;
           ctx.fillRect(rx, waveTop, rw, rangeTop - waveTop);
         }
-        // Subtle vertical start cue line into the waveform at the range start edge
-        if (rx >= 0 && rx <= w) {
+        // Subtle vertical start cue line into the waveform at the range start edge (never clashes over playhead stem)
+        if (rx >= 0 && rx <= w && (playheadX === null || Math.abs(rx - playheadX) > 2)) {
           const cueX = Math.round(rx) + 0.5;
           ctx.strokeStyle = color;
           ctx.globalAlpha = isActive ? 0.55 : isVisible ? (isDone ? 0.12 : 0.26) : 0.06;
@@ -1263,14 +1432,19 @@
         ctx.restore();
 
         this._rangeHits.push({
+          kind: 'range',
+          note: n,
           notes: [n],
           isPoint: false,
           lane: item.lane,
           cx: rx + rw / 2,
-          x0: rx - 2,
-          x1: rx + rw + 2,
-          y0: barY - 1,
-          y1: barY + barH + 1,
+          cy: barMidY,
+          x1: rx,
+          x2: rx + rw,
+          y0: barY - 2,
+          y1: barY + barH + 2,
+          barY,
+          barH,
         });
       }
 
@@ -1299,14 +1473,16 @@
         const x = cl.cx;
 
         ctx.save();
-        // Vertical cue line into waveform
-        ctx.strokeStyle = color;
-        ctx.globalAlpha = isActive ? 0.55 : cl.visible ? (isSingleDone ? 0.1 : 0.2) : 0.05;
-        ctx.lineWidth = isActive ? 1.5 : 1;
-        ctx.beginPath();
-        ctx.moveTo(x, waveTop);
-        ctx.lineTo(x, rangeTop);
-        ctx.stroke();
+        // Vertical cue line into waveform (suppressed directly under playhead stem so teal needle never clashes)
+        if (playheadX === null || Math.abs(x - playheadX) > 2) {
+          ctx.strokeStyle = color;
+          ctx.globalAlpha = isActive ? 0.55 : cl.visible ? (isSingleDone ? 0.1 : 0.2) : 0.05;
+          ctx.lineWidth = isActive ? 1.5 : 1;
+          ctx.beginPath();
+          ctx.moveTo(x, waveTop);
+          ctx.lineTo(x, rangeTop);
+          ctx.stroke();
+        }
 
         ctx.globalAlpha = alpha;
         if (notes.length === 1) {
@@ -1421,6 +1597,18 @@
           const clusterKey = this._getClusterKey(notes);
           const isOpenCluster =
             this._clusterOpen && this._openClusterKey !== null && this._openClusterKey === clusterKey;
+          if (isOpenCluster) {
+            ctx.save();
+            ctx.globalAlpha = 1;
+            ctx.strokeStyle = 'rgba(238, 236, 230, 0.28)';
+            ctx.lineWidth = 1;
+            const tetherX = Math.round(x) + 0.5;
+            ctx.beginPath();
+            ctx.moveTo(tetherX, 0);
+            ctx.lineTo(tetherX, Math.max(0, midY - 9));
+            ctx.stroke();
+            ctx.restore();
+          }
           ctx.fillStyle = color;
           roundedRectPath(ctx, x - pw / 2, midY - ph / 2, pw, ph, 6.5);
           ctx.fill();
@@ -1465,6 +1653,25 @@
       return null;
     }
 
+    _getRangeHitMode(hit, relX) {
+      if (!hit || hit.kind !== 'range') return null;
+      const x1 = hit.x1;
+      const x2 = hit.x2;
+      const spanPx = x2 - x1;
+      const distLeft = Math.abs(relX - x1);
+      const distRight = Math.abs(relX - x2);
+      if (spanPx < 18) {
+        if (distLeft <= 7 || distRight <= 7) {
+          return distLeft <= distRight ? 'start' : 'end';
+        }
+        return null;
+      }
+      if (distLeft <= 7 && distLeft <= distRight) return 'start';
+      if (distRight <= 7) return 'end';
+      if (relX >= x1 && relX <= x2) return 'move';
+      return null;
+    }
+
     _hitTestMarkerHit(x, y) {
       // Point markers always win over range bars
       for (let i = this._pointHits.length - 1; i >= 0; i--) {
@@ -1473,7 +1680,7 @@
       }
       for (let i = this._rangeHits.length - 1; i >= 0; i--) {
         const m = this._rangeHits[i];
-        if (x >= m.x0 && x <= m.x1 && y >= m.y0 && y <= m.y1) return m;
+        if (x >= m.x1 - 5 && x <= m.x2 + 5 && y >= m.y0 && y <= m.y1) return m;
       }
       return null;
     }
@@ -1575,32 +1782,10 @@
       this._hideHover();
       this._clusterOpen = true;
       this._openClusterKey = this._getClusterKey(sorted);
+      this._openClusterFrame = Number.isFinite(minF) ? minF : null;
       pop.classList.remove('hidden');
 
-      const canvasRect =
-        this.canvasEl && typeof this.canvasEl.getBoundingClientRect === 'function'
-          ? this.canvasEl.getBoundingClientRect()
-          : this.viewportEl.getBoundingClientRect();
-      const hitCx = Number.isFinite(hit.cx) ? hit.cx : canvasRect.width / 2;
-      const hitCy = Number.isFinite(hit.cy) ? hit.cy : Math.max(22, canvasRect.height - 14);
-      const anchorClientX = canvasRect.left + hitCx;
-      const popW = pop.offsetWidth || 328;
-      const popH = pop.offsetHeight || 180;
-      const winW = typeof window !== 'undefined' ? window.innerWidth : 1024;
-      const winH = typeof window !== 'undefined' ? window.innerHeight : 768;
-
-      const popLeft = clamp(anchorClientX - popW / 2, 8, Math.max(8, winW - popW - 8));
-      const maxBottom = Math.max(8, winH - popH - 8);
-      const bottom = Math.min(Math.max(8, winH - (canvasRect.top + hitCy - 12)), maxBottom);
-      const caretX = Math.round(clamp(anchorClientX - popLeft, 18, Math.max(18, popW - 18)));
-
-      pop.style.left = `${Math.round(popLeft)}px`;
-      pop.style.top = 'auto';
-      pop.style.bottom = `${Math.round(bottom)}px`;
-      if (pop.style && typeof pop.style.setProperty === 'function') {
-        pop.style.setProperty('--caret-x', `${caretX}px`);
-      }
-
+      this._positionClusterPopover(hit);
       this.requestRender();
 
       const focusTarget = viaPointer === true ? pop : itemBtns[0] || pop;
@@ -1613,10 +1798,44 @@
       }
     }
 
+    _positionClusterPopover(hit) {
+      const pop = this.clusterPopoverEl;
+      if (!pop) return;
+      const canvasRect =
+        this.canvasEl && typeof this.canvasEl.getBoundingClientRect === 'function'
+          ? this.canvasEl.getBoundingClientRect()
+          : this.viewportEl.getBoundingClientRect();
+      const anchorEl = this.hoverAnchorEl || this.viewportEl;
+      const anchorTop =
+        anchorEl && typeof anchorEl.getBoundingClientRect === 'function'
+          ? anchorEl.getBoundingClientRect().top
+          : canvasRect.top;
+      const hitCx = hit && Number.isFinite(hit.cx) ? hit.cx : canvasRect.width / 2;
+      const anchorClientX = canvasRect.left + hitCx;
+      const popW = pop.offsetWidth || 328;
+      const popH = pop.offsetHeight || 180;
+      const winW = typeof window !== 'undefined' ? window.innerWidth : 1024;
+      const winH = typeof window !== 'undefined' ? window.innerHeight : 768;
+
+      const popLeft = clamp(anchorClientX - popW / 2, 8, Math.max(8, winW - popW - 8));
+      const maxBottom = Math.max(8, winH - popH - 8);
+      // Anchor cleanly above hoverAnchorEl (#transport-bar) with 8px gap and viewport top clamping
+      const bottom = Math.min(Math.max(8, winH - (anchorTop - 8)), maxBottom);
+      const caretX = Math.round(clamp(anchorClientX - popLeft, 18, Math.max(18, popW - 18)));
+
+      pop.style.left = `${Math.round(popLeft)}px`;
+      pop.style.top = 'auto';
+      pop.style.bottom = `${Math.round(bottom)}px`;
+      if (pop.style && typeof pop.style.setProperty === 'function') {
+        pop.style.setProperty('--caret-x', `${caretX}px`);
+      }
+    }
+
     _closeClusterPopover() {
-      if (!this._clusterOpen && this._openClusterKey === null) return;
+      if (!this._clusterOpen && this._openClusterKey === null && this._openClusterFrame === null) return;
       this._clusterOpen = false;
       this._openClusterKey = null;
+      this._openClusterFrame = null;
       this._clusterFocusables = [];
       if (this.clusterPopoverEl) {
         this.clusterPopoverEl.classList.add('hidden');
@@ -1758,8 +1977,7 @@
         }
         if (this.hoverCanvasEl) this.hoverCanvasEl.classList.add('hidden');
       } else if (this._previewReady) {
-        const rate = (Cutmark.utils && Cutmark.utils.exactFps) ? Cutmark.utils.exactFps(this.fps) : (this.fps || 30);
-        this._seekPreview((frame + 0.5) / rate);
+        this._seekPreview((frame + 0.5) / this._exactFps());
       } else if (this.hoverCanvasEl) {
         this.hoverCanvasEl.classList.add('hidden');
       }
@@ -1891,7 +2109,7 @@
       vp.addEventListener('pointerdown', (e) => {
         if (e.target !== this.canvasEl) return;
         if (!this.loaded) return;
-        if (this._dragMode || this._pendingRetime || this._dragPointerId !== null) return;
+        if (this._dragMode || this._pendingRetime || this._pendingRangeRetime || this._dragPointerId !== null) return;
 
         // 0. Zoomed canvas pan via middle-click or Alt+Click
         if (this.zoom > 1 && (e.button === 1 || (e.altKey && e.button === 0))) {
@@ -1970,7 +2188,7 @@
               hitNotes[0].endFrame !== undefined &&
               hitNotes[0].endFrame > hitNotes[0].frame
             );
-          if (isSinglePointHit && typeof this.onNoteRetimed === 'function') {
+          if (isSinglePointHit && e.pointerType !== 'touch' && typeof this.onNoteRetimed === 'function') {
             const note = hitNotes[0];
             this._pendingRetime = {
               note,
@@ -1987,6 +2205,36 @@
               // ignore
             }
             return;
+          }
+          const isSingleRangeHit =
+            hitNotes.length === 1 &&
+            hit.kind === 'range' &&
+            Number.isFinite(hitNotes[0].endFrame) &&
+            hitNotes[0].endFrame > hitNotes[0].frame;
+          if (isSingleRangeHit && e.pointerType !== 'touch' && typeof this.onNoteRangeRetime === 'function') {
+            const rangeMode = this._getRangeHitMode(hit, relX);
+            if (rangeMode) {
+              const note = hitNotes[0];
+              this._pendingRangeRetime = {
+                note,
+                noteId: note.id,
+                mode: rangeMode,
+                startX: e.clientX,
+                origStart: note.frame,
+                origEnd: note.endFrame,
+                previewStart: note.frame,
+                previewEnd: note.endFrame,
+                lane: hit.lane,
+                active: false,
+              };
+              this._dragPointerId = e.pointerId;
+              try {
+                if (vp.setPointerCapture) vp.setPointerCapture(e.pointerId);
+              } catch {
+                // ignore
+              }
+              return;
+            }
           }
           let chosen = hitNotes[0];
           if (hitNotes.length > 1) {
@@ -2012,8 +2260,8 @@
       });
 
       vp.addEventListener('pointermove', (e) => {
-        if ((this._dragMode || this._pendingRetime) && e.pointerId !== this._dragPointerId) return;
-        if (e.target !== this.canvasEl && !this._dragMode && !this._pendingRetime) {
+        if ((this._dragMode || this._pendingRetime || this._pendingRangeRetime) && e.pointerId !== this._dragPointerId) return;
+        if (e.target !== this.canvasEl && !this._dragMode && !this._pendingRetime && !this._pendingRangeRetime) {
           this._hideHover();
           return;
         }
@@ -2028,6 +2276,16 @@
             this._pendingRetime.active = true;
             this._dragMode = 'retime-note';
             vp.style.cursor = 'grabbing';
+          } else {
+            return;
+          }
+        }
+
+        if (this._pendingRangeRetime && !this._pendingRangeRetime.active) {
+          if (Math.abs(e.clientX - this._pendingRangeRetime.startX) > 6) {
+            this._pendingRangeRetime.active = true;
+            this._dragMode = 'retime-range';
+            vp.style.cursor = this._pendingRangeRetime.mode === 'move' ? 'grabbing' : 'ew-resize';
           } else {
             return;
           }
@@ -2056,8 +2314,45 @@
               this.hoverNoteEl.classList.remove('hidden');
             }
             if (this.hoverCanvasEl && this._previewReady && !this.isMainPlaying()) {
-              const rate = (Cutmark.utils && Cutmark.utils.exactFps) ? Cutmark.utils.exactFps(this.fps) : (this.fps || 30);
-              this._seekPreview((nextFrame + 0.5) / rate);
+              this._seekPreview((nextFrame + 0.5) / this._exactFps());
+            } else if (this.hoverCanvasEl) {
+              this.hoverCanvasEl.classList.add('hidden');
+            }
+            this.hoverEl.classList.remove('hidden');
+            this._positionHoverPopover(e.clientX);
+          }
+        } else if (this._dragMode === 'retime-range' && this._pendingRangeRetime) {
+          const pr = this._pendingRangeRetime;
+          const maxF = Math.max(1, this.totalFrames - 1);
+          if (pr.mode === 'start') {
+            pr.previewStart = clamp(this.xToFrame(relX), 0, Math.max(0, pr.origEnd - 1));
+            pr.previewEnd = pr.origEnd;
+          } else if (pr.mode === 'end') {
+            pr.previewStart = pr.origStart;
+            pr.previewEnd = clamp(this.xToFrame(relX), Math.min(maxF, pr.origStart + 1), maxF);
+          } else {
+            const usableW = Math.max(1, rect.width - TRACK_PAD_X * 2);
+            const dxPx = e.clientX - pr.startX;
+            const deltaFrames = Math.round((dxPx / usableW) * this.viewSpan);
+            const span = Math.max(1, pr.origEnd - pr.origStart);
+            const maxStart = Math.max(0, this.maxFrame - span);
+            const nextStart = clamp(pr.origStart + deltaFrames, 0, maxStart);
+            pr.previewStart = nextStart;
+            pr.previewEnd = Math.min(this.maxFrame, nextStart + span);
+          }
+          if (this.hoverEl) {
+            this._lastClientX = e.clientX;
+            const rangeTc = `${this._fmtTc(pr.previewStart)} – ${this._fmtTc(pr.previewEnd)}`;
+            const focusFrame = pr.mode === 'end' ? pr.previewEnd : pr.previewStart;
+            if (this.hoverTcEl) this.hoverTcEl.textContent = rangeTc;
+            if (this.hoverFrameEl) this.hoverFrameEl.textContent = `#${pr.previewStart}–#${pr.previewEnd}`;
+            if (this.hoverNoteEl) {
+              const verb = pr.mode === 'start' ? 'Trim start' : pr.mode === 'end' ? 'Trim end' : 'Move range';
+              this.hoverNoteEl.textContent = `${verb} → ${rangeTc}`;
+              this.hoverNoteEl.classList.remove('hidden');
+            }
+            if (this.hoverCanvasEl && this._previewReady && !this.isMainPlaying()) {
+              this._seekPreview((focusFrame + 0.5) / this._exactFps());
             } else if (this.hoverCanvasEl) {
               this.hoverCanvasEl.classList.add('hidden');
             }
@@ -2092,19 +2387,39 @@
             this.onSeek(rawOut);
           }
         } else {
-          // Cursor affordance for In/Out handles, draggable point markers, and zoomed pan
+          // Cursor affordance for In/Out handles, draggable point markers, range trim/move, and zoomed pan
           const handle = this._hitTestRangeHandle(relX, relY);
           if (handle) {
             vp.style.cursor = 'ew-resize';
           } else if (e.altKey && this.zoom > 1) {
             vp.style.cursor = 'grab';
+          } else if (e.pointerType !== 'touch') {
+            const hoverHit = this._hitTestMarkerHit(relX, relY);
+            if (
+              hoverHit &&
+              hoverHit.isPoint !== false &&
+              hoverHit.notes &&
+              hoverHit.notes.length === 1 &&
+              typeof this.onNoteRetimed === 'function'
+            ) {
+              vp.style.cursor = 'grab';
+            } else if (
+              hoverHit &&
+              hoverHit.kind === 'range' &&
+              typeof this.onNoteRangeRetime === 'function'
+            ) {
+              const rangeMode = this._getRangeHitMode(hoverHit, relX);
+              vp.style.cursor =
+                rangeMode === 'start' || rangeMode === 'end'
+                  ? 'ew-resize'
+                  : rangeMode === 'move'
+                    ? 'grab'
+                    : 'pointer';
+            } else {
+              vp.style.cursor = 'pointer';
+            }
           } else {
-            const hoverHit =
-              typeof this.onNoteRetimed === 'function' ? this._hitTestMarkerHit(relX, relY) : null;
-            const canRetime = Boolean(
-              hoverHit && hoverHit.isPoint !== false && hoverHit.notes && hoverHit.notes.length === 1,
-            );
-            vp.style.cursor = canRetime ? 'grab' : 'pointer';
+            vp.style.cursor = 'pointer';
           }
           this._updateHover(e.clientX, relX, relY);
         }
@@ -2113,14 +2428,16 @@
       });
 
       const endDrag = (e) => {
-        if (!this._dragMode && !this._pendingRetime) return;
+        if (!this._dragMode && !this._pendingRetime && !this._pendingRangeRetime) return;
         if (e.pointerId !== this._dragPointerId) return;
         const prevMode = this._dragMode;
         const pendingRetime = this._pendingRetime;
+        const pendingRangeRetime = this._pendingRangeRetime;
         this._dragMode = null;
         this._dragPointerId = null;
         this._rangeAnchorFrame = null;
         this._pendingRetime = null;
+        this._pendingRangeRetime = null;
         try {
           if (vp.releasePointerCapture) vp.releasePointerCapture(e.pointerId);
         } catch {
@@ -2140,6 +2457,32 @@
               }
             } else {
               this.onSelectNote(pendingRetime.note);
+            }
+          } else {
+            this._hideHover();
+          }
+          this.requestRender();
+          return;
+        }
+
+        if (pendingRangeRetime) {
+          vp.style.cursor = 'pointer';
+          if (e.type !== 'pointercancel') {
+            if (prevMode === 'retime-range' && pendingRangeRetime.active) {
+              this._hideHover();
+              if (
+                (pendingRangeRetime.previewStart !== pendingRangeRetime.origStart ||
+                  pendingRangeRetime.previewEnd !== pendingRangeRetime.origEnd) &&
+                typeof this.onNoteRangeRetime === 'function'
+              ) {
+                this.onNoteRangeRetime(
+                  pendingRangeRetime.noteId,
+                  pendingRangeRetime.previewStart,
+                  pendingRangeRetime.previewEnd,
+                );
+              }
+            } else {
+              this.onSelectNote(pendingRangeRetime.note);
             }
           } else {
             this._hideHover();
@@ -2181,7 +2524,7 @@
       vp.addEventListener('pointerup', endDrag);
       vp.addEventListener('pointercancel', endDrag);
       vp.addEventListener('pointerleave', () => {
-        if (!this._dragMode && !this._pendingRetime) this._hideHover();
+        if (!this._dragMode && !this._pendingRetime && !this._pendingRangeRetime) this._hideHover();
       });
 
       vp.addEventListener(
