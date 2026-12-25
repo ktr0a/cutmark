@@ -284,22 +284,22 @@
   }
 
   function drawLiveBlurFrame(ctx, rx, ry, rw, rh) {
+    const x = rx + 0.5;
+    const y = ry + 0.5;
+    const w = Math.max(0, rw - 1);
+    const h = Math.max(0, rh - 1);
     ctx.save();
     ctx.lineWidth = 1;
     if (typeof ctx.setLineDash === 'function') {
       ctx.setLineDash([]);
     }
-    ctx.strokeStyle = 'rgba(0, 0, 0, 0.72)';
-    ctx.strokeRect(rx + 0.5, ry + 0.5, Math.max(0, rw - 1), Math.max(0, rh - 1));
+    ctx.strokeStyle = 'rgba(0, 0, 0, 0.65)';
+    ctx.strokeRect(x, y, w, h);
     if (typeof ctx.setLineDash === 'function') {
       ctx.setLineDash([5, 4]);
     }
-    ctx.strokeStyle = 'rgba(238, 236, 230, 0.80)';
-    if (rw >= 4 && rh >= 4) {
-      ctx.strokeRect(rx + 1.5, ry + 1.5, Math.max(0, rw - 3), Math.max(0, rh - 3));
-    } else {
-      ctx.strokeRect(rx + 0.5, ry + 0.5, Math.max(0, rw - 1), Math.max(0, rh - 1));
-    }
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.90)';
+    ctx.strokeRect(x, y, w, h);
     if (typeof ctx.setLineDash === 'function') {
       ctx.setLineDash([]);
     }
@@ -673,7 +673,7 @@
         input.style.borderColor = 'rgba(11, 13, 17, 0.24)';
         input.style.textShadow = 'none';
       } else {
-        input.style.color = col.toLowerCase() === '#ff453a' ? '#ff7a72' : col;
+        input.style.color = col.toLowerCase() === '#ff453a' ? '#ff857d' : col;
         input.style.background = 'rgba(11, 13, 17, 0.90)';
         input.style.borderColor = 'rgba(255, 255, 255, 0.28)';
         input.style.textShadow = '0 1px 3px rgba(0, 0, 0, 0.95)';
@@ -1362,22 +1362,21 @@
             if (str.length > 0) {
               const layout = getTextLayout(ctx, stroke, w, h);
               const darkInk = isVeryDarkColor(color);
-              ctx.shadowBlur = 0;
-              ctx.shadowColor = 'transparent';
+              ctx.shadowColor = 'rgba(0, 0, 0, 0.45)';
+              ctx.shadowBlur = 8;
+              ctx.shadowOffsetX = 0;
+              ctx.shadowOffsetY = 2;
               drawRoundedRectPath(ctx, layout.pillX, layout.pillY, layout.pillW, layout.pillH, layout.radius);
-              if (darkInk) {
-                ctx.fillStyle = 'rgba(238, 236, 230, 0.94)';
-                ctx.fill();
-                ctx.lineWidth = 1;
-                ctx.strokeStyle = 'rgba(11, 13, 17, 0.24)';
-                ctx.stroke();
-              } else {
-                ctx.fillStyle = 'rgba(11, 13, 17, 0.90)';
-                ctx.fill();
-                ctx.lineWidth = 1;
-                ctx.strokeStyle = 'rgba(255, 255, 255, 0.16)';
-                ctx.stroke();
-              }
+              ctx.fillStyle = darkInk ? 'rgba(238, 236, 230, 0.94)' : 'rgba(11, 13, 17, 0.90)';
+              ctx.fill();
+
+              ctx.shadowColor = 'transparent';
+              ctx.shadowBlur = 0;
+              ctx.shadowOffsetX = 0;
+              ctx.shadowOffsetY = 0;
+              ctx.lineWidth = 1;
+              ctx.strokeStyle = darkInk ? 'rgba(11, 13, 17, 0.24)' : 'rgba(255, 255, 255, 0.16)';
+              ctx.stroke();
 
               ctx.save();
               drawRoundedRectPath(ctx, layout.pillX, layout.pillY, layout.pillW, layout.pillH, layout.radius);
@@ -1397,7 +1396,7 @@
                 ctx.shadowBlur = Math.max(1.5, layout.fontSize * 0.12);
                 ctx.shadowOffsetX = 0;
                 ctx.shadowOffsetY = 1;
-                ctx.fillStyle = color.trim().toLowerCase() === '#ff453a' ? '#ff7a72' : color;
+                ctx.fillStyle = color.trim().toLowerCase() === '#ff453a' ? '#ff857d' : color;
               }
 
               for (let i = 0; i < layout.lines.length; i++) {
@@ -1428,16 +1427,16 @@
             ctx.shadowOffsetY = 0;
             ctx.beginPath();
             ctx.arc(cx, cy, r, 0, Math.PI * 2);
-            ctx.lineWidth = 1.5;
+            ctx.lineWidth = 1.25;
             ctx.strokeStyle = 'rgba(11, 13, 17, 0.85)';
             ctx.stroke();
 
-            const fontSize = Math.round(r * (numStr.length >= 2 ? 1.02 : 1.2));
-            ctx.font = `700 ${fontSize}px "Bahnschrift", "DIN Alternate", system-ui, sans-serif`;
+            const fontPx = Math.round(r * (numStr.length >= 2 ? 1.02 : 1.2));
+            ctx.font = `700 ${fontPx}px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif`;
             ctx.textAlign = 'center';
             ctx.textBaseline = 'middle';
             ctx.fillStyle = isLightColor(color) ? '#101113' : '#ffffff';
-            ctx.fillText(numStr, cx, cy + 0.5);
+            ctx.fillText(numStr, cx, cy + r * 0.06);
           }
 
           ctx.restore();
@@ -2726,6 +2725,7 @@
     _handleKeyDown(e) {
       if (!this._enabled) return;
       if (document.querySelector('.modal-backdrop:not(.hidden)')) return;
+      if (document.querySelector('#session-menu:not(.hidden)')) return;
       const activeEl = document.activeElement;
       if (
         (Cutmark.utils && Cutmark.utils.isEditableElement && Cutmark.utils.isEditableElement(activeEl)) ||

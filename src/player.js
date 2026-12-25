@@ -12,6 +12,18 @@
   const SMPTE_4PART_RE = /^(\d{1,2}):(\d{1,2}):(\d{1,2})([:;])(\d{1,2})$/;
   const SMPTE_3PART_RE = /^(\d{1,2}):(\d{1,2}):(\d{1,2})$/;
 
+  function _exactRate(fps) {
+    if (Cutmark.utils && typeof Cutmark.utils.exactFps === 'function') {
+      return Cutmark.utils.exactFps(fps);
+    }
+    const f = Number(fps);
+    if (!Number.isFinite(f) || f <= 0) return 30;
+    if (Math.abs(f - 23.976) < 0.005) return 24000 / 1001;
+    if (Math.abs(f - 29.97) < 0.005) return 30000 / 1001;
+    if (Math.abs(f - 59.94) < 0.005) return 60000 / 1001;
+    return f;
+  }
+
   function getDropFrameInfo(fps) {
     const fpsNum = Number(fps) > 0 ? Number(fps) : 30;
     if (Math.abs(fpsNum - 29.97) < 0.015 || Math.abs(fpsNum - 30000 / 1001) < 0.015) {
@@ -104,8 +116,8 @@
 
   function renderFrameToCanvas(videoEl, strokes, opts) {
     const options = opts || {};
-    const vw = videoEl.videoWidth || 0;
-    const vh = videoEl.videoHeight || 0;
+    const vw = (videoEl && videoEl.videoWidth) || (options.skipVideoDraw && options.canvas ? options.canvas.width : 0) || 0;
+    const vh = (videoEl && videoEl.videoHeight) || (options.skipVideoDraw && options.canvas ? options.canvas.height : 0) || 0;
     if (!vw || !vh) return null;
 
     let w = vw;
@@ -140,7 +152,10 @@
     }
 
     if (Array.isArray(strokes) && strokes.length > 0 && Cutmark.Annotator) {
-      Cutmark.Annotator.render(ctx, strokes, w, h, { source: canvas });
+      const canUseVideo =
+        Boolean(videoEl) &&
+        (!options.skipVideoDraw || typeof videoEl.readyState !== 'number' || videoEl.readyState >= 2);
+      Cutmark.Annotator.render(ctx, strokes, w, h, { source: canUseVideo ? videoEl : canvas });
     }
     return canvas;
   }
@@ -403,6 +418,22 @@
       const str = raw.trim();
       if (!str) return null;
 
+      if (str[0] === '+' || str[0] === '-') {
+        const relSecMatch = str.match(/^([+-]\d+(?:\.\d+)?)\s*s$/i);
+        if (relSecMatch) {
+          return clamp(
+            this.currentFrame + Math.round(parseFloat(relSecMatch[1]) * _exactRate(this.fps)),
+            0,
+            this.maxFrame,
+          );
+        }
+        const relFrameMatch = str.match(/^([+-]\d+)\s*f?$/i);
+        if (relFrameMatch) {
+          return clamp(this.currentFrame + parseInt(relFrameMatch[1], 10), 0, this.maxFrame);
+        }
+        return null;
+      }
+
       const resolveRelative = (absFrames) => {
         if (this.startTcFrames <= 0) {
           return clamp(Math.round(absFrames), 0, this.maxFrame);
@@ -425,6 +456,18 @@
         }
         return clamp(Math.round(rel), 0, this.maxFrame);
       };
+
+      if (/^\d{8}$/.test(str)) {
+        const sep = this.dropFrame ? ';' : ':';
+        const smpteStr = `${str.slice(0, 2)}:${str.slice(2, 4)}:${str.slice(4, 6)}${sep}${str.slice(6, 8)}`;
+        const dfArg = Boolean(this.dropFrame);
+        const utils = Cutmark.utils;
+        const absFrames =
+          utils && typeof utils.parseStartTcToFrames === 'function'
+            ? utils.parseStartTcToFrames(smpteStr, this.fps, dfArg)
+            : parseFallbackStartTcToFrames(smpteStr, this.fps, dfArg);
+        return resolveRelative(absFrames);
+      }
 
       if (SMPTE_4PART_RE.test(str)) {
         const dfInfo = getDropFrameInfo(this.fps);
@@ -464,7 +507,7 @@
 
     frameToMidpointTime(frame) {
       const f = clamp(Math.round(frame), 0, this.maxFrame);
-      const mid = (f + 0.5) / this.fps;
+      const mid = (f + 0.5) / _exactRate(this.fps);
       const dur =
         Number.isFinite(this.videoEl.duration) && this.videoEl.duration > 0
           ? this.videoEl.duration
@@ -477,12 +520,12 @@
 
     mediaTimeToFrame(mediaTime) {
       if (!Number.isFinite(mediaTime) || mediaTime < 0) return 0;
-      return clamp(Math.floor(mediaTime * this.fps + 0.05), 0, this.maxFrame);
+      return clamp(Math.floor(mediaTime * _exactRate(this.fps) + 0.05), 0, this.maxFrame);
     }
 
     currentTimeToFrame(t) {
       if (!Number.isFinite(t) || t < 0) return 0;
-      return clamp(Math.floor(t * this.fps + 0.05), 0, this.maxFrame);
+      return clamp(Math.floor(t * _exactRate(this.fps) + 0.05), 0, this.maxFrame);
     }
 
     loadBlobUrl(url, opts) {
@@ -562,7 +605,7 @@
             resolvedDuration = this.videoEl.currentTime;
           }
           this.duration = resolvedDuration;
-          this.totalFrames = Math.max(1, Math.round(this.duration * this.fps));
+          this.totalFrames = Math.max(1, Math.round(this.duration * _exactRate(this.fps)));
           if (this.controls && this.controls.tcTotal) {
             this.controls.tcTotal.textContent = `/ ${this._formatDisplayTimecode(this.maxFrame)}`;
           }
@@ -644,12 +687,14 @@
         this._resetFpsSampling();
       }
       if (this.loaded) {
-        this.totalFrames = Math.max(1, Math.round(this.duration * this.fps));
+        const prevExact = _exactRate(prevFps);
+        const nextExact = _exactRate(this.fps);
+        this.totalFrames = Math.max(1, Math.round(this.duration * nextExact));
         if (this.inFrame !== null) {
-          this.inFrame = clamp(Math.round((this.inFrame / prevFps) * this.fps), 0, this.maxFrame);
+          this.inFrame = clamp(Math.round((this.inFrame / prevExact) * nextExact), 0, this.maxFrame);
         }
         if (this.outFrame !== null) {
-          this.outFrame = clamp(Math.round((this.outFrame / prevFps) * this.fps), 0, this.maxFrame);
+          this.outFrame = clamp(Math.round((this.outFrame / prevExact) * nextExact), 0, this.maxFrame);
         }
         if (!this._hasValidRange()) {
           this.loopRange = false;
@@ -757,8 +802,10 @@
 
       v.addEventListener('pause', () => {
         this._resetFpsSampling();
-        this._stopAtFrame = null;
-        this._playingNoteContext = false;
+        if (!v.ended) {
+          this._stopAtFrame = null;
+          this._playingNoteContext = false;
+        }
         if (this._shuttleRate >= 0) {
           this._shuttleRate = 0;
           this.videoEl.playbackRate = this._normalSpeed;
@@ -813,7 +860,7 @@
           Math.abs(v.duration - this.duration) > 0.01
         ) {
           this.duration = v.duration;
-          this.totalFrames = Math.max(1, Math.round(this.duration * this.fps));
+          this.totalFrames = Math.max(1, Math.round(this.duration * _exactRate(this.fps)));
           if (this.controls && this.controls.tcTotal) {
             this.controls.tcTotal.textContent = `/ ${this._formatDisplayTimecode(this.maxFrame)}`;
           }
@@ -904,7 +951,10 @@
         return;
       }
       if (!this._playingNoteContext && this.loopRange && this._hasValidRange()) {
-        if (this.currentFrame >= this.outFrame || this.videoEl.currentTime >= (this.outFrame + 0.5) / this.fps) {
+        if (
+          this.currentFrame >= this.outFrame ||
+          this.videoEl.currentTime >= (this.outFrame + 0.5) / _exactRate(this.fps)
+        ) {
           this.seekToFrame(this.inFrame, { pause: false });
         }
       }
@@ -960,7 +1010,7 @@
         this.seekToFrame(note.frame, { pause: false });
         this.showHud(`Playing range ${this._formatDisplayTimecode(note.frame)}–${this._formatDisplayTimecode(note.endFrame)}`);
       } else {
-        const preRoll = Math.max(0, note.frame - Math.round(this.fps * 1.0));
+        const preRoll = Math.max(0, note.frame - Math.round(_exactRate(this.fps) * 1.0));
         this._stopAtFrame = null;
         this.seekToFrame(preRoll, { pause: false });
         this.showHud(`1s pre-roll to ${this._formatDisplayTimecode(note.frame)}`);
@@ -1080,9 +1130,10 @@
         const ts = performance.now();
         const dt = Math.min(0.15, (ts - this._reverseLastTs) / 1000);
         this._reverseLastTs = ts;
-        this._reverseAccum += dt * Math.abs(this._shuttleRate) * this.fps;
+        const exactFps = _exactRate(this.fps);
+        this._reverseAccum += dt * Math.abs(this._shuttleRate) * exactFps;
 
-        if (this._reverseAccum >= Math.max(1, Math.round(this.fps / 20))) {
+        if (this._reverseAccum >= Math.max(1, Math.round(exactFps / 20))) {
           const framesBack = Math.floor(this._reverseAccum);
           this._reverseAccum -= framesBack;
           const next = Math.max(0, (this._pendingFrame ?? this.currentFrame) - framesBack);
@@ -1145,7 +1196,7 @@
       if (!this.loaded) return;
       this.onBeforeStep();
       const base = this._pendingFrame !== null ? this._pendingFrame : this.currentFrame;
-      const framesDelta = Math.round(deltaSec * this.fps);
+      const framesDelta = Math.round(deltaSec * _exactRate(this.fps));
       this.seekToFrame(base + framesDelta, { pause: false });
       this.showHud(`${deltaSec > 0 ? '+' : ''}${deltaSec}s`);
     }

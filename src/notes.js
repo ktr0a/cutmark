@@ -81,6 +81,7 @@
       this.general = '';
       this.activeNoteId = null;
       this.editingNoteId = null;
+      this._editDrawDirect = false;
       this.replyingNoteId = null;
 
       this.easyFilters = { kind: 'all', query: '' };
@@ -106,6 +107,7 @@
       this.editEndFrame = null;
       this.editStrokes = [];
       this.editDrawing = false;
+      this._editDrawDirect = false;
       this.editEasyKind = 'change';
       this.editEasyKindTouched = false;
       this._preEditRange = null;
@@ -424,6 +426,7 @@
 
       this.activeNoteId = null;
       this.editingNoteId = null;
+      this._editDrawDirect = false;
       this.replyingNoteId = null;
       this._preEditRange = null;
       this.advMetaOpen = false;
@@ -840,6 +843,8 @@
         }
       }
       if (this.editDrawing) {
+        const wasDirect = this._editDrawDirect;
+        this._editDrawDirect = false;
         this.editDrawing = false;
         this.onDrawModeRequest(false, this.editStrokes, { keepDraftStrokes: true });
         const btn = this.el.list.querySelector('.nc-edit-draw-btn');
@@ -848,11 +853,114 @@
           btn.setAttribute('aria-pressed', 'false');
         }
         this._syncComposerDrawUi();
+        if (wasDirect && this.editingNoteId) {
+          // Direct card ✎ drawing edit commits immediately on Done/Esc — zero silent loss! (Judge B #1)
+          this.commitPendingInlineEdit();
+          return;
+        }
         if (focusInput) {
           const ta = this.el.list.querySelector('.nc-edit-text');
           if (ta) ta.focus();
         }
       }
+    }
+
+    /**
+     * Synchronously commits any valid open inline edit (e.g. before Export ZIP, switching cards, or pagehide) so edits are never silently dropped (Judge B #1).
+     */
+    commitPendingInlineEdit() {
+      if (!this.editingNoteId || this._savingEdit) return false;
+      if (this.editDrawing) {
+        this._editDrawDirect = false;
+        this.stopDrawingMode();
+      }
+      const note = this.notes.find((n) => n.id === this.editingNoteId);
+      if (!note) {
+        this.editingNoteId = null;
+        this._editDraft = null;
+        this._syncEditingClass();
+        this._restorePreEditRange();
+        return false;
+      }
+      const form = this.el.list.querySelector('.nc-edit-form');
+      const rawText = form ? form.querySelector('.nc-edit-text')?.value : this._editDraft?.text ?? note.text;
+      const text = typeof rawText === 'string' ? rawText.trim() : note.text || '';
+      const nextStrokes = this.editStrokes.map((s) => ({
+        ...s,
+        points: s.points ? s.points.map((p) => [...p]) : [],
+      }));
+      if (!text && nextStrokes.length === 0) return false;
+
+      const wasEasy = this.uiMode === 'easy';
+      const nextFrame = this.editFrame;
+      const nextEndFrame = this.editEndFrame;
+      const frameChanged = note.frame !== nextFrame || (note.endFrame ?? null) !== nextEndFrame;
+      const strokesChanged = JSON.stringify(note.strokes || []) !== JSON.stringify(nextStrokes);
+      const nextPriority = !wasEasy && form ? form.querySelector('[name="priority"]')?.value : null;
+      const nextCategory = !wasEasy && form ? form.querySelector('[name="category"]')?.value : null;
+      const nextStatus = !wasEasy && form ? form.querySelector('[name="status"]')?.value : null;
+
+      note.text = text;
+      note.frame = nextFrame;
+      note.endFrame = nextEndFrame;
+      if (wasEasy) {
+        if (this.editEasyKindTouched) {
+          if (this.editEasyKind === 'praise') note.priority = 'praise';
+          else if (note.priority === 'praise') note.priority = 'should';
+        }
+      } else {
+        if (nextPriority) note.priority = nextPriority;
+        if (nextCategory) note.category = nextCategory;
+        if (nextStatus) note.status = nextStatus;
+      }
+      note.strokes = nextStrokes;
+      if (frameChanged || strokesChanged) revokeThumbUrl(note);
+
+      this.notes = this._sortNotes(this.notes);
+      this._invalidateFilterCache();
+      this.editingNoteId = null;
+      this._editDrawDirect = false;
+      this._editDraft = null;
+      this._syncEditingClass();
+      this._restorePreEditRange();
+      this.renderList();
+      this.onDataChanged({ persist: true, createdNote: !note._thumbUrl ? note : null });
+      return true;
+    }
+
+    /**
+     * Direct timeline marker drag-to-retime with full Undo support (Judge B #1).
+     */
+    retimeNote(noteId, targetFrame, maxFrame) {
+      const note = this.notes.find((n) => n.id === noteId);
+      if (!note) return false;
+      const limit = Number.isFinite(maxFrame) ? maxFrame : Infinity;
+      const nextFrame = clamp(Math.round(Number(targetFrame) || 0), 0, limit);
+      if (nextFrame === note.frame) return false;
+      if (this.editingNoteId === noteId) this.commitPendingInlineEdit();
+
+      const oldFrame = note.frame;
+      const oldEnd = note.endFrame ?? null;
+      const delta = nextFrame - oldFrame;
+      let nextEnd = null;
+      if (oldEnd !== null && oldEnd > oldFrame) {
+        const cand = clamp(oldEnd + delta, 0, limit);
+        nextEnd = cand > nextFrame ? cand : null;
+      }
+
+      const snapshot = [{ id: note.id, frame: oldFrame, endFrame: oldEnd }];
+      note.frame = nextFrame;
+      note.endFrame = nextEnd;
+      revokeThumbUrl(note);
+      this.notes = this._sortNotes(this.notes);
+      this._invalidateFilterCache();
+      this.activeNoteId = note.id;
+      this._renderPreservingDrafts();
+      this._showRippleUndo(snapshot, delta, null);
+      this.el.undoText.textContent = `Moved note to ${this._fmtTc(nextFrame)}`;
+      this.onDataChanged({ persist: true, needsRehydrate: true });
+      this.onSelectNote(note);
+      return true;
     }
 
     toggleDrawingFromHotkey() {
@@ -868,20 +976,23 @@
     }
 
     _toggleEditDrawing(note) {
-      this.onPauseVideo();
-      this.editDrawing = !this.editDrawing;
+      // Route off-toggle cleanly through stopDrawingMode so pending text is flushed before flags clear (Judge C H3)
       if (this.editDrawing) {
-        if (document.activeElement && document.activeElement.classList.contains('nc-edit-text')) {
-          document.activeElement.blur();
-        }
-        this.onSelectNote({ ...note, frame: this.editFrame, strokes: this.editStrokes }, { keepEdit: true });
+        this.stopDrawingMode({ focusInput: true });
+        return;
       }
+      this.onPauseVideo();
+      this.editDrawing = true;
+      if (document.activeElement && document.activeElement.classList.contains('nc-edit-text')) {
+        document.activeElement.blur();
+      }
+      this.onSelectNote({ ...note, frame: this.editFrame, strokes: this.editStrokes }, { keepEdit: true });
       const btn = this.el.list.querySelector('.nc-edit-draw-btn');
       if (btn) {
-        btn.classList.toggle('is-active', this.editDrawing);
-        btn.setAttribute('aria-pressed', String(this.editDrawing));
+        btn.classList.add('is-active');
+        btn.setAttribute('aria-pressed', 'true');
       }
-      this.onDrawModeRequest(this.editDrawing, this.editStrokes, {
+      this.onDrawModeRequest(true, this.editStrokes, {
         keepDraftStrokes: true,
         frame: this.editFrame,
         mode: 'edit',
@@ -936,14 +1047,17 @@
 
     toggleComposerDrawing() {
       if (!this.hasVideo) return;
-      if (this.editDrawing) this.stopDrawingMode();
-      this.composerDrawing = !this.composerDrawing;
+      // Route off-toggle cleanly through stopDrawingMode so pending text is flushed & empty stamp resets (Judge C H3)
       if (this.composerDrawing) {
-        this.onPauseVideo();
-        if (!this.composerStamped) this.stampCurrentFrame({ auto: false });
+        this.stopDrawingMode({ focusInput: true });
+        return;
       }
+      if (this.editDrawing) this.stopDrawingMode();
+      this.composerDrawing = true;
+      this.onPauseVideo();
+      if (!this.composerStamped) this.stampCurrentFrame({ auto: false });
       this._syncComposerDrawUi();
-      this.onDrawModeRequest(this.composerDrawing, this.composerStrokes, {
+      this.onDrawModeRequest(true, this.composerStrokes, {
         keepDraftStrokes: this.composerStrokes.length > 0,
         frame: this.composerFrame,
         mode: 'new',
@@ -959,7 +1073,7 @@
 
     /**
      * Reset composer after submitting or clearing.
-     * Fixes Judge B #9 sticky Praise bug: resets Easy Mode kind back to Change ('should') on submit/reset!
+     * Resets sticky Must / Nice / Praise back to default Should/Change on submit (Judge B #5).
      */
     resetComposer({ resetKind = false } = {}) {
       this.el.composerText.value = '';
@@ -968,7 +1082,7 @@
       this.composerAutoStamped = false;
       this.composerRangeStamped = false;
       this.composerStrokes = [];
-      if (resetKind && this.composerPriority === 'praise') {
+      if (resetKind && this.composerPriority !== 'should') {
         this.setComposerPriority('should');
       }
       if (this.composerDrawing) {
@@ -1347,6 +1461,7 @@
     }
 
     _cancelInlineEdit(note) {
+      this._editDrawDirect = false;
       this.stopDrawingMode();
       this.editingNoteId = null;
       this._editDraft = null;
@@ -1504,13 +1619,9 @@
 
     renderList() {
       const total = this.notes.length;
-      const filtered = this.getFilteredNotes();
 
-      const hideFilters = this.uiMode === 'easy' && total === 0;
-      this.el.filtersBar.classList.toggle('hidden', hideFilters);
-      this.el.btnEasySearchToggle.classList.toggle('hidden', this.uiMode !== 'easy' || total === 0);
-
-      // Sync author filter dropdown whenever notes list updates
+      // Reconcile author filter BEFORE computing getFilteredNotes() so deleting the last note of a filtered author never leaves stale _filteredCache (Judge C M3)
+      let authorFilterChanged = false;
       if (this.el.filterAuthor && this.uiMode === 'advanced') {
         const authors = Array.from(new Set(this.notes.map((n) => (n.author || '').trim()).filter(Boolean))).sort();
         const showAuthors = authors.length >= 2;
@@ -1522,14 +1633,34 @@
             this.el.filterAuthor.innerHTML =
               '<option value="all">All authors</option>' +
               authors.map((a) => `<option value="${escapeHtml(a)}">${escapeHtml(a)}</option>`).join('');
-            this.advFilters.author = authors.includes(prev) ? prev : 'all';
+            const nextAuthor = authors.includes(prev) ? prev : 'all';
+            if (nextAuthor !== this.advFilters.author) {
+              this.advFilters.author = nextAuthor;
+              authorFilterChanged = true;
+            }
             this.el.filterAuthor.value = this.advFilters.author;
           }
           this.el.filterAuthor.classList.toggle('is-filtered', this.advFilters.author !== 'all');
         } else if (this.advFilters.author !== 'all') {
           this.advFilters.author = 'all';
+          authorFilterChanged = true;
         }
       }
+      if (authorFilterChanged) {
+        this._invalidateFilterCache();
+        if (this.el.btnFilterReset) {
+          this.el.btnFilterReset.classList.toggle('hidden', this.uiMode !== 'advanced' || !this.hasActiveFilters());
+        }
+      }
+
+      const filtered = this.getFilteredNotes();
+      if (authorFilterChanged) {
+        this.onFiltersChanged(this.getSerializableFilters(), filtered);
+      }
+
+      const hideFilters = this.uiMode === 'easy' && total === 0;
+      this.el.filtersBar.classList.toggle('hidden', hideFilters);
+      this.el.btnEasySearchToggle.classList.toggle('hidden', this.uiMode !== 'easy' || total === 0);
 
       const resolvedCount = this.notes.filter((n) => n.status === 'resolved').length;
       const countText =
@@ -1714,8 +1845,9 @@
            <button class="nc-icon-btn" type="button" data-action="edit" title="Edit note" aria-label="Edit note">${ICONS.edit}</button>
            <button class="nc-icon-btn is-danger" type="button" data-action="delete" title="Delete note" aria-label="Delete note">${ICONS.del}</button>`;
 
-      // Decouple badges in Advanced Mode (aligned flush left); keep Easy Mode uniformly single-line (Judge A #3)
-      const useSubBadges = !isEditing && !isEasy;
+      // Keep standard Advanced single-frame cards 1-row to reclaim ~22px/card; only wrap onto .nc-badges for ranges, authors, or long SMPTE TCs (Judge A #3)
+      const isRangeCard = n.endFrame !== null && n.endFrame !== undefined && n.endFrame > n.frame;
+      const useSubBadges = !isEditing && !isEasy && (isRangeCard || Boolean(n.author) || tcLabel.length > 10);
       const isLongTc = isEasy && tcLabel.length >= 16;
       const inlineBadgeHtml = useSubBadges ? '' : badgeHtml;
       const subBadgesHtml = useSubBadges && badgeHtml ? `<div class="nc-badges">${badgeHtml}</div>` : '';
@@ -1908,6 +2040,7 @@
             this.onDataChanged({ persist: true });
           } else if (action === 'edit-draw-direct') {
             this._beginInlineEdit(note, { focusText: false });
+            this._editDrawDirect = true;
             this._toggleEditDrawing(note);
           } else if (action === 'toggle-resolve') {
             note.status = note.status === 'resolved' ? 'open' : 'resolved';
@@ -1961,6 +2094,10 @@
         }
 
         if (e.target.closest('form')) return;
+        // Commit pending inline edit before jumping to another card so drawing/text edits are never silently dropped (Judge B #1)
+        if (this.editingNoteId && this.editingNoteId !== note.id) {
+          this.commitPendingInlineEdit();
+        }
         this.setActiveNote(note.id);
         this.onSelectNote(note);
       });

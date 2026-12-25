@@ -4,7 +4,7 @@
 
   const Cutmark = (global.Cutmark = global.Cutmark || {});
 
-  Cutmark.VERSION = '9.0.0';
+  Cutmark.VERSION = '10.0.0';
 
   Cutmark.PRIORITIES = [
     { id: 'must', label: 'Must', color: '#e05252', shortcut: '1' },
@@ -245,6 +245,15 @@
       idx++;
     }
     return `${val.toFixed(idx === 0 ? 0 : 1)} ${units[idx]}`;
+  }
+
+  function exactFps(fps) {
+    const f = Number(fps);
+    if (!Number.isFinite(f) || f <= 0) return 30;
+    if (Math.abs(f - 23.976) < 0.005) return 24000 / 1001;
+    if (Math.abs(f - 29.97) < 0.005) return 30000 / 1001;
+    if (Math.abs(f - 59.94) < 0.005) return 60000 / 1001;
+    return f;
   }
 
   function formatFps(fps) {
@@ -1326,6 +1335,7 @@
     formatSessionTimecode,
     formatDuration,
     formatFileSize,
+    exactFps,
     formatFps,
     parseTimecode,
     slugify,

@@ -710,6 +710,10 @@
                 <input id="chk-export-fullres" class="studio-check" type="checkbox">
                 <span>Export full native resolution (default caps at 1920px edge for faster ZIPs)</span>
               </label>
+              <label class="check-item check-item-plain">
+                <input id="chk-export-unredacted-clean" class="studio-check" type="checkbox">
+                <span>Include unredacted clean frames (default keeps Blur / Blackout redactions applied)</span>
+              </label>
             </div>
 
             <div class="field-block">
@@ -847,11 +851,12 @@
       </div>
       <div class="modal-body">
         <p id="import-conflict-msg" class="modal-prose"></p>
+        <div id="import-conflict-diff" class="conflict-diff hidden"></div>
       </div>
       <div class="modal-footer">
         <button id="btn-conflict-cancel" class="btn btn-ghost btn-sm" type="button">Cancel</button>
-        <button id="btn-conflict-merge" class="btn btn-secondary btn-sm" type="button">Merge notes</button>
-        <button id="btn-conflict-replace" class="btn btn-bone btn-sm" type="button">Replace existing</button>
+        <button id="btn-conflict-replace" class="btn btn-secondary btn-sm" type="button">Replace existing</button>
+        <button id="btn-conflict-merge" class="btn btn-bone btn-sm" type="button">Merge notes</button>
       </div>
     </div>
   </div>
@@ -869,7 +874,6 @@
           <span id="lightbox-badge" class="lightbox-badge hidden"></span>
           <span id="lightbox-cat" class="lightbox-cat hidden"></span>
           <span id="lightbox-status" class="lightbox-status hidden"></span>
-          <span id="lightbox-index" class="lightbox-index"></span>
         </div>
         <div class="lightbox-controls">
           <div class="lightbox-util-group">
@@ -880,6 +884,7 @@
               </svg>
               <span id="lightbox-zoom-label">1:1</span>
             </button>
+            <button id="btn-lightbox-range-end" class="btn btn-xs btn-ghost hidden" type="button" title="Toggle range start / end frame">In frame</button>
             <button id="btn-lightbox-copy" class="btn btn-xs btn-ghost" type="button" title="Copy frame image to clipboard">Copy frame</button>
             <button id="btn-lightbox-toggle-annot" class="btn btn-xs btn-ghost hidden" type="button" title="Toggle clean / annotated frame (C)">Show clean</button>
           </div>
@@ -888,6 +893,7 @@
             <button id="btn-lightbox-edit" class="btn btn-xs btn-ghost" type="button" title="Edit note or markup">Edit</button>
           </div>
           <div class="lightbox-nav">
+            <span id="lightbox-index" class="lightbox-index"></span>
             <button id="btn-lightbox-prev" class="btn btn-ghost btn-xs btn-icon" type="button" title="Previous note (Left)" aria-label="Previous note">
               <svg viewBox="0 0 14 14" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><polyline points="8.5 3 4.5 7 8.5 11"/></svg>
             </button>
@@ -931,10 +937,11 @@
             <div><dt><kbd>←</kbd> / <kbd>→</kbd></dt><dd>Step 1 frame</dd></div>
             <div><dt><kbd>Shift</kbd>+<kbd>←</kbd> / <kbd>→</kbd></dt><dd>Step 10 frames</dd></div>
             <div><dt><kbd>Alt</kbd>+<kbd>←</kbd> / <kbd>→</kbd></dt><dd>Jump 5 seconds</dd></div>
-            <div><dt><kbd>G</kbd></dt><dd>Jump to timecode or frame</dd></div>
+            <div><dt><kbd>G</kbd></dt><dd>Jump to TC, 8-digit NLE TC, or +30f / -2s</dd></div>
             <div><dt><kbd>I</kbd> / <kbd>O</kbd> / <kbd>X</kbd></dt><dd>Set In / Out / Clear range</dd></div>
             <div><dt><kbd>Shift</kbd>+<kbd>L</kbd></dt><dd>Loop In/Out range</dd></div>
             <div><dt><kbd>Shift</kbd>+Drag</dt><dd>Paint range on timeline</dd></div>
+            <div><dt><kbd>Alt</kbd>+Drag</dt><dd>Pan zoomed timeline (drag marker to re-time)</dd></div>
             <div><dt><kbd>+</kbd> / <kbd>-</kbd> / <kbd>0</kbd></dt><dd>Zoom timeline in / out / fit</dd></div>
             <div><dt><kbd>M</kbd> / <kbd>F</kbd> / <kbd>\</kbd></dt><dd>Mute / Fullscreen / Hide sidebar</dd></div>
             <div><dt><kbd>Shift</kbd>+<kbd>G</kbd></dt><dd>Toggle / cycle safe-zone guides</dd></div>

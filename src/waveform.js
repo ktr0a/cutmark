@@ -20,10 +20,10 @@
   const MAX_PCM_STREAM_BYTES = 128 * 1024 * 1024;
   const TARGET_STRIDED_PCM_BYTES = 64 * 1024 * 1024;
   const MAX_BINS = 72000;
-  const MAX_FRAG_TOP_BOXES = 32768;
-  const MAX_MOOF_COUNT = 8192;
+  const MAX_FRAG_TOP_BOXES = 131072;
+  const MAX_MOOF_COUNT = 32768;
   const MAX_SINGLE_MOOF_BYTES = 4 * 1024 * 1024;
-  const MAX_TOTAL_MOOF_BYTES = 32 * 1024 * 1024;
+  const MAX_TOTAL_MOOF_BYTES = 64 * 1024 * 1024;
   const MAX_FMP4_SAMPLES = 2000000;
   const MAX_WEBAUDIO_BYTES = 300 * 1024 * 1024;
   const MAX_WEBAUDIO_DURATION_SEC = 1800;
@@ -773,7 +773,7 @@
       ? tmcd.timescale / tmcd.frameDuration
       : tmcd.numberOfFrames || 0;
     let trackFps = snapBroadcastFps(rawRate, isDropFrame, tmcd.numberOfFrames);
-    if (!hasTmcdTiming && Number.isFinite(fallbackVideoFps) && fallbackVideoFps > 0) {
+    if (Number.isFinite(fallbackVideoFps) && fallbackVideoFps > 0) {
       if (!trackFps || Math.abs(fallbackVideoFps - trackFps) < 0.15) {
         trackFps =
           snapBroadcastFps(fallbackVideoFps, isDropFrame, tmcd.numberOfFrames) ||
@@ -1077,8 +1077,9 @@
     let topBoxes = 0;
     let moofCount = 0;
     let totalMoofBytes = 0;
+    let moofCapHit = false;
 
-    while (pos + 8 <= file.size && topBoxes < MAX_FRAG_TOP_BOXES && moofCount < MAX_MOOF_COUNT) {
+    while (pos + 8 <= file.size && topBoxes < MAX_FRAG_TOP_BOXES) {
       if (isAborted()) throw new Error('Waveform decode aborted');
 
       const hdrRead = Math.min(16, file.size - pos);
@@ -1109,6 +1110,10 @@
       if (pos + boxSize > file.size || pos + boxSize <= pos) break;
 
       if (type === 'moof') {
+        if (moofCount >= MAX_MOOF_COUNT) {
+          moofCapHit = true;
+          break;
+        }
         const moofOffset = pos;
         if (boxSize <= MAX_SINGLE_MOOF_BYTES && totalMoofBytes + boxSize <= MAX_TOTAL_MOOF_BYTES) {
           moofCount += 1;
@@ -1413,6 +1418,8 @@
               prevTrafEnd = baseDataOffset;
             }
           }
+        } else if (totalMoofBytes + boxSize > MAX_TOTAL_MOOF_BYTES) {
+          moofCapHit = true;
         }
       }
 
@@ -1420,10 +1427,17 @@
       topBoxes += 1;
     }
 
+    if (!moofCapHit && pos + 8 <= file.size && topBoxes >= MAX_FRAG_TOP_BOXES) {
+      moofCapHit = true;
+    }
+
     targetById.forEach((acc) => {
+      const track = acc.track;
+      if (moofCapHit) {
+        track.truncated = true;
+      }
       const n = acc.chunkOffsets.length;
       if (n === 0) return;
-      const track = acc.track;
 
       let originTick = acc.chunkStartTicks[0];
       let maxEndTick = acc.curTick;
@@ -1469,6 +1483,8 @@
         track.timescale > 0 && spanTicks > 0 ? spanTicks / track.timescale : 0;
       track.sampleCapHit = Boolean(acc.sampleCapHit);
     });
+
+    return { truncated: moofCapHit };
   }
 
   function selectChunkIndices(track, maxBytes, targetBytes) {
@@ -2076,12 +2092,14 @@
     }
 
     normalizePeaks(peaks);
-    return {
+    const result = {
       peaks,
       perSecond: totalBins / dur,
       duration: dur,
       method: 'mp4-pcm',
     };
+    if (track.truncated) result.truncated = true;
+    return result;
   }
 
   function buildWebCodecsCandidates(stsd) {
@@ -2467,12 +2485,14 @@
     }
 
     normalizePeaks(peaks);
-    return {
+    const result = {
       peaks,
       perSecond: totalBins / dur,
       duration: dur,
       method: 'mp4-webcodecs',
     };
+    if (track.truncated) result.truncated = true;
+    return result;
   }
 
   async function extractWebAudioFallback(file, durationSec, isAborted, reportProgress, isIsoContainer) {
@@ -2682,6 +2702,7 @@
               if (res) {
                 res.embeddedTimecode = embeddedTimecode;
                 res.videoFps = videoFps;
+                if (track.truncated) res.truncated = true;
                 return res;
               }
             } catch (err) {
@@ -2694,6 +2715,7 @@
               if (res) {
                 res.embeddedTimecode = embeddedTimecode;
                 res.videoFps = videoFps;
+                if (track.truncated) res.truncated = true;
                 return res;
               }
             } catch (err) {
@@ -2723,6 +2745,7 @@
   Cutmark.extractEmbeddedTimecode = extractEmbeddedTimecode;
   Cutmark.abortWaveformDecode = abortWaveformDecode;
   Cutmark._waveformInternals = {
+    MAX_MOOF_COUNT,
     probeIsoBmff,
     findMoovBox,
     parseStsd,

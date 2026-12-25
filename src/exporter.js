@@ -15,6 +15,7 @@
     formatSessionTimecode,
     formatDuration,
     formatFileSize,
+    exactFps: exactFpsUtil,
     formatFps,
     formatLocalDateTag,
     sanitizeMdInline,
@@ -29,6 +30,18 @@
     saveGlobalPrefs,
     copyTextToClipboard,
   } = Cutmark.utils;
+
+  const exactFps =
+    typeof exactFpsUtil === 'function'
+      ? exactFpsUtil
+      : (fps) => {
+          const f = Number(fps);
+          if (!Number.isFinite(f) || f <= 0) return 30;
+          if (Math.abs(f - 23.976) < 0.005) return 24000 / 1001;
+          if (Math.abs(f - 29.97) < 0.005) return 30000 / 1001;
+          if (Math.abs(f - 59.94) < 0.005) return 60000 / 1001;
+          return f;
+        };
 
   function makeAbortError() {
     const err = new Error('Export cancelled');
@@ -126,11 +139,12 @@
           vid.currentTime = targetTime;
         });
 
+      const rate = exactFps(fps);
       const seekToFrame = async (frame) => {
         if (signal && signal.aborted) throw makeAbortError();
         const dur = Number.isFinite(vid.duration) && vid.duration > 0 ? vid.duration : duration || 0;
         const maxTime = Math.max(0, dur - 0.001);
-        const targetTime = clamp((Math.max(0, frame) + 0.5) / fps, 0, maxTime);
+        const targetTime = clamp((Math.max(0, frame) + 0.5) / rate, 0, maxTime);
 
         let ok = await attemptSeek(targetTime);
         if (signal && signal.aborted) throw makeAbortError();
@@ -313,6 +327,42 @@
       .trim();
   }
 
+  function sanitizeEdlAscii(str) {
+    return sanitizeEdlText(
+      String(str ?? '')
+        .replace(/[\u2018\u2019]/g, "'")
+        .replace(/[\u201C\u201D]/g, '"')
+        .replace(/[\u2013\u2014]/g, '-')
+        .replace(/\u2026/g, '...')
+        .replace(/[^\x20-\x7e]/g, ''),
+    );
+  }
+
+  function buildScannableMarkerTitle(num, note, simple, maxLen = 56) {
+    const safeMax = Number.isFinite(Number(maxLen)) && Number(maxLen) >= 8 ? Math.floor(Number(maxLen)) : 56;
+    const catRaw = !simple && note && typeof note.category === 'string' ? note.category.trim() : '';
+    const catPart =
+      catRaw && catRaw.toLowerCase() !== 'other'
+        ? ` [${sanitizeLine(catRaw[0].toUpperCase() + catRaw.slice(1))}]`
+        : '';
+    const prefix = `#${num}${catPart}`;
+    const rawText = note && typeof note.text === 'string' ? sanitizeLine(note.text).replace(/\s+/g, ' ') : '';
+    const excerpt = rawText || 'Drawing markup';
+    const full = `${prefix} ${excerpt}`.trim();
+    if (full.length <= safeMax) return full;
+    const budget = Math.max(1, safeMax - 3);
+    let clipped = full.slice(0, budget);
+    const nextChar = full[budget];
+    if (nextChar && !/\s/.test(nextChar)) {
+      const lastSpace = clipped.lastIndexOf(' ');
+      if (lastSpace > prefix.length && lastSpace >= Math.floor(budget * 0.55)) {
+        clipped = clipped.slice(0, lastSpace);
+      }
+    }
+    clipped = clipped.replace(/[\s.,;:!?-]+$/, '') || full.slice(0, budget).trimEnd();
+    return `${clipped}...`;
+  }
+
   function escapeXml(str) {
     return String(str ?? '')
       .replace(/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/g, '')
@@ -465,20 +515,15 @@
       if (group.items.length === 1) {
         const singleNote = group.items[0].note;
         const singleNum = String(group.items[0].idx + 1).padStart(padWidth, '0');
-        const singlePrimary = simple
-          ? noteEasyKind(singleNote) === 'praise'
-            ? 'Praise'
-            : 'Change'
-          : (Cutmark.PRIORITY_MAP[singleNote.priority] || Cutmark.PRIORITY_MAP.should).label;
-        const singleCat =
-          !simple && singleNote.category && singleNote.category !== 'other'
-            ? ` [${sanitizeEdlText(singleNote.category[0].toUpperCase() + singleNote.category.slice(1))}]`
-            : '';
-        shortMarkerName = sanitizeEdlText(`#${singleNum} ${singlePrimary}${singleCat}`).slice(0, 64);
+        const edlCleanNote = {
+          ...singleNote,
+          text: sanitizeEdlAscii(singleNote && singleNote.text ? singleNote.text : ''),
+        };
+        shortMarkerName = sanitizeEdlAscii(buildScannableMarkerTitle(singleNum, edlCleanNote, simple, 56));
       } else {
         const firstNum = String(group.items[0].idx + 1).padStart(padWidth, '0');
         const lastNum = String(group.items[group.items.length - 1].idx + 1).padStart(padWidth, '0');
-        shortMarkerName = sanitizeEdlText(`#${firstNum}-#${lastNum} (${group.items.length} notes)`).slice(0, 64);
+        shortMarkerName = sanitizeEdlAscii(`#${firstNum}-#${lastNum} (${group.items.length} notes)`).slice(0, 64);
       }
 
       lines.push(`${eventNum}  001      V     C        ${inTc} ${outTc} ${inTc} ${outTc}`);
@@ -496,13 +541,14 @@
   function buildXmlMarkers(meta, notes, roundTitle, uiMode, opts = {}) {
     const safeMeta = meta || {};
     const fps = Number(safeMeta.fps) > 0 ? Number(safeMeta.fps) : 30;
+    const rate = exactFps(fps);
     const { isDropFrame, offsetFrames } = resolveTimecodeOptions(fps, opts);
     const sorted = sortNotesForExport(notes || []);
     const simple = usesSimpleBreakdown(sorted, uiMode);
     const padWidth = Math.max(2, String(sorted.length).length);
 
     const timebase = Math.max(1, Math.round(fps));
-    const ntsc = (timebase === 24 || timebase === 30 || timebase === 60) && Math.abs(fps - (timebase * 1000) / 1001) < 0.01;
+    const ntsc = (timebase === 24 || timebase === 30 || timebase === 60) && Math.abs(rate - (timebase * 1000) / 1001) < 0.01;
     const startTcStr = formatSmpteTimecode(0, fps, { dropFrame: isDropFrame, offsetFrames });
 
     const videoName = sanitizeLine(safeMeta.videoName || 'Untitled video') || 'Untitled video';
@@ -518,7 +564,7 @@
     }
     const metaDurFrames =
       Number.isFinite(Number(safeMeta.duration)) && Number(safeMeta.duration) > 0
-        ? Math.ceil(Number(safeMeta.duration) * fps)
+        ? Math.ceil(Number(safeMeta.duration) * rate)
         : 0;
     const seqDuration = Math.max(1, metaDurFrames, maxOut + 1);
     const width = Number.isFinite(Number(safeMeta.width)) && Number(safeMeta.width) > 0 ? Math.round(safeMeta.width) : 1920;
@@ -530,13 +576,8 @@
       const isRange = n.endFrame !== null && n.endFrame !== undefined && n.endFrame > n.frame;
       const outFrame = isRange ? Math.round(n.endFrame) + 1 : -1;
 
-      const primaryLabel = simple
-        ? noteEasyKind(n) === 'praise'
-          ? 'Praise'
-          : 'Change'
-        : (Cutmark.PRIORITY_MAP[n.priority] || Cutmark.PRIORITY_MAP.should).label;
       const color = noteMarkerColor(n, simple);
-      const markerName = `#${num} ${primaryLabel}`;
+      const markerName = buildScannableMarkerTitle(num, n, simple, 56);
 
       const commentParts = [];
       if (n.category && n.category !== 'other') {
@@ -718,6 +759,7 @@
     }
 
     const fps = Number(safeMeta.fps) > 0 ? Number(safeMeta.fps) : 30;
+    const exactRate = exactFps(fps);
     const rate = getFcpxmlFrameRate(fps);
     const { isDropFrame, offsetFrames } = resolveTimecodeOptions(fps, opts);
     const sorted = sortNotesForExport(notes || []);
@@ -737,7 +779,7 @@
     }
     const metaDurFrames =
       Number.isFinite(Number(safeMeta.duration)) && Number(safeMeta.duration) > 0
-        ? Math.ceil(Number(safeMeta.duration) * fps)
+        ? Math.ceil(Number(safeMeta.duration) * exactRate)
         : 0;
     const seqDurationFrames = Math.max(1, metaDurFrames, maxOut + 1);
     const seqDurationStr = fcpxmlFramesToTime(seqDurationFrames, rate);
@@ -770,12 +812,7 @@
       const markerStartStr = fcpxmlFramesToTime(offsetFrames + startFrame, rate);
       const markerDurStr = fcpxmlFramesToTime(durationFrames, rate);
 
-      const primaryLabel = simple
-        ? noteEasyKind(n) === 'praise'
-          ? 'Praise'
-          : 'Change'
-        : (Cutmark.PRIORITY_MAP[n.priority] || Cutmark.PRIORITY_MAP.should).label;
-      const markerValue = `#${num} ${primaryLabel}`;
+      const markerValue = buildScannableMarkerTitle(num, n, simple, 56);
 
       const noteParts = [];
       if (n.category && n.category !== 'other') {
@@ -887,6 +924,7 @@
 
   function buildMarkdownReport(meta, notes, general, roundTitle, frameManifest, uiMode, opts = {}) {
     const fps = meta.fps || 30;
+    const rate = exactFps(fps);
     const { isDropFrame, startTcFrames } = resolveTimecodeOptions(fps, opts);
     const simple = usesSimpleBreakdown(notes, uiMode);
     const padWidth = Math.max(2, String(notes.length).length);
@@ -927,14 +965,14 @@
     notes.forEach((n, idx) => {
       const num = String(idx + 1).padStart(padWidth, '0');
       const startTc = formatSessionTimecode(n.frame, fps, { startTcFrames, dropFrame: isDropFrame });
-      const startSec = (n.frame / fps).toFixed(2);
+      const startSec = (n.frame / rate).toFixed(2);
       const isRange = n.endFrame !== null && n.endFrame !== undefined && n.endFrame > n.frame;
       let timing = `${startTc} (frame #${n.frame}, t=${startSec}s)`;
       if (isRange) {
         const endTc = formatSessionTimecode(n.endFrame, fps, { startTcFrames, dropFrame: isDropFrame });
-        const endSec = (n.endFrame / fps).toFixed(2);
+        const endSec = (n.endFrame / rate).toFixed(2);
         const spanFrames = n.endFrame - n.frame + 1;
-        const spanSec = (spanFrames / fps).toFixed(2);
+        const spanSec = (spanFrames / rate).toFixed(2);
         timing = `${startTc}–${endTc} (frames #${n.frame}–#${n.endFrame}, t=${startSec}s–${endSec}s, ${spanSec}s)`;
       }
 
@@ -969,15 +1007,16 @@
 
       const files = frameManifest ? frameManifest.get(n.id) : null;
       if (files) {
+        const cleanLabel = files.redactedOnly ? 'Redacted frame' : 'Clean frame';
         if (files.annotated) {
           lines.push(`![Annotated frame](${files.annotated})`);
           lines.push('');
         } else if (files.clean) {
-          lines.push(`![Clean frame](${files.clean})`);
+          lines.push(`![${cleanLabel}](${files.clean})`);
           lines.push('');
         }
         if (files.annotated) lines.push(`- [Annotated frame](${files.annotated})`);
-        if (files.clean) lines.push(`- [Clean frame](${files.clean})`);
+        if (files.clean) lines.push(`- [${cleanLabel}](${files.clean})`);
         if (files.end) lines.push(`- [Range end frame](${files.end})`);
         lines.push('');
       }
@@ -988,6 +1027,7 @@
 
   function buildPlainTextReport(meta, notes, general, roundTitle, frameManifest, uiMode, opts = {}) {
     const fps = meta.fps || 30;
+    const rate = exactFps(fps);
     const { isDropFrame, startTcFrames } = resolveTimecodeOptions(fps, opts);
     const simple = usesSimpleBreakdown(notes, uiMode);
     const padWidth = Math.max(2, String(notes.length).length);
@@ -1029,7 +1069,7 @@
       if (isRange) {
         const endTc = formatSessionTimecode(n.endFrame, fps, { startTcFrames, dropFrame: isDropFrame });
         const spanFrames = n.endFrame - n.frame + 1;
-        timing = `${startTc}-${endTc} (frames #${n.frame}-#${n.endFrame}, ${(spanFrames / fps).toFixed(2)}s)`;
+        timing = `${startTc}-${endTc} (frames #${n.frame}-#${n.endFrame}, ${(spanFrames / rate).toFixed(2)}s)`;
       }
       const tags = formatNoteBadgeText(n, simple).join(' | ');
       const cleanAuthor = typeof n.author === 'string' ? sanitizeLine(n.author) : '';
@@ -1061,6 +1101,7 @@
 
   function buildSessionExportPayload(meta, notes, general, roundTitle, frameManifest, exportedAt, opts = {}) {
     const fps = (meta && meta.fps) || 30;
+    const rate = exactFps(fps);
     const { isDropFrame, startTcFrames, startTc } = resolveTimecodeOptions(fps, opts);
     return {
       format: 'cutmark-session-v1',
@@ -1089,9 +1130,9 @@
           endTimecode: isRange
             ? formatSessionTimecode(n.endFrame, fps, { startTcFrames, dropFrame: isDropFrame })
             : null,
-          startSeconds: round3(n.frame / fps),
-          endSeconds: isRange ? round3(n.endFrame / fps) : null,
-          durationSeconds: isRange ? round3((n.endFrame - n.frame + 1) / fps) : 0,
+          startSeconds: round3(n.frame / rate),
+          endSeconds: isRange ? round3(n.endFrame / rate) : null,
+          durationSeconds: isRange ? round3((n.endFrame - n.frame + 1) / rate) : 0,
           exportedFrames: files || null,
         };
         if (Array.isArray(n.strokes) && n.strokes.length > 0) {
@@ -1145,6 +1186,7 @@
         end: typeof files.end === 'string' && !files.end.startsWith('data:') ? files.end : null,
       };
       if (files.endRedacted) entry.endRedacted = true;
+      if (files.redactedOnly) entry.redactedOnly = true;
       if (entry.clean || entry.annotated || entry.end) {
         clean.set(id, entry);
       }
@@ -1162,6 +1204,7 @@
   function buildVisualHtmlReport(meta, notes, general, roundTitle, frameManifest, uiMode, exportedAtIso, opts = {}) {
     const safeMeta = meta || {};
     const fps = safeMeta.fps || 30;
+    const rate = exactFps(fps);
     const { isDropFrame, startTcFrames } = resolveTimecodeOptions(fps, opts);
     const simple = usesSimpleBreakdown(notes, uiMode);
     const padWidth = Math.max(2, String(notes.length).length);
@@ -1211,7 +1254,7 @@
         const tcDisplay = isRange ? `${startTc}–${endTc}` : startTc;
         const smpteTc = formatSmpteTimecode(n.frame, fps, { startTcFrames, dropFrame: isDropFrame });
         const frameMeta = isRange
-          ? `Frames #${n.frame}–#${n.endFrame} (${((n.endFrame - n.frame + 1) / fps).toFixed(2)}s)`
+          ? `Frames #${n.frame}–#${n.endFrame} (${((n.endFrame - n.frame + 1) / rate).toFixed(2)}s)`
           : `Frame #${n.frame}`;
 
         const badgeColor = simple
@@ -1243,13 +1286,20 @@
             .join('') + authorTagHtml;
 
         const files = frameManifest ? frameManifest.get(n.id) : null;
+        const hasMedia = Boolean(files && (files.annotated || files.clean || files.end));
+        const isSingleFrameCard = Boolean(hasMedia && !files.end);
         let mediaHtml = '';
-        if (files && (files.annotated || files.clean || files.end)) {
+        if (hasMedia) {
           const primaryImg = files.annotated || files.clean;
           const toggleBtn =
-            files.annotated && files.clean
+            files.annotated && files.clean && !files.redactedOnly
               ? `<button class="img-toggle" type="button" data-alt-src="${escapeHtml(files.clean)}" data-showing="annotated">Show clean frame</button>`
               : '';
+          const mainFigLabel = files.annotated
+            ? 'Annotated frame'
+            : files.redactedOnly
+              ? 'Redacted frame'
+              : 'Clean frame';
           const endLabel = `Range end (${endTc})${files.endRedacted ? ' · redacted' : ''}`;
           const endImgHtml = files.end
             ? `<figure class="frame-fig"><img class="zoomable-img" src="${escapeHtml(files.end)}" alt="Range end frame" data-caption="#${num} · ${escapeHtml(endLabel)}"><figcaption><span>${escapeHtml(endLabel)}</span></figcaption></figure>`
@@ -1257,7 +1307,7 @@
           mediaHtml = `<div class="note-media${files.end ? '' : ' is-single'}">
             <figure class="frame-fig">
               <img class="main-img zoomable-img" src="${escapeHtml(primaryImg)}" alt="Frame at ${escapeHtml(startTc)}" data-caption="#${num} · ${escapeHtml(tcDisplay)}">
-              <figcaption><span>${files.annotated ? 'Annotated frame' : 'Clean frame'}</span>${toggleBtn}</figcaption>
+              <figcaption><span>${mainFigLabel}</span>${toggleBtn}</figcaption>
             </figure>
             ${endImgHtml}
           </div>`;
@@ -1276,9 +1326,25 @@
             : '';
         const repliesHtml = `<div class="replies" data-replies-for="${escapeHtml(noteKey)}">${existingRepliesHtml}</div>`;
         const replyFormHtml = `<form class="reply-form" data-note-id="${escapeHtml(noteKey)}" hidden>
-            <input class="reply-input" type="text" placeholder="Add editor reply…" aria-label="Editor reply for note #${num}" maxlength="1000">
+            <input class="reply-input" type="text" placeholder="Add a reply…" aria-label="Reply for note #${num}" maxlength="1000">
             <button class="btn-reply-add" type="submit">Add</button>
           </form>`;
+
+        const bodyHtml = isSingleFrameCard
+          ? `<div class="note-split">
+            ${mediaHtml}
+            <div class="note-content">
+              <p class="note-text">${escapeHtml(n.text || '(drawing only)')}</p>
+              ${drawMetaHtml}
+              ${repliesHtml}
+              ${replyFormHtml}
+            </div>
+          </div>`
+          : `<p class="note-text">${escapeHtml(n.text || '(drawing only)')}</p>
+          ${drawMetaHtml}
+          ${repliesHtml}
+          ${replyFormHtml}
+          ${mediaHtml}`;
 
         return `<article class="note" data-note-id="${escapeHtml(noteKey)}" data-initial-status="${escapeHtml(initialStatus)}" data-priority="${escapeHtml(notePriority)}" data-category="${escapeHtml(noteCategory)}" data-author="${escapeHtml(cleanAuthor)}">
           <header class="note-head">
@@ -1297,11 +1363,7 @@
               <button class="btn-reply-toggle" type="button" data-note-id="${escapeHtml(noteKey)}" aria-expanded="false">Reply</button>
             </div>
           </header>
-          <p class="note-text">${escapeHtml(n.text || '(drawing only)')}</p>
-          ${drawMetaHtml}
-          ${repliesHtml}
-          ${replyFormHtml}
-          ${mediaHtml}
+          ${bodyHtml}
         </article>`;
       })
       .join('\n');
@@ -1405,15 +1467,18 @@
   body { margin: 0; padding: 32px 24px 72px; background: #0d0e11; color: #eeece6; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif; font-size: 14px; line-height: 1.5; }
   .sheet { max-width: 920px; margin: 0 auto; }
   header.top { padding-bottom: 18px; border-bottom: 1px solid rgba(255, 255, 255, 0.08); margin-bottom: 18px; }
-  .top-head { display: flex; align-items: center; justify-content: space-between; gap: 12px 16px; flex-wrap: wrap; margin-bottom: 10px; }
+  .top-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px 16px; flex-wrap: wrap; margin-bottom: 10px; }
   .top-title { min-width: 0; }
   .top-actions { display: inline-flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-left: auto; }
+  .download-hint { margin-top: 8px; font-size: 12px; color: #7ae5d7; }
+  .download-hint[hidden] { display: none; }
   .eyebrow { font-size: 11px; font-weight: 600; letter-spacing: 0.08em; text-transform: uppercase; color: #2eb8a6; margin-bottom: 4px; }
   h1 { margin: 0 0 6px; font-family: "Bahnschrift", "DIN Alternate", system-ui, sans-serif; font-size: 24px; font-weight: 600; letter-spacing: -0.01em; color: #eeece6; }
   .subtitle { display: flex; align-items: center; gap: 7px; font-size: 13px; color: #9ea5b1; margin-bottom: 0; }
   .brand-mark { flex-shrink: 0; color: #d7dbe2; }
   .subtitle code { font-family: "Cascadia Mono", Consolas, monospace; color: #e2e5ea; }
   .meta { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 14px; font-size: 12px; color: #9ea5b1; }
+  .meta .triage-hint { margin-left: auto; }
   .spec-strip { display: inline-flex; align-items: center; font-family: "Cascadia Mono", Consolas, monospace; font-size: 11.5px; color: #cfd3da; background: rgba(255, 255, 255, 0.04); border: 1px solid rgba(255, 255, 255, 0.08); border-radius: 4px; overflow: hidden; }
   .spec-item { padding: 2px 8px; border-right: 1px solid rgba(255, 255, 255, 0.08); }
   .spec-item:last-child { border-right: none; }
@@ -1460,7 +1525,7 @@
   .note-check { display: inline-flex; align-items: center; cursor: pointer; }
   .studio-check { appearance: none; -webkit-appearance: none; flex-shrink: 0; width: 15px; height: 15px; margin: 0; background: #14161a; border: 1.5px solid rgba(255, 255, 255, 0.24); border-radius: 3px; cursor: pointer; position: relative; display: inline-grid; place-content: center; transition: border-color 0.1s ease, background-color 0.1s ease; }
   .studio-check:hover { border-color: rgba(255, 255, 255, 0.45); }
-  .studio-check:checked { border-color: #eeece6; background-color: #eeece6; background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12' fill='none' stroke='%23101113' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpolyline points='2.25 6.25 4.75 8.75 9.75 3.25'/%3E%3C/svg%3E"); background-repeat: no-repeat; background-position: center; background-size: 11px 11px; }
+  .studio-check:checked { border-color: rgba(238, 236, 230, 0.68); background-color: rgba(238, 236, 230, 0.16); background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12' fill='none' stroke='%23eeece6' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpolyline points='2.25 6.25 4.75 8.75 9.75 3.25'/%3E%3C/svg%3E"); background-repeat: no-repeat; background-position: center; background-size: 11px 11px; }
   .note-dot { width: 8px; height: 8px; border-radius: 50%; flex-shrink: 0; display: inline-block; }
   .num { font-family: "Cascadia Mono", Consolas, monospace; font-size: 12px; color: #7e8694; }
   .tc { font-family: "Cascadia Mono", Consolas, monospace; font-size: 13px; font-weight: 600; color: #eeece6; background: rgba(255, 255, 255, 0.04); border: 1px solid rgba(255, 255, 255, 0.08); border-radius: 3px; padding: 1px 7px; cursor: pointer; line-height: 1.4; transition: border-color 0.12s ease, background 0.12s ease, color 0.12s ease; }
@@ -1484,9 +1549,9 @@
   .reply { margin-top: 4px; white-space: pre-wrap; display: flex; align-items: baseline; justify-content: flex-start; gap: 10px; }
   .reply-body { flex: 0 1 auto; min-width: 0; }
   .reply.is-editor-reply strong { color: #eeece6; }
-  .reply-controls { display: inline-flex; align-items: center; gap: 4px; flex-shrink: 0; opacity: 0.55; transition: opacity 0.12s ease; }
+  .reply-controls { display: inline-flex; align-items: center; gap: 4px; flex-shrink: 0; opacity: 0.78; color: #a9b0bc; transition: opacity 0.12s ease; }
   .reply:hover .reply-controls, .reply:focus-within .reply-controls { opacity: 1; }
-  .btn-reply-edit, .btn-reply-del { appearance: none; border: 1px solid transparent; background: transparent; color: #8c93a0; font-size: 11px; padding: 0 4px; border-radius: 3px; cursor: pointer; line-height: 1.4; }
+  .btn-reply-edit, .btn-reply-del { appearance: none; border: 1px solid transparent; background: transparent; color: inherit; font-size: 11px; padding: 0 4px; border-radius: 3px; cursor: pointer; line-height: 1.4; }
   .btn-reply-edit:hover { color: #eeece6; border-color: rgba(255, 255, 255, 0.16); background: rgba(255, 255, 255, 0.04); }
   .btn-reply-del:hover { color: #f48787; border-color: rgba(224, 82, 82, 0.3); background: rgba(224, 82, 82, 0.08); }
   .reply-edit-form { display: flex; align-items: center; gap: 6px; width: 100%; }
@@ -1501,12 +1566,19 @@
   .btn-reply-add:hover { border-color: #2eb8a6; background: #282d36; }
   .btn-reply-cancel { background: transparent; color: #9ea5b1; }
   .btn-reply-cancel:hover { color: #eeece6; border-color: rgba(255, 255, 255, 0.26); }
+  .note-split { display: grid; grid-template-columns: 1fr; gap: 12px; margin-top: 10px; }
+  .note-content { min-width: 0; }
   .note-media { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 12px; margin-top: 12px; }
-  .note-media.is-single { grid-template-columns: 1fr; max-width: none; }
+  .note-split .note-media { margin-top: 0; }
+  .note-media.is-single { grid-template-columns: auto; justify-content: start; max-width: none; }
   .frame-fig { margin: 0; background: #0b0c0f; border: 1px solid rgba(255, 255, 255, 0.08); border-radius: 4px; overflow: hidden; }
   .frame-fig img { display: block; width: 100%; height: auto; cursor: zoom-in; }
-  .note-media.is-single .frame-fig { width: 100%; max-width: 100%; margin: 0; }
-  .note-media.is-single .frame-fig img { max-height: 360px; width: auto; max-width: 100%; margin: 0 auto; display: block; object-fit: contain; }
+  .note-media.is-single .frame-fig { width: fit-content; min-width: 240px; max-width: 100%; margin: 0; }
+  .note-media.is-single .frame-fig img { max-height: 280px; width: auto; max-width: 100%; margin: 0 auto; display: block; object-fit: contain; }
+  @media (min-width: 760px) {
+    .note-split { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 16px; align-items: start; margin-top: 10px; }
+    .note-media.is-single .frame-fig { width: fit-content; min-width: 240px; max-width: 440px; margin: 0; }
+  }
   .frame-fig figcaption { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 6px 10px; font-size: 11.5px; color: #9ea5b1; background: #14161a; border-top: 1px solid rgba(255, 255, 255, 0.08); }
   .img-toggle { border: 1px solid rgba(255, 255, 255, 0.14); background: #22262e; color: #eeece6; border-radius: 3px; padding: 2px 8px; font-size: 11px; cursor: pointer; }
   .img-toggle:hover { border-color: #2eb8a6; }
@@ -1526,7 +1598,7 @@
     :root { color-scheme: light; }
     body { background: #fff; color: #111; padding: 12px; }
     header.top { border-bottom-color: #ccc; }
-    .review-toolbar, .review-lightbox, .img-toggle, .btn-reply-toggle, .reply-form, .reply-controls, .reply-edit-form, .status-select, .btn-download-json { display: none !important; }
+    .review-toolbar, .review-lightbox, .img-toggle, .btn-reply-toggle, .reply-form, .reply-controls, .reply-edit-form, .status-select, .btn-download-json, .triage-hint, .download-hint { display: none !important; }
     .general.is-empty:not(.has-general-replies) { display: none !important; }
     .note, .general, .frame-fig, .frame-fig figcaption { background: #fff; border-color: #ccc; color: #111; }
     .note.is-hidden { display: none !important; }
@@ -1558,7 +1630,13 @@
       <span class="spec-strip">${specItems.map((s) => `<span class="spec-item">${escapeHtml(s)}</span>`).join('')}</span>
       <span>${escapeHtml(buildSummaryLine(notes, simple))}</span>
       <span>Exported ${escapeHtml(formatExportTimestampShort(exportedAt))}</span>
+      ${
+        notes.length
+          ? '<span class="triage-hint" title="Keyboard triage: J/K navigate · Space done · S skip · R reply · Y copy TC · Esc close"><kbd>J</kbd>/<kbd>K</kbd> nav · <kbd>Space</kbd> done</span>'
+          : ''
+      }
     </div>
+    <div id="download-hint" class="download-hint" hidden>Saved — send this file back or drop it onto Cutmark to merge.</div>
   </header>
   ${
     notes.length
@@ -1577,9 +1655,8 @@
     <div class="toolbar-right">
       <label class="author-field" title="Name attached to your replies">
         <span class="author-label">Your name</span>
-        <input id="editor-author-input" class="author-input" type="text" value="Editor" placeholder="Editor" maxlength="40" aria-label="Your name for replies">
+        <input id="editor-author-input" class="author-input" type="text" value="" placeholder="Your name" maxlength="40" aria-label="Your name for replies">
       </label>
-      <span class="triage-hint" title="Keyboard triage: J/K navigate · Space done · S skip · R reply · Y copy TC · Esc close"><kbd>J</kbd>/<kbd>K</kbd> nav · <kbd>Space</kbd> done</span>
     </div>
   </div>`
       : ''
@@ -1636,6 +1713,7 @@
   var lightboxToggleBtn = document.getElementById('review-lightbox-toggle');
   var lightboxClose = document.getElementById('review-lightbox-close');
   var downloadBtn = document.getElementById('btn-download-json');
+  var downloadHintEl = document.getElementById('download-hint');
   var authorInput = document.getElementById('editor-author-input');
   var searchInput = document.getElementById('review-search-input');
   var priorityFilterEl = document.getElementById('review-filter-priority');
@@ -1662,7 +1740,7 @@
 
   function getEditorAuthor() {
     var val = authorInput && typeof authorInput.value === 'string' ? authorInput.value.trim() : '';
-    return val || 'Editor';
+    return val || 'Reviewer';
   }
 
   function loadAuthorPref() {
@@ -1714,6 +1792,9 @@
     downloadedJustNow = false;
     if (downloadBtn) {
       downloadBtn.textContent = 'Download updated session.json';
+    }
+    if (downloadHintEl) {
+      downloadHintEl.hidden = true;
     }
   }
 
@@ -1825,7 +1906,7 @@
       var body = document.createElement('span');
       body.className = 'reply-body';
       var strong = document.createElement('strong');
-      strong.textContent = (item.author || 'Editor') + ':';
+      strong.textContent = (item.author || 'Reviewer') + ':';
       body.appendChild(strong);
       body.appendChild(document.createTextNode(' ' + String(item.text)));
       div.appendChild(body);
@@ -1885,7 +1966,7 @@
       var body = document.createElement('span');
       body.className = 'reply-body';
       var strong = document.createElement('strong');
-      strong.textContent = (item.author || 'Editor') + ':';
+      strong.textContent = (item.author || 'Reviewer') + ':';
       body.appendChild(strong);
       body.appendChild(document.createTextNode(' ' + String(item.text)));
       div.appendChild(body);
@@ -2255,7 +2336,7 @@
             if (!Array.isArray(n.replies)) n.replies = [];
             for (var r = 0; r < editorReplies.length; r++) {
               n.replies.push({
-                author: editorReplies[r].author || 'Editor',
+                author: editorReplies[r].author || 'Reviewer',
                 text: String(editorReplies[r].text || ''),
                 createdAt: editorReplies[r].createdAt || new Date().toISOString()
               });
@@ -2267,7 +2348,7 @@
       var existingGenReplies = Array.isArray(session.generalReplies) ? session.generalReplies.slice() : [];
       for (var g = 0; g < generalReplies.length; g++) {
         existingGenReplies.push({
-          author: generalReplies[g].author || 'Editor',
+          author: generalReplies[g].author || 'Reviewer',
           text: String(generalReplies[g].text || ''),
           createdAt: generalReplies[g].createdAt || new Date().toISOString()
         });
@@ -2291,6 +2372,9 @@
       if (downloadBtn) {
         downloadBtn.textContent = 'Downloaded \u2713';
         downloadBtn.classList.remove('has-edits');
+      }
+      if (downloadHintEl) {
+        downloadHintEl.hidden = false;
       }
     } catch (e) {}
   }
@@ -2925,7 +3009,7 @@
       this.uiMode = uiMode === 'advanced' ? 'advanced' : 'easy';
       const row = this._getDirectMarkerRow();
       if (row && row.classList) {
-        row.classList.toggle('hidden', this.uiMode === 'easy');
+        row.classList.remove('hidden');
       }
     }
 
@@ -3165,6 +3249,9 @@
       this._syncStartTcUi(preferredStartTc);
 
       this.el.roundTitle.value = ctx.roundTitle || '';
+      if (this.el.chkIncludeUnredactedClean) {
+        this.el.chkIncludeUnredactedClean.checked = false;
+      }
       this.el.progressWrap.classList.add('hidden');
       this.el.error.classList.add('hidden');
       this.el.btnClose.disabled = false;
@@ -3332,14 +3419,21 @@
 
     _countPlannedFiles(chosen) {
       const shotMode = this._selectedScreenshotMode();
+      const includeUnredactedClean = Boolean(
+        this.el.chkIncludeUnredactedClean && this.el.chkIncludeUnredactedClean.checked,
+      );
       let frames = 0;
-      for (const n of chosen) {
-        const hasStrokes = Array.isArray(n.strokes) && n.strokes.length > 0;
-        const isRange = n.endFrame !== null && n.endFrame !== undefined && n.endFrame > n.frame;
-        if (shotMode === 'all') {
-          frames += 1 + (hasStrokes ? 1 : 0) + (isRange ? 1 : 0);
-        } else if (shotMode === 'drawn' && hasStrokes) {
-          frames += 2;
+      if (shotMode !== 'none') {
+        for (const n of chosen) {
+          const blurStrokes = Array.isArray(n.strokes) ? n.strokes.filter((s) => s && s.tool === 'blur') : [];
+          const nonBlurStrokes = Array.isArray(n.strokes) ? n.strokes.filter((s) => s && s.tool !== 'blur') : [];
+          const hasStrokes = blurStrokes.length > 0 || nonBlurStrokes.length > 0;
+          const isRange = n.endFrame !== null && n.endFrame !== undefined && n.endFrame > n.frame;
+          const redactedOnly = blurStrokes.length > 0 && !includeUnredactedClean && nonBlurStrokes.length === 0;
+          const wantClean = shotMode === 'all' || (shotMode === 'drawn' && hasStrokes);
+          const wantAnnotated = hasStrokes && !redactedOnly;
+          const wantEnd = isRange && (shotMode === 'all' || (shotMode === 'drawn' && hasStrokes));
+          frames += (wantClean ? 1 : 0) + (wantAnnotated ? 1 : 0) + (wantEnd ? 1 : 0);
         }
       }
       let reports = 0;
@@ -3439,20 +3533,24 @@
         const htmlDisabled = this._exporting || (chosen.length === 0 && !(ctx.general || '').trim());
         this.el.btnDownloadStandaloneHtml.disabled = htmlDisabled;
         const shotMode = this._selectedScreenshotMode();
+        const includeUnredactedClean = Boolean(
+          this.el.chkIncludeUnredactedClean && this.el.chkIncludeUnredactedClean.checked,
+        );
         let htmlFrames = 0;
         let htmlJobCount = 0;
         if (shotMode !== 'none') {
           for (const n of chosen) {
-            const hasStrokes = Array.isArray(n.strokes) && n.strokes.length > 0;
+            const blurStrokes = Array.isArray(n.strokes) ? n.strokes.filter((s) => s && s.tool === 'blur') : [];
+            const nonBlurStrokes = Array.isArray(n.strokes) ? n.strokes.filter((s) => s && s.tool !== 'blur') : [];
+            const hasStrokes = blurStrokes.length > 0 || nonBlurStrokes.length > 0;
             const isRange = n.endFrame !== null && n.endFrame !== undefined && n.endFrame > n.frame;
-            if (shotMode === 'drawn') {
-              if (hasStrokes) {
-                htmlJobCount++;
-                htmlFrames += 2 + (isRange ? 1 : 0);
-              }
-            } else {
+            const redactedOnly = blurStrokes.length > 0 && !includeUnredactedClean && nonBlurStrokes.length === 0;
+            const wantClean = shotMode === 'all' || (shotMode === 'drawn' && hasStrokes);
+            const wantAnnotated = hasStrokes && !redactedOnly;
+            const wantEnd = isRange && (shotMode === 'all' || (shotMode === 'drawn' && hasStrokes));
+            if (wantClean || wantAnnotated || wantEnd) {
               htmlJobCount++;
-              htmlFrames += 1 + (hasStrokes ? 1 : 0) + (isRange ? 1 : 0);
+              htmlFrames += (wantClean ? 1 : 0) + (wantAnnotated ? 1 : 0) + (wantEnd ? 1 : 0);
             }
           }
         }
@@ -3604,17 +3702,32 @@
 
       try {
         const shotMode = this._selectedScreenshotMode();
+        const includeUnredactedClean = Boolean(
+          this.el.chkIncludeUnredactedClean && this.el.chkIncludeUnredactedClean.checked,
+        );
         const captureJobs = [];
         if (shotMode !== 'none') {
           chosen.forEach((n, idx) => {
-            const hasStrokes = Array.isArray(n.strokes) && n.strokes.length > 0;
+            const blurStrokes = Array.isArray(n.strokes) ? n.strokes.filter((s) => s && s.tool === 'blur') : [];
+            const nonBlurStrokes = Array.isArray(n.strokes) ? n.strokes.filter((s) => s && s.tool !== 'blur') : [];
+            const hasStrokes = blurStrokes.length > 0 || nonBlurStrokes.length > 0;
             const isRange = n.endFrame !== null && n.endFrame !== undefined && n.endFrame > n.frame;
-            if (shotMode === 'drawn') {
-              if (hasStrokes) {
-                captureJobs.push({ note: n, idx, wantClean: true, wantAnnotated: true, wantEnd: isRange });
-              }
-            } else {
-              captureJobs.push({ note: n, idx, wantClean: true, wantAnnotated: hasStrokes, wantEnd: isRange });
+            const redactClean = blurStrokes.length > 0 && !includeUnredactedClean;
+            const redactedOnly = redactClean && nonBlurStrokes.length === 0;
+            const wantClean = shotMode === 'all' || (shotMode === 'drawn' && hasStrokes);
+            const wantAnnotated = hasStrokes && !redactedOnly;
+            const wantEnd = isRange && (shotMode === 'all' || (shotMode === 'drawn' && hasStrokes));
+            if (wantClean || wantAnnotated || wantEnd) {
+              captureJobs.push({
+                note: n,
+                idx,
+                wantClean,
+                wantAnnotated,
+                wantEnd,
+                blurStrokes,
+                redactClean,
+                redactedOnly,
+              });
             }
           });
         }
@@ -3640,13 +3753,15 @@
                   setProgress(pct, `Embedding frame ${i + 1} of ${captureJobs.length} (${formatTimecode(n.frame, fps)})…`);
 
                   const files = { clean: null, annotated: null, end: null, endRedacted: false };
+                  if (job.redactedOnly) files.redactedOnly = true;
                   const seekOk = await grabber.seekToFrame(n.frame);
                   if (isAborted()) return;
 
                   if (seekOk) {
                     let drewVideo = false;
                     if (job.wantClean) {
-                      const bytes = await Cutmark.captureFrameJpegBytes(grabber.vid, null, {
+                      const cleanStrokes = job.redactClean ? job.blurStrokes : null;
+                      const bytes = await Cutmark.captureFrameJpegBytes(grabber.vid, cleanStrokes, {
                         canvas: exportCanvas,
                         maxEdge: embedMaxEdge,
                         quality: embedQuality,
@@ -3666,7 +3781,7 @@
                         canvas: exportCanvas,
                         maxEdge: embedMaxEdge,
                         quality: embedQuality,
-                        skipVideoDraw: drewVideo,
+                        skipVideoDraw: drewVideo && !job.redactClean,
                       });
                       if (isAborted()) return;
                       const uri = jpegBytesToDataUri(bytes);
@@ -3685,23 +3800,17 @@
                     const endSeekOk = await grabber.seekToFrame(n.endFrame);
                     if (isAborted()) return;
                     if (endSeekOk) {
-                      const blurStrokes = Array.isArray(n.strokes)
-                        ? n.strokes.filter((s) => s && s.tool === 'blur')
-                        : [];
-                      const bytes = await Cutmark.captureFrameJpegBytes(
-                        grabber.vid,
-                        blurStrokes.length ? blurStrokes : null,
-                        {
-                          canvas: exportCanvas,
-                          maxEdge: embedMaxEdge,
-                          quality: embedQuality,
-                        },
-                      );
+                      const endBlurStrokes = job.redactClean ? job.blurStrokes : null;
+                      const bytes = await Cutmark.captureFrameJpegBytes(grabber.vid, endBlurStrokes, {
+                        canvas: exportCanvas,
+                        maxEdge: embedMaxEdge,
+                        quality: embedQuality,
+                      });
                       if (isAborted()) return;
                       const uri = jpegBytesToDataUri(bytes);
                       if (uri) {
                         files.end = uri;
-                        files.endRedacted = blurStrokes.length > 0;
+                        files.endRedacted = Boolean(endBlurStrokes);
                       } else {
                         skippedFrames++;
                       }
@@ -3878,17 +3987,35 @@
       const isAborted = () => this._cancelRequested || Boolean(signal && signal.aborted);
 
       try {
+        const includeUnredactedClean = Boolean(
+          this.el.chkIncludeUnredactedClean && this.el.chkIncludeUnredactedClean.checked,
+        );
         const captureJobs = [];
-        chosen.forEach((n, idx) => {
-          const hasStrokes = Array.isArray(n.strokes) && n.strokes.length > 0;
-          const isRange = n.endFrame !== null && n.endFrame !== undefined && n.endFrame > n.frame;
-          const wantClean = shotMode === 'all' || (shotMode === 'drawn' && hasStrokes);
-          const wantAnnotated = shotMode !== 'none' && hasStrokes;
-          const wantEnd = shotMode === 'all' && isRange;
-          if (wantClean || wantAnnotated || wantEnd) {
-            captureJobs.push({ note: n, idx, wantClean, wantAnnotated, wantEnd });
-          }
-        });
+        if (shotMode !== 'none') {
+          chosen.forEach((n, idx) => {
+            const blurStrokes = Array.isArray(n.strokes) ? n.strokes.filter((s) => s && s.tool === 'blur') : [];
+            const nonBlurStrokes = Array.isArray(n.strokes) ? n.strokes.filter((s) => s && s.tool !== 'blur') : [];
+            const hasStrokes = blurStrokes.length > 0 || nonBlurStrokes.length > 0;
+            const isRange = n.endFrame !== null && n.endFrame !== undefined && n.endFrame > n.frame;
+            const redactClean = blurStrokes.length > 0 && !includeUnredactedClean;
+            const redactedOnly = redactClean && nonBlurStrokes.length === 0;
+            const wantClean = shotMode === 'all' || (shotMode === 'drawn' && hasStrokes);
+            const wantAnnotated = hasStrokes && !redactedOnly;
+            const wantEnd = isRange && (shotMode === 'all' || (shotMode === 'drawn' && hasStrokes));
+            if (wantClean || wantAnnotated || wantEnd) {
+              captureJobs.push({
+                note: n,
+                idx,
+                wantClean,
+                wantAnnotated,
+                wantEnd,
+                blurStrokes,
+                redactClean,
+                redactedOnly,
+              });
+            }
+          });
+        }
 
         if (captureJobs.length > 0 && ctx.blobUrl) {
           setProgress(5, `Preparing ${captureJobs.length} frame capture${captureJobs.length === 1 ? '' : 's'}…`);
@@ -3910,13 +4037,15 @@
                   setProgress(pct, `Capturing frame ${i + 1} of ${captureJobs.length} (${formatTimecode(n.frame, fps)})…`);
 
                   const files = { clean: null, annotated: null, end: null, endRedacted: false };
+                  if (job.redactedOnly) files.redactedOnly = true;
                   const seekOk = await grabber.seekToFrame(n.frame);
                   if (isAborted()) return;
 
                   if (seekOk) {
                     let drewVideo = false;
                     if (job.wantClean) {
-                      const bytes = await Cutmark.captureFrameJpegBytes(grabber.vid, null, {
+                      const cleanStrokes = job.redactClean ? job.blurStrokes : null;
+                      const bytes = await Cutmark.captureFrameJpegBytes(grabber.vid, cleanStrokes, {
                         canvas: exportCanvas,
                         maxEdge,
                         quality: 0.92,
@@ -3937,7 +4066,7 @@
                         canvas: exportCanvas,
                         maxEdge,
                         quality: 0.92,
-                        skipVideoDraw: drewVideo,
+                        skipVideoDraw: drewVideo && !job.redactClean,
                       });
                       if (isAborted()) return;
                       if (bytes) {
@@ -3960,25 +4089,19 @@
                     const endSeekOk = await grabber.seekToFrame(n.endFrame);
                     if (isAborted()) return;
                     if (endSeekOk) {
-                      const blurStrokes = Array.isArray(n.strokes)
-                        ? n.strokes.filter((s) => s && s.tool === 'blur')
-                        : [];
+                      const endBlurStrokes = job.redactClean ? job.blurStrokes : null;
                       const endSlug = formatTimecodeFilename(n.endFrame, fps);
-                      const bytes = await Cutmark.captureFrameJpegBytes(
-                        grabber.vid,
-                        blurStrokes.length ? blurStrokes : null,
-                        {
-                          canvas: exportCanvas,
-                          maxEdge,
-                          quality: 0.9,
-                        },
-                      );
+                      const bytes = await Cutmark.captureFrameJpegBytes(grabber.vid, endBlurStrokes, {
+                        canvas: exportCanvas,
+                        maxEdge,
+                        quality: 0.9,
+                      });
                       if (isAborted()) return;
                       if (bytes) {
                         const path = `frames/${num}_${endSlug}_end.jpg`;
                         zip.addFile(path, bytes);
                         files.end = path;
-                        files.endRedacted = blurStrokes.length > 0;
+                        files.endRedacted = Boolean(endBlurStrokes);
                       } else {
                         skippedFrames++;
                       }
@@ -4188,6 +4311,9 @@
       if (this.el.chkXml) this.el.chkXml.addEventListener('change', refreshCustomOption);
       if (this.el.chkFcpxml) this.el.chkFcpxml.addEventListener('change', refreshCustomOption);
       if (this.el.chkFullRes) this.el.chkFullRes.addEventListener('change', refreshCustomOption);
+      if (this.el.chkIncludeUnredactedClean) {
+        this.el.chkIncludeUnredactedClean.addEventListener('change', refreshScope);
+      }
       if (this.el.startTcSelect) this.el.startTcSelect.addEventListener('change', refreshTimecodeOption);
       if (this.el.startTcCustomInput) {
         this.el.startTcCustomInput.addEventListener('change', refreshTimecodeOption);
@@ -4254,6 +4380,7 @@
   }
 
   Cutmark.ExportDialog = ExportDialog;
+  Cutmark.buildScannableMarkerTitle = buildScannableMarkerTitle;
   Cutmark.resolveTimecodeOptions = resolveTimecodeOptions;
   Cutmark.validateCustomStartTc = validateCustomStartTc;
   Cutmark.getFcpxmlFormatName = getFcpxmlFormatName;

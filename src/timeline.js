@@ -36,6 +36,15 @@
     ctx.closePath();
   }
 
+  function diamondPath(ctx, cx, cy, r) {
+    ctx.beginPath();
+    ctx.moveTo(cx, cy - r);
+    ctx.lineTo(cx + r, cy);
+    ctx.lineTo(cx, cy + r);
+    ctx.lineTo(cx - r, cy);
+    ctx.closePath();
+  }
+
   class Timeline {
     constructor(opts) {
       this.viewportEl = opts.viewportEl;
@@ -66,6 +75,7 @@
       this.onScrubEnd = opts.onScrubEnd || (() => {});
       this.onRangeDrag = opts.onRangeDrag || (() => {});
       this.onSelectNote = opts.onSelectNote || (() => {});
+      this.onNoteRetimed = opts.onNoteRetimed || null;
       this.onZoomChange = opts.onZoomChange || (() => {});
       this.onRequestWaveform = opts.onRequestWaveform || (() => {});
       this.isMainPlaying = typeof opts.isMainPlaying === 'function' ? opts.isMainPlaying : () => false;
@@ -173,10 +183,13 @@
       this._dpr = (typeof window !== 'undefined' && window.devicePixelRatio) || 1;
       this._raf = null;
 
-      // Pointer drag state: 'scrub' | 'range-paint' | 'handle-in' | 'handle-out' | null
+      // Pointer drag state: 'scrub' | 'range-paint' | 'handle-in' | 'handle-out' | 'retime-note' | 'canvas-pan' | null
       this._dragMode = null;
       this._dragPointerId = null;
       this._rangeAnchorFrame = null;
+      this._pendingRetime = null;
+      this._panStartX = 0;
+      this._panStartViewStart = 0;
       this._panningOverview = false;
       this._overviewPointerId = null;
       this._panOffsetFrac = 0;
@@ -255,6 +268,7 @@
       this._wavePeaksVersion += 1;
       this._releaseWaveCache();
       this._closeClusterPopover();
+      this._pendingRetime = null;
       this.viewStart = 0;
       this.zoom = clamp(Number(savedZoom) || 1, 1, this.maxZoom);
       if (this.zoom > 1) {
@@ -300,6 +314,7 @@
         this._raf = null;
       }
       this._closeClusterPopover();
+      this._pendingRetime = null;
       this._releaseWaveCache();
     }
 
@@ -868,14 +883,17 @@
       const playheadStemX = playheadVisible ? Math.round(playheadX) + 0.5 : null;
 
       if (playheadVisible) {
+        const pointLaneTop = Math.max(10, pointMidY - 7);
         let stemEndY = Math.max(10, h - 4);
-        if (this.activeNoteId !== null && this.activeNoteId !== undefined) {
-          const activeCluster = pointClusters.find((cl) =>
-            cl.items.some((it) => it.note.id === this.activeNoteId),
-          );
-          if (activeCluster && Math.abs(activeCluster.cx - playheadX) <= 2) {
-            stemEndY = Math.max(10, Math.min(stemEndY, pointMidY));
-          }
+        const nearPointMarker = pointClusters.some((cl) => {
+          const isActiveCl =
+            this.activeNoteId !== null &&
+            this.activeNoteId !== undefined &&
+            cl.items.some((it) => it.note.id === this.activeNoteId);
+          return (isActiveCl || cl.visible) && Math.abs(cl.cx - playheadX) <= 2;
+        });
+        if (nearPointMarker) {
+          stemEndY = Math.min(stemEndY, pointLaneTop);
         }
         ctx.strokeStyle = 'rgba(242, 240, 235, 0.92)';
         ctx.lineWidth = 1;
@@ -897,6 +915,47 @@
         pointNotes,
         pointClusters,
       );
+
+      if (this._dragMode === 'retime-note' && this._pendingRetime && this._pendingRetime.active && this.loaded) {
+        const pr = this._pendingRetime;
+        const gx = this.frameToX(pr.currentFrame);
+        const ox = this.frameToX(pr.origFrame);
+        const ghostColor = noteDisplayColor(pr.note, this.uiMode);
+        const hasDraw = pr.note && Array.isArray(pr.note.strokes) && pr.note.strokes.length > 0;
+        if (gx >= -10 && gx <= w + 10) {
+          ctx.save();
+          ctx.strokeStyle = ghostColor;
+          ctx.globalAlpha = 0.45;
+          ctx.lineWidth = 1;
+          ctx.setLineDash([3, 3]);
+          ctx.beginPath();
+          ctx.moveTo(clamp(ox, 0, w), pointMidY);
+          ctx.lineTo(gx, pointMidY);
+          ctx.stroke();
+
+          ctx.globalAlpha = 0.55;
+          ctx.beginPath();
+          ctx.moveTo(Math.round(gx) + 0.5, rulerH);
+          ctx.lineTo(Math.round(gx) + 0.5, Math.max(rulerH, pointMidY - 7));
+          ctx.stroke();
+          ctx.setLineDash([]);
+
+          ctx.globalAlpha = 0.72;
+          ctx.fillStyle = ghostColor;
+          if (hasDraw) {
+            diamondPath(ctx, gx, pointMidY, 5.5);
+          } else {
+            ctx.beginPath();
+            ctx.arc(gx, pointMidY, 5, 0, Math.PI * 2);
+          }
+          ctx.fill();
+          ctx.globalAlpha = 0.95;
+          ctx.strokeStyle = '#f2f0eb';
+          ctx.lineWidth = 1.5;
+          ctx.stroke();
+          ctx.restore();
+        }
+      }
 
       if (this._hoverX !== null && !this._dragMode && this.loaded) {
         ctx.strokeStyle = 'rgba(242, 240, 235, 0.22)';
@@ -1180,26 +1239,32 @@
         }
         if (hasDraw) {
           const pipX = clamp(rx, 4, Math.max(4, w - 4));
-          const pipR = 2.3;
-          ctx.globalAlpha = isDone
-            ? isVisible
-              ? 0.65
-              : 0.24
-            : isVisible
-              ? 0.98
-              : 0.28;
-          ctx.beginPath();
-          ctx.arc(pipX, barMidY, pipR, 0, Math.PI * 2);
-          ctx.fillStyle = '#eeece6';
-          ctx.fill();
+          const d = 3.5;
+          ctx.globalAlpha = isActive
+            ? 1
+            : isDone
+              ? isVisible
+                ? 0.65
+                : 0.24
+              : isVisible
+                ? 0.98
+                : 0.28;
+          diamondPath(ctx, pipX, barMidY, d);
           ctx.strokeStyle = '#16181d';
-          ctx.lineWidth = 1.3;
+          ctx.lineWidth = 2.4;
           ctx.stroke();
+          ctx.fillStyle = color;
+          ctx.fill();
+          ctx.fillStyle = '#eeece6';
+          ctx.beginPath();
+          ctx.arc(pipX, barMidY, 1.1, 0, Math.PI * 2);
+          ctx.fill();
         }
         ctx.restore();
 
         this._rangeHits.push({
           notes: [n],
+          isPoint: false,
           lane: item.lane,
           cx: rx + rw / 2,
           x0: rx - 2,
@@ -1245,71 +1310,101 @@
 
         ctx.globalAlpha = alpha;
         if (notes.length === 1) {
-          const r = isActive ? 5.2 : 4.2;
           const hasDraw = Array.isArray(rep.strokes) && rep.strokes.length > 0;
 
-          if (isSingleDone) {
-            // Opaque marker-lane backing masks vertical playhead line cleanly behind hollow ring
-            ctx.globalAlpha = 1;
-            ctx.fillStyle = COLOR_MARKER_BG;
-            ctx.beginPath();
-            ctx.arc(x, midY, r, 0, Math.PI * 2);
-            ctx.fill();
-
-            ctx.globalAlpha = isActive ? 0.95 : cl.visible ? 0.68 : 0.25;
-            ctx.strokeStyle = color;
-            ctx.lineWidth = 1.5;
-            ctx.beginPath();
-            ctx.arc(x, midY, r - 0.5, 0, Math.PI * 2);
-            ctx.stroke();
-
-            if (isActive) {
+          if (hasDraw) {
+            const d = isActive ? 6 : 5;
+            if (isSingleDone) {
+              // Opaque marker-lane backing masks vertical cue cleanly behind hollow diamond ring
               ctx.globalAlpha = 1;
-              ctx.strokeStyle = '#f2f0eb';
+              ctx.fillStyle = COLOR_MARKER_BG;
+              diamondPath(ctx, x, midY, d + 0.6);
+              ctx.fill();
+
+              ctx.globalAlpha = isActive ? 0.95 : cl.visible ? 0.68 : 0.25;
+              ctx.strokeStyle = color;
               ctx.lineWidth = 1.5;
-              ctx.beginPath();
-              ctx.arc(x, midY, r + 1.1, 0, Math.PI * 2);
+              diamondPath(ctx, x, midY, d - 0.5);
               ctx.stroke();
+
+              ctx.fillStyle = '#eeece6';
+              ctx.beginPath();
+              ctx.arc(x, midY, 1.4, 0, Math.PI * 2);
+              ctx.fill();
+
+              if (isActive) {
+                ctx.globalAlpha = 1;
+                ctx.strokeStyle = '#f2f0eb';
+                ctx.lineWidth = 1.5;
+                diamondPath(ctx, x, midY, d + 1.1);
+                ctx.stroke();
+              }
+            } else {
+              // Crisp rotated diamond marker with #16181d halo, semantic fill, and 1.4px #eeece6 center pip
+              diamondPath(ctx, x, midY, d);
+              ctx.strokeStyle = '#16181d';
+              ctx.lineWidth = 2.4;
+              ctx.stroke();
+
+              ctx.fillStyle = color;
+              ctx.fill();
+
+              if (isActive) {
+                ctx.strokeStyle = '#f2f0eb';
+                ctx.lineWidth = 1.5;
+                diamondPath(ctx, x, midY, d + 0.6);
+                ctx.stroke();
+              }
+
+              ctx.fillStyle = '#eeece6';
+              ctx.beginPath();
+              ctx.arc(x, midY, 1.4, 0, Math.PI * 2);
+              ctx.fill();
             }
           } else {
-            ctx.fillStyle = color;
-            ctx.beginPath();
-            ctx.arc(x, midY, r, 0, Math.PI * 2);
-            ctx.fill();
+            const r = isActive ? 5.2 : 4.2;
+            if (isSingleDone) {
+              // Opaque marker-lane backing masks vertical playhead line cleanly behind hollow ring
+              ctx.globalAlpha = 1;
+              ctx.fillStyle = COLOR_MARKER_BG;
+              ctx.beginPath();
+              ctx.arc(x, midY, r, 0, Math.PI * 2);
+              ctx.fill();
 
-            if (isActive) {
-              ctx.strokeStyle = '#f2f0eb';
+              ctx.globalAlpha = isActive ? 0.95 : cl.visible ? 0.68 : 0.25;
+              ctx.strokeStyle = color;
               ctx.lineWidth = 1.5;
               ctx.beginPath();
-              ctx.arc(x, midY, r + 0.5, 0, Math.PI * 2);
+              ctx.arc(x, midY, r - 0.5, 0, Math.PI * 2);
               ctx.stroke();
-            }
-          }
 
-          if (hasDraw) {
-            const pipX = x + r * 0.78;
-            const pipY = midY - r * 0.78;
-            const pipR = 2.4;
-            ctx.save();
-            ctx.globalAlpha = isSingleDone
-              ? cl.visible
-                ? 0.65
-                : 0.24
-              : cl.visible
-                ? 0.98
-                : 0.28;
-            ctx.beginPath();
-            ctx.arc(pipX, pipY, pipR, 0, Math.PI * 2);
-            ctx.fillStyle = '#eeece6';
-            ctx.fill();
-            ctx.strokeStyle = '#16181d';
-            ctx.lineWidth = 1.4;
-            ctx.stroke();
-            ctx.restore();
+              if (isActive) {
+                ctx.globalAlpha = 1;
+                ctx.strokeStyle = '#f2f0eb';
+                ctx.lineWidth = 1.5;
+                ctx.beginPath();
+                ctx.arc(x, midY, r + 1.1, 0, Math.PI * 2);
+                ctx.stroke();
+              }
+            } else {
+              ctx.fillStyle = color;
+              ctx.beginPath();
+              ctx.arc(x, midY, r, 0, Math.PI * 2);
+              ctx.fill();
+
+              if (isActive) {
+                ctx.strokeStyle = '#f2f0eb';
+                ctx.lineWidth = 1.5;
+                ctx.beginPath();
+                ctx.arc(x, midY, r + 0.5, 0, Math.PI * 2);
+                ctx.stroke();
+              }
+            }
           }
 
           this._pointHits.push({
             notes,
+            isPoint: true,
             cx: x,
             cy: midY,
             visible: cl.visible,
@@ -1346,6 +1441,7 @@
           ctx.fillText(label, x, midY + 0.5);
           this._pointHits.push({
             notes,
+            isPoint: true,
             cx: x,
             cy: midY,
             visible: cl.visible,
@@ -1488,26 +1584,14 @@
       const hitCx = Number.isFinite(hit.cx) ? hit.cx : canvasRect.width / 2;
       const hitCy = Number.isFinite(hit.cy) ? hit.cy : Math.max(22, canvasRect.height - 14);
       const anchorClientX = canvasRect.left + hitCx;
-      const targetBottomY = canvasRect.top + Math.max(8, hitCy - 14);
       const popW = pop.offsetWidth || 328;
       const popH = pop.offsetHeight || 180;
       const winW = typeof window !== 'undefined' ? window.innerWidth : 1024;
       const winH = typeof window !== 'undefined' ? window.innerHeight : 768;
 
-      const anchorRect =
-        this.hoverAnchorEl && typeof this.hoverAnchorEl.getBoundingClientRect === 'function'
-          ? this.hoverAnchorEl.getBoundingClientRect()
-          : null;
-      const hasValidAnchorRect =
-        Boolean(anchorRect) &&
-        Number.isFinite(anchorRect.top) &&
-        (anchorRect.height > 0 || anchorRect.width > 0);
-
       const popLeft = clamp(anchorClientX - popW / 2, 8, Math.max(8, winW - popW - 8));
       const maxBottom = Math.max(8, winH - popH - 8);
-      const bottom = hasValidAnchorRect
-        ? Math.max(8, winH - anchorRect.top + 8)
-        : clamp(winH - targetBottomY, 8, maxBottom);
+      const bottom = Math.min(Math.max(8, winH - (canvasRect.top + hitCy - 12)), maxBottom);
       const caretX = Math.round(clamp(anchorClientX - popLeft, 18, Math.max(18, popW - 18)));
 
       pop.style.left = `${Math.round(popLeft)}px`;
@@ -1674,7 +1758,8 @@
         }
         if (this.hoverCanvasEl) this.hoverCanvasEl.classList.add('hidden');
       } else if (this._previewReady) {
-        this._seekPreview((frame + 0.5) / this.fps);
+        const rate = (Cutmark.utils && Cutmark.utils.exactFps) ? Cutmark.utils.exactFps(this.fps) : (this.fps || 30);
+        this._seekPreview((frame + 0.5) / rate);
       } else if (this.hoverCanvasEl) {
         this.hoverCanvasEl.classList.add('hidden');
       }
@@ -1797,10 +1882,36 @@
         });
       }
 
+      vp.addEventListener('mousedown', (e) => {
+        if (e.target === this.canvasEl && e.button === 1 && this.loaded && this.zoom > 1) {
+          e.preventDefault();
+        }
+      });
+
       vp.addEventListener('pointerdown', (e) => {
         if (e.target !== this.canvasEl) return;
-        if (e.button !== 0 || !this.loaded) return;
-        if (this._dragMode || this._dragPointerId !== null) return;
+        if (!this.loaded) return;
+        if (this._dragMode || this._pendingRetime || this._dragPointerId !== null) return;
+
+        // 0. Zoomed canvas pan via middle-click or Alt+Click
+        if (this.zoom > 1 && (e.button === 1 || (e.altKey && e.button === 0))) {
+          e.preventDefault();
+          this._closeClusterPopover();
+          this._hideHover();
+          this._dragMode = 'canvas-pan';
+          this._dragPointerId = e.pointerId;
+          this._panStartX = e.clientX;
+          this._panStartViewStart = this.viewStart;
+          vp.style.cursor = 'grabbing';
+          try {
+            if (vp.setPointerCapture) vp.setPointerCapture(e.pointerId);
+          } catch {
+            // ignore
+          }
+          return;
+        }
+
+        if (e.button !== 0) return;
         const rect = vp.getBoundingClientRect();
         const relX = clamp(e.clientX - rect.left, 0, rect.width);
         const relY = clamp(e.clientY - rect.top, 0, rect.height);
@@ -1841,7 +1952,7 @@
           return;
         }
 
-        // 3. Direct click on a note marker or cluster
+        // 3. Direct click / drag-to-retime on a note marker or cluster
         const hit = this._hitTestMarkerHit(relX, relY);
         if (hit && hit.notes && hit.notes.length) {
           const hitNotes = hit.notes;
@@ -1851,6 +1962,32 @@
             return;
           }
           this._closeClusterPopover();
+          const isSinglePointHit =
+            hitNotes.length === 1 &&
+            hit.isPoint !== false &&
+            !(
+              hitNotes[0].endFrame !== null &&
+              hitNotes[0].endFrame !== undefined &&
+              hitNotes[0].endFrame > hitNotes[0].frame
+            );
+          if (isSinglePointHit && typeof this.onNoteRetimed === 'function') {
+            const note = hitNotes[0];
+            this._pendingRetime = {
+              note,
+              noteId: note.id,
+              origFrame: note.frame,
+              startX: e.clientX,
+              currentFrame: note.frame,
+              active: false,
+            };
+            this._dragPointerId = e.pointerId;
+            try {
+              if (vp.setPointerCapture) vp.setPointerCapture(e.pointerId);
+            } catch {
+              // ignore
+            }
+            return;
+          }
           let chosen = hitNotes[0];
           if (hitNotes.length > 1) {
             const idx = hitNotes.findIndex((n) => n.id === this.activeNoteId);
@@ -1875,8 +2012,8 @@
       });
 
       vp.addEventListener('pointermove', (e) => {
-        if (this._dragMode && e.pointerId !== this._dragPointerId) return;
-        if (e.target !== this.canvasEl && !this._dragMode) {
+        if ((this._dragMode || this._pendingRetime) && e.pointerId !== this._dragPointerId) return;
+        if (e.target !== this.canvasEl && !this._dragMode && !this._pendingRetime) {
           this._hideHover();
           return;
         }
@@ -1886,7 +2023,48 @@
         const relY = clamp(e.clientY - rect.top, 0, rect.height);
         this._hoverX = relX;
 
-        if (this._dragMode === 'scrub') {
+        if (this._pendingRetime && !this._pendingRetime.active) {
+          if (Math.abs(e.clientX - this._pendingRetime.startX) > 6) {
+            this._pendingRetime.active = true;
+            this._dragMode = 'retime-note';
+            vp.style.cursor = 'grabbing';
+          } else {
+            return;
+          }
+        }
+
+        if (this._dragMode === 'canvas-pan') {
+          const usableW = Math.max(1, rect.width - TRACK_PAD_X * 2);
+          const dxPx = e.clientX - this._panStartX;
+          const dxFrames = (dxPx / usableW) * this.viewSpan;
+          this.viewStart = clamp(
+            this._panStartViewStart - dxFrames,
+            0,
+            Math.max(0, this.totalFrames - this.viewSpan),
+          );
+          this._invalidateWaveCache();
+          this._syncOverviewBar();
+        } else if (this._dragMode === 'retime-note' && this._pendingRetime) {
+          const nextFrame = clamp(this.xToFrame(relX), 0, this.maxFrame);
+          this._pendingRetime.currentFrame = nextFrame;
+          if (this.hoverEl) {
+            this._lastClientX = e.clientX;
+            if (this.hoverTcEl) this.hoverTcEl.textContent = this._fmtTc(nextFrame);
+            if (this.hoverFrameEl) this.hoverFrameEl.textContent = `#${nextFrame}`;
+            if (this.hoverNoteEl) {
+              this.hoverNoteEl.textContent = `Move note → ${this._fmtTc(nextFrame)}`;
+              this.hoverNoteEl.classList.remove('hidden');
+            }
+            if (this.hoverCanvasEl && this._previewReady && !this.isMainPlaying()) {
+              const rate = (Cutmark.utils && Cutmark.utils.exactFps) ? Cutmark.utils.exactFps(this.fps) : (this.fps || 30);
+              this._seekPreview((nextFrame + 0.5) / rate);
+            } else if (this.hoverCanvasEl) {
+              this.hoverCanvasEl.classList.add('hidden');
+            }
+            this.hoverEl.classList.remove('hidden');
+            this._positionHoverPopover(e.clientX);
+          }
+        } else if (this._dragMode === 'scrub') {
           this.onSeek(this.xToFrame(relX));
         } else if (this._dragMode === 'range-paint') {
           const f = this.xToFrame(relX);
@@ -1914,9 +2092,20 @@
             this.onSeek(rawOut);
           }
         } else {
-          // Cursor affordance for In/Out handles
+          // Cursor affordance for In/Out handles, draggable point markers, and zoomed pan
           const handle = this._hitTestRangeHandle(relX, relY);
-          vp.style.cursor = handle ? 'ew-resize' : 'pointer';
+          if (handle) {
+            vp.style.cursor = 'ew-resize';
+          } else if (e.altKey && this.zoom > 1) {
+            vp.style.cursor = 'grab';
+          } else {
+            const hoverHit =
+              typeof this.onNoteRetimed === 'function' ? this._hitTestMarkerHit(relX, relY) : null;
+            const canRetime = Boolean(
+              hoverHit && hoverHit.isPoint !== false && hoverHit.notes && hoverHit.notes.length === 1,
+            );
+            vp.style.cursor = canRetime ? 'grab' : 'pointer';
+          }
           this._updateHover(e.clientX, relX, relY);
         }
 
@@ -1924,17 +2113,47 @@
       });
 
       const endDrag = (e) => {
-        if (!this._dragMode) return;
+        if (!this._dragMode && !this._pendingRetime) return;
         if (e.pointerId !== this._dragPointerId) return;
         const prevMode = this._dragMode;
+        const pendingRetime = this._pendingRetime;
         this._dragMode = null;
         this._dragPointerId = null;
         this._rangeAnchorFrame = null;
+        this._pendingRetime = null;
         try {
           if (vp.releasePointerCapture) vp.releasePointerCapture(e.pointerId);
         } catch {
           // ignore
         }
+
+        if (pendingRetime) {
+          vp.style.cursor = 'pointer';
+          if (e.type !== 'pointercancel') {
+            if (prevMode === 'retime-note' && pendingRetime.active) {
+              this._hideHover();
+              if (
+                pendingRetime.currentFrame !== pendingRetime.origFrame &&
+                typeof this.onNoteRetimed === 'function'
+              ) {
+                this.onNoteRetimed(pendingRetime.noteId, pendingRetime.currentFrame);
+              }
+            } else {
+              this.onSelectNote(pendingRetime.note);
+            }
+          } else {
+            this._hideHover();
+          }
+          this.requestRender();
+          return;
+        }
+
+        if (prevMode === 'canvas-pan') {
+          vp.style.cursor = 'pointer';
+          this.requestRender();
+          return;
+        }
+
         if (prevMode === 'range-paint') {
           if (this.range.inFrame !== null && this.range.inFrame === this.range.outFrame) {
             this.onRangeDrag(null, null, false);
@@ -1962,7 +2181,7 @@
       vp.addEventListener('pointerup', endDrag);
       vp.addEventListener('pointercancel', endDrag);
       vp.addEventListener('pointerleave', () => {
-        if (!this._dragMode) this._hideHover();
+        if (!this._dragMode && !this._pendingRetime) this._hideHover();
       });
 
       vp.addEventListener(
