@@ -374,6 +374,13 @@
     return head;
   }
 
+  function getCodecAuthoritativeSampleSize(fourcc) {
+    if (fourcc === 'raw ') return 8;
+    if (fourcc === 'in24') return 24;
+    if (fourcc === 'in32' || fourcc === 'fl32') return 32;
+    return 0;
+  }
+
   function parseStsd(bytes, view, box) {
     // FullBox: 4 bytes version+flags + 4 bytes entryCount
     if (box.dataStart + 8 > box.end) return null;
@@ -393,7 +400,7 @@
       return {
         fourcc,
         channelCount: 2,
-        sampleSize: 16,
+        sampleSize: getCodecAuthoritativeSampleSize(fourcc) || 16,
         sampleRate: 48000,
         bytesPerFrame: 0,
         lpcmFlags: 0,
@@ -443,6 +450,11 @@
       // sizeOfStructOnly counts from entryStart (typically 72 => ed + 64)
       const structSize = Math.max(72, sizeOfStructOnly || 72);
       childStart = Math.min(entryEnd, Math.max(ed + 64, entryStart + structSize));
+    }
+
+    const codecBits = getCodecAuthoritativeSampleSize(fourcc);
+    if (codecBits > 0) {
+      sampleSize = codecBits;
     }
 
     let esds = null;
@@ -717,7 +729,31 @@
     return `${pad2(hrs)}:${pad2(mins)}:${pad2(secs)}:${pad2(remFrames)}`;
   }
 
-  async function resolveEmbeddedTimecode(file, tmcd, isAborted) {
+  function snapBroadcastFps(rawRate, isDropFrame, numberOfFrames) {
+    const rate = Number(rawRate);
+    const validRate = Number.isFinite(rate) && rate > 0 ? rate : 0;
+    if (validRate > 0 && Math.abs(validRate - 23.976) < 0.02) return 23.976;
+    if (
+      (validRate > 0 && Math.abs(validRate - 29.97) < 0.02) ||
+      (isDropFrame && (numberOfFrames === 30 || (validRate > 0 && Math.abs(validRate - 30) < 0.02)))
+    ) {
+      return 29.97;
+    }
+    if (
+      (validRate > 0 && Math.abs(validRate - 59.94) < 0.02) ||
+      (isDropFrame && (numberOfFrames === 60 || (validRate > 0 && Math.abs(validRate - 60) < 0.02)))
+    ) {
+      return 59.94;
+    }
+    if (validRate >= 1 && validRate <= 240) {
+      const rounded = Math.round(validRate);
+      if (Math.abs(validRate - rounded) < 0.02) return rounded;
+      return Number(validRate.toFixed(3));
+    }
+    return null;
+  }
+
+  async function resolveEmbeddedTimecode(file, tmcd, isAborted, fallbackVideoFps) {
     if (!tmcd || !file || !Number.isFinite(tmcd.sampleOffset)) return null;
     if ((tmcd.flags & 0x08) !== 0) return null;
     if (tmcd.sampleOffset < 0 || tmcd.sampleOffset + 4 > file.size) return null;
@@ -729,25 +765,32 @@
     const isSigned = (tmcd.flags & 0x04) !== 0;
     const startTcFrames = isSigned ? sv.getInt32(0, false) : sv.getUint32(0, false);
     if (startTcFrames < 0) return null;
-    const dropFrame = Boolean(tmcd.dropFrame);
-    if (startTcFrames === 0 && !dropFrame) return null;
+    const isDropFrame = Boolean(tmcd.dropFrame);
+    if (startTcFrames === 0 && !isDropFrame) return null;
 
-    let trackFps =
-      tmcd.timescale > 0 && tmcd.frameDuration > 0
-        ? tmcd.timescale / tmcd.frameDuration
-        : tmcd.numberOfFrames > 0
-          ? tmcd.numberOfFrames
-          : 30;
-    if (dropFrame) {
-      if (Math.abs(trackFps - 30) < 0.01) trackFps = 30000 / 1001;
-      else if (Math.abs(trackFps - 60) < 0.01) trackFps = 60000 / 1001;
+    const hasTmcdTiming = tmcd.timescale > 0 && tmcd.frameDuration > 0;
+    const rawRate = hasTmcdTiming
+      ? tmcd.timescale / tmcd.frameDuration
+      : tmcd.numberOfFrames || 0;
+    let trackFps = snapBroadcastFps(rawRate, isDropFrame, tmcd.numberOfFrames);
+    if (!hasTmcdTiming && Number.isFinite(fallbackVideoFps) && fallbackVideoFps > 0) {
+      if (!trackFps || Math.abs(fallbackVideoFps - trackFps) < 0.15) {
+        trackFps =
+          snapBroadcastFps(fallbackVideoFps, isDropFrame, tmcd.numberOfFrames) ||
+          fallbackVideoFps;
+      }
     }
 
-    const startTc = formatSmpteFallback(startTcFrames, trackFps, dropFrame);
+    const startTc = formatSmpteFallback(
+      startTcFrames,
+      trackFps || (isDropFrame ? 29.97 : 30),
+      isDropFrame,
+    );
     return {
       startTc,
       startTcFrames,
-      dropFrame,
+      dropFrame: isDropFrame,
+      trackFps,
     };
   }
 
@@ -760,6 +803,7 @@
     let sawAudioTrack = false;
     const audioTracks = [];
     let tmcd = null;
+    let videoFps = null;
 
     for (let i = 0; i < moovChildren.length; i++) {
       const trak = moovChildren[i];
@@ -789,6 +833,41 @@
       if (handlerType === 'tmcd') {
         if (!tmcd) {
           tmcd = parseTmcdTrack(moovBytes, view, stblChildren);
+        }
+        continue;
+      }
+
+      if (handlerType === 'vide') {
+        if (!videoFps && mdhdBox) {
+          const vMdhd = parseMdhd(moovBytes, view, mdhdBox);
+          if (vMdhd.timescale > 0) {
+            const vSttsBox = findFirstBox(stblChildren, 'stts');
+            const vStts = vSttsBox ? parseStts(view, vSttsBox) : null;
+            let totalSamples = 0;
+            let totalTicks = 0;
+            if (vStts && vStts.counts.length > 0) {
+              for (let k = 0; k < vStts.counts.length; k++) {
+                const cnt = vStts.counts[k];
+                const delta = vStts.deltas[k];
+                if (cnt > 0 && delta > 0) {
+                  totalSamples += cnt;
+                  totalTicks += cnt * delta;
+                }
+              }
+            }
+            let rawVideoFps = 0;
+            if (totalSamples > 0 && totalTicks > 0) {
+              rawVideoFps = (vMdhd.timescale * totalSamples) / totalTicks;
+            } else if (trackId > 0 && trexMap && trexMap.has(trackId)) {
+              const vTrex = trexMap.get(trackId);
+              if (vTrex && vTrex.defaultSampleDuration > 0) {
+                rawVideoFps = vMdhd.timescale / vTrex.defaultSampleDuration;
+              }
+            }
+            if (rawVideoFps > 0) {
+              videoFps = snapBroadcastFps(rawVideoFps, false, 0);
+            }
+          }
         }
         continue;
       }
@@ -828,11 +907,7 @@
 
       const timescale = mdhd.timescale || stsd.sampleRate || 48000;
       const isPcm = PCM_FOURCCS.has(stsd.fourcc);
-      const pcmFrameBytes = isPcm
-        ? stsd.bytesPerFrame > 0
-          ? stsd.bytesPerFrame
-          : Math.max(1, Math.ceil(stsd.sampleSize / 8) * stsd.channelCount)
-        : 0;
+      const pcmFrameBytes = isPcm ? resolvePcmFormat(stsd).frameBytes : 0;
       const effectiveUniformSize =
         isPcm && stsz.uniformSize === 1 && pcmFrameBytes > 1 ? pcmFrameBytes : stsz.uniformSize;
 
@@ -946,6 +1021,7 @@
       audioTracks,
       trexMap,
       tmcd,
+      videoFps,
     };
   }
 
@@ -1183,11 +1259,19 @@
                   track.isPcm && fallbackSize === 1 && track.pcmFrameBytes > 1
                     ? track.pcmFrameBytes
                     : fallbackSize;
+                const isUniformPcmRun =
+                  track.isPcm &&
+                  effSz > 0 &&
+                  (acc.allUniformSize === -1 || acc.allUniformSize === effSz);
                 const maxFileSamples =
                   effSz > 0 ? Math.ceil(file.size / effSz) : MAX_FMP4_SAMPLES;
-                const boundedRunSamples = Math.min(sampleCount, maxFileSamples, MAX_FMP4_SAMPLES);
+                const boundedRunSamples = isUniformPcmRun
+                  ? Math.min(sampleCount, maxFileSamples)
+                  : Math.min(sampleCount, maxFileSamples, MAX_FMP4_SAMPLES);
                 runBytes = boundedRunSamples * effSz;
-                parsedSamples = Math.min(boundedRunSamples, remainingTrackSamples);
+                parsedSamples = isUniformPcmRun
+                  ? boundedRunSamples
+                  : Math.min(boundedRunSamples, remainingTrackSamples);
                 chunkBytes = parsedSamples * effSz;
                 chunkDur = parsedSamples * fallbackDur;
 
@@ -1514,12 +1598,37 @@
     return batches;
   }
 
-  function computeBins(mdhdDurSec, durationSec, totalTrackDurSec) {
-    const dur =
-      (mdhdDurSec > 0 ? mdhdDurSec : 0) ||
-      (Number.isFinite(durationSec) && durationSec > 0 ? durationSec : 0) ||
-      (totalTrackDurSec > 0 ? totalTrackDurSec : 0) ||
-      1;
+  function computeBins(mdhdOrTrack, durationSec, totalTrackDurSec) {
+    let mdhdDurSec = 0;
+    let trackDurSec = 0;
+    if (mdhdOrTrack && typeof mdhdOrTrack === 'object') {
+      const m = Number.isFinite(mdhdOrTrack.mdhdDurSec)
+        ? mdhdOrTrack.mdhdDurSec
+        : mdhdOrTrack.mdhd && Number.isFinite(mdhdOrTrack.mdhd.durationSec)
+          ? mdhdOrTrack.mdhd.durationSec
+          : 0;
+      mdhdDurSec = m > 0 ? m : 0;
+      trackDurSec =
+        Number.isFinite(mdhdOrTrack.totalTrackDurSec) && mdhdOrTrack.totalTrackDurSec > 0
+          ? mdhdOrTrack.totalTrackDurSec
+          : 0;
+    } else {
+      mdhdDurSec = Number.isFinite(mdhdOrTrack) && mdhdOrTrack > 0 ? mdhdOrTrack : 0;
+      trackDurSec =
+        Number.isFinite(totalTrackDurSec) && totalTrackDurSec > 0 ? totalTrackDurSec : 0;
+    }
+
+    const videoDurSec = Number.isFinite(durationSec) && durationSec > 0 ? durationSec : 0;
+    const containerDur = Math.max(mdhdDurSec, trackDurSec);
+    let dur = containerDur;
+    if (
+      videoDurSec > 0 &&
+      (containerDur <= 0 || (trackDurSec <= 0 && videoDurSec > containerDur * 1.05))
+    ) {
+      dur = videoDurSec;
+    }
+    if (!(dur > 0)) dur = 1;
+
     const perSec =
       dur <= 300
         ? 40
@@ -1636,7 +1745,9 @@
     }
 
     const bytesPerSample = Math.max(1, Math.ceil(bits / 8));
-    const frameBytes = stsd.bytesPerFrame > 0 ? stsd.bytesPerFrame : bytesPerSample * channels;
+    const minFrameBytes = isNonInterleaved ? bytesPerSample : bytesPerSample * channels;
+    const frameBytes =
+      stsd.bytesPerFrame >= minFrameBytes ? stsd.bytesPerFrame : bytesPerSample * channels;
     const isUnpackedLpcm =
       fourcc === 'lpcm' && !((stsd.lpcmFlags || 0) & 8) && frameBytes > 0 && channels > 0;
     const rawChannelStride = isUnpackedLpcm ? Math.floor(frameBytes / channels) : bytesPerSample;
@@ -1879,11 +1990,7 @@
     if (track.stsd && track.stsd.fourcc === 'lpcm' && ((track.stsd.lpcmFlags || 0) & 0x20) !== 0) {
       return null;
     }
-    const { dur, totalBins, peaks } = computeBins(
-      track.mdhd.durationSec,
-      durationSec,
-      track.totalTrackDurSec,
-    );
+    const { dur, totalBins, peaks } = computeBins(track, durationSec);
     const fmt = resolvePcmFormat(track.stsd);
     const sr = track.stsd.sampleRate || track.timescale || 48000;
     const subsampled = track.totalAudioBytes > MAX_PCM_STREAM_BYTES;
@@ -2125,11 +2232,7 @@
     if (!acceptedConfig) return null;
     if (isAborted()) throw new Error('Waveform decode aborted');
 
-    const { dur, totalBins, peaks } = computeBins(
-      track.mdhd.durationSec,
-      durationSec,
-      track.totalTrackDurSec,
-    );
+    const { dur, totalBins, peaks } = computeBins(track, durationSec);
     const wasStrided = track.totalAudioBytes > MAX_COMPRESSED_STREAM_BYTES;
     const sampledBins = wasStrided ? new Uint8Array(totalBins) : null;
     const selected = selectChunkIndices(
@@ -2365,11 +2468,8 @@
       }
       reportProgress(0.75);
 
-      const { dur, totalBins, peaks } = computeBins(
-        audioBuf.duration > 0 ? audioBuf.duration : 0,
-        durationSec,
-        0,
-      );
+      const audioBufDur = audioBuf.duration > 0 ? audioBuf.duration : 0;
+      const { dur, totalBins, peaks } = computeBins(audioBufDur, durationSec, audioBufDur);
       const channels = audioBuf.numberOfChannels;
       const len = audioBuf.length;
       const samplesPerBin = Math.max(1, Math.floor(len / totalBins));
@@ -2428,7 +2528,7 @@
       moov.data = null;
       moov = null;
       if (!info.tmcd) return null;
-      return await resolveEmbeddedTimecode(file, info.tmcd, () => false);
+      return await resolveEmbeddedTimecode(file, info.tmcd, () => false, info.videoFps);
     } catch {
       return null;
     }
@@ -2472,6 +2572,7 @@
     if (isAborted()) throw new Error('Waveform decode aborted');
 
     let embeddedTimecode = null;
+    let videoFps = null;
 
     if (isIso) {
       let moovInfo = null;
@@ -2490,9 +2591,13 @@
         moovInfo = null;
       }
 
+      if (moovInfo && Number.isFinite(moovInfo.videoFps) && moovInfo.videoFps > 0) {
+        videoFps = moovInfo.videoFps;
+      }
+
       if (moovInfo && moovInfo.tmcd) {
         try {
-          embeddedTimecode = await resolveEmbeddedTimecode(file, moovInfo.tmcd, isAborted);
+          embeddedTimecode = await resolveEmbeddedTimecode(file, moovInfo.tmcd, isAborted, videoFps);
         } catch {
           embeddedTimecode = null;
         }
@@ -2502,6 +2607,7 @@
       if (sawMoov && moovInfo && !moovInfo.sawAudioTrack) {
         const err = new Error('No audio track found');
         err.embeddedTimecode = embeddedTimecode;
+        err.videoFps = videoFps;
         throw err;
       }
 
@@ -2533,6 +2639,7 @@
               const res = await extractPcmPath(file, track, durationSec, isAborted, reportProgress);
               if (res) {
                 res.embeddedTimecode = embeddedTimecode;
+                res.videoFps = videoFps;
                 return res;
               }
             } catch (err) {
@@ -2544,6 +2651,7 @@
               const res = await extractWebCodecsPath(file, track, durationSec, isAborted, reportProgress);
               if (res) {
                 res.embeddedTimecode = embeddedTimecode;
+                res.videoFps = videoFps;
                 return res;
               }
             } catch (err) {
@@ -2558,10 +2666,12 @@
     try {
       const fallbackRes = await extractWebAudioFallback(file, durationSec, isAborted, reportProgress, isIso);
       fallbackRes.embeddedTimecode = embeddedTimecode;
+      fallbackRes.videoFps = videoFps;
       return fallbackRes;
     } catch (err) {
       if (err && typeof err === 'object') {
         err.embeddedTimecode = embeddedTimecode;
+        err.videoFps = videoFps;
       }
       throw err;
     }
@@ -2573,9 +2683,11 @@
   Cutmark._waveformInternals = {
     probeIsoBmff,
     findMoovBox,
+    parseStsd,
     parseMoovInfo,
     parseMoovAudioTrack,
     populateFragmentedAudioTracks,
+    snapBroadcastFps,
     resolveEmbeddedTimecode,
     groupChunksIntoBatches,
     computeBins,

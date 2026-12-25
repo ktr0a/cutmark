@@ -84,6 +84,7 @@
                 <option value="reels">Instagram Reels</option>
                 <option value="tiktok">TikTok</option>
                 <option value="broadcast">16:9 Action / Title</option>
+                <option value="center-crop">9:16 Center Crop</option>
                 <option value="thirds">Rule of thirds</option>
               </select>
             </div>
@@ -183,10 +184,12 @@
               <div id="safe-zone-overlay" class="safe-zone-overlay hidden" aria-hidden="true"></div>
             </div>
 
-            <button id="safe-zone-chip" class="safe-zone-chip hidden" type="button" title="Click to turn off safe-zone guide">
-              <span id="safe-zone-chip-label"></span>
-              <span class="safe-zone-chip-x" aria-hidden="true">×</span>
-            </button>
+            <div id="safe-zone-chip" class="safe-zone-chip hidden" role="group" aria-label="Active safe-zone guide">
+              <button id="safe-zone-chip-cycle" class="safe-zone-chip-cycle" type="button" title="Click to cycle safe-zone guides">
+                <span id="safe-zone-chip-label"></span>
+              </button>
+              <button id="safe-zone-chip-close" class="safe-zone-chip-close" type="button" title="Turn off safe-zone guide" aria-label="Turn off safe-zone guide">×</button>
+            </div>
 
             <div id="player-hud" class="player-hud hidden" aria-live="polite"></div>
             <div id="stage-toast" class="stage-toast hidden" role="status" aria-live="polite"></div>
@@ -246,10 +249,11 @@
                 <button class="seg-btn is-selected" type="button" data-compare-mode="flip" aria-pressed="true">A / B</button>
                 <button class="seg-btn" type="button" data-compare-mode="wipe" aria-pressed="false">Wipe</button>
                 <button class="seg-btn" type="button" data-compare-mode="split" aria-pressed="false">Side by side</button>
+                <button class="seg-btn" type="button" data-compare-mode="diff" aria-pressed="false" title="Difference blend mode (identical pixels appear black)">Diff</button>
               </div>
               <button id="btn-compare-flip" class="btn btn-xs btn-ghost compare-util-btn" type="button" title="Hold B or click to toggle Reference B">Showing A</button>
               <span class="compare-sep" aria-hidden="true"></span>
-              <button id="btn-compare-audio" class="btn btn-xs btn-ghost compare-util-btn" type="button" title="Switch audio playback between Cut A and Reference B">Audio: A</button>
+              <button id="btn-compare-audio" class="btn btn-xs btn-ghost compare-util-btn" type="button" title="Switch audio between Cut A and Reference B (Shift+A)">Audio: A</button>
             </div>
             <div class="compare-bar-center">
               <span class="compare-meta-label">Ref offset</span>
@@ -264,6 +268,7 @@
             </div>
             <div class="compare-bar-right">
               <span id="compare-ref-name" class="compare-ref-name"></span>
+              <span class="compare-sep" aria-hidden="true"></span>
               <button id="btn-compare-snapshot" class="btn btn-xs btn-ghost compare-util-btn" type="button" title="Save A | B comparison snapshot as JPEG">Snapshot A|B</button>
               <button id="btn-compare-exit" class="btn btn-xs btn-secondary" type="button">Exit compare</button>
             </div>
@@ -483,6 +488,9 @@
                 <option value="captions">Captions</option>
                 <option value="color">Color</option>
                 <option value="other">Other</option>
+              </select>
+              <select id="filter-author" class="filter-select studio-select hidden" aria-label="Filter by author">
+                <option value="all">All authors</option>
               </select>
             </div>
           </div>
@@ -731,7 +739,12 @@
             </label>
 
             <div class="direct-export-row">
-              <span class="field-label">Direct marker file</span>
+              <span class="field-label direct-export-label">
+                <svg viewBox="0 0 14 14" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d="M7 2.2v6.6M4.3 6.3 7 9l2.7-2.7M2.5 11.5h9"/>
+                </svg>
+                <span>Download marker only</span>
+              </span>
               <div class="direct-export-btns">
                 <button id="btn-export-direct-edl" class="btn btn-xs btn-secondary" type="button" title="Download DaVinci Resolve markers.edl without zipping">.edl</button>
                 <button id="btn-export-direct-xml" class="btn btn-xs btn-secondary" type="button" title="Download Premiere Pro markers.xml without zipping">.xml</button>
@@ -858,8 +871,12 @@
               <span id="lightbox-zoom-label">1:1</span>
             </button>
             <button id="btn-lightbox-copy" class="btn btn-xs btn-ghost" type="button" title="Copy frame image to clipboard">Copy frame</button>
+            <button id="btn-lightbox-toggle-annot" class="btn btn-xs btn-ghost hidden" type="button" title="Toggle clean / annotated frame (C)">Show clean</button>
           </div>
-          <button id="btn-lightbox-toggle-annot" class="btn btn-xs btn-secondary hidden" type="button" title="Toggle clean / annotated frame (C)">Show clean</button>
+          <div class="lightbox-triage-group">
+            <button id="btn-lightbox-resolve" class="btn btn-xs btn-ghost hidden" type="button" title="Resolve or reopen note (Shift+R)">Resolve</button>
+            <button id="btn-lightbox-edit" class="btn btn-xs btn-ghost" type="button" title="Edit note or markup">Edit</button>
+          </div>
           <div class="lightbox-nav">
             <button id="btn-lightbox-prev" class="btn btn-ghost btn-xs btn-icon" type="button" title="Previous note (Left)" aria-label="Previous note">
               <svg viewBox="0 0 14 14" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><polyline points="8.5 3 4.5 7 8.5 11"/></svg>
@@ -910,7 +927,7 @@
             <div><dt><kbd>Shift</kbd>+Drag</dt><dd>Paint range on timeline</dd></div>
             <div><dt><kbd>+</kbd> / <kbd>-</kbd> / <kbd>0</kbd></dt><dd>Zoom timeline in / out / fit</dd></div>
             <div><dt><kbd>M</kbd> / <kbd>F</kbd> / <kbd>\</kbd></dt><dd>Mute / Fullscreen / Hide sidebar</dd></div>
-            <div><dt><kbd>B</kbd></dt><dd>Hold to flash Reference B (in Compare)</dd></div>
+            <div><dt><kbd>B</kbd> / <kbd>Shift</kbd>+<kbd>A</kbd></dt><dd>Flash Reference B / toggle Audio A–B (Compare)</dd></div>
           </dl>
         </div>
         <div class="shortcut-section">
@@ -921,10 +938,12 @@
             <div><dt><kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>Enter</kbd></dt><dd>Add note &amp; resume playback</dd></div>
             <div><dt><kbd>↑</kbd> / <kbd>↓</kbd></dt><dd>Previous or next note</dd></div>
             <div><dt><kbd>Shift</kbd>+<kbd>↑</kbd> / <kbd>↓</kbd></dt><dd>Prev / next open note (Advanced)</dd></div>
-            <div><dt><kbd>Shift</kbd>+<kbd>R</kbd></dt><dd>Resolve / reopen active note (Advanced)</dd></div>
+            <div><dt><kbd>Shift</kbd>+<kbd>R</kbd></dt><dd>Resolve / reopen note (Advanced &amp; Lightbox)</dd></div>
             <div><dt id="sc-type-keys"><kbd>1</kbd> / <kbd>2</kbd></dt><dd id="sc-type-desc">Change / Praise (Alt+1–2 while typing)</dd></div>
+            <div><dt><kbd>Alt</kbd>+<kbd>C</kbd> / <code>#sound</code></dt><dd>Cycle or tag category while typing (Advanced)</dd></div>
             <div><dt><kbd>D</kbd> / <kbd>Alt</kbd>+<kbd>D</kbd></dt><dd>Toggle frame drawing (Alt+D while typing)</dd></div>
             <div><dt><kbd>V</kbd> <kbd>A</kbd> <kbd>P</kbd> <kbd>R</kbd> <kbd>E</kbd> <kbd>B</kbd> <kbd>T</kbd> <kbd>N</kbd></dt><dd>Select, Arrow, Pen, Rect, Ellipse, Blur, Text, Pin</dd></div>
+            <div><dt><kbd>←</kbd><kbd>↑</kbd><kbd>↓</kbd><kbd>→</kbd> (Select)</dt><dd>Nudge selected mark 1px (Shift = 10px)</dd></div>
             <div><dt><kbd>Z</kbd> / <kbd>C</kbd> (Lightbox)</dt><dd>1:1 pixel zoom / Clean vs. Annotated</dd></div>
             <div><dt><kbd>Del</kbd> / <kbd>Ctrl</kbd>+<kbd>Z</kbd></dt><dd>Delete selected mark / Undo</dd></div>
             <div><dt><kbd>Ctrl</kbd>+<kbd>F</kbd></dt><dd>Search notes</dd></div>

@@ -4,7 +4,7 @@
 
   const Cutmark = (global.Cutmark = global.Cutmark || {});
 
-  Cutmark.VERSION = '7.0.0';
+  Cutmark.VERSION = '8.0.0';
 
   Cutmark.PRIORITIES = [
     { id: 'must', label: 'Must', color: '#e05252', shortcut: '1' },
@@ -616,16 +616,17 @@
   const MAX_CACHED_THUMBS = 250;
   let _thumbDbPromise = null;
 
-  function computeThumbCacheKey(fingerprint, frame, strokes) {
+  function computeThumbCacheKey(fingerprint, frame, strokes, fps) {
     const fp = String(fingerprint || '');
     const frameNum = Number.isFinite(Number(frame)) ? Math.max(0, Math.round(Number(frame))) : 0;
+    const fpsPart = Number.isFinite(Number(fps)) && Number(fps) > 0 ? Number(fps).toFixed(3) : '30.000';
     let strokeStr = '[]';
     try {
       strokeStr = JSON.stringify(strokes || []);
     } catch {
       strokeStr = '[]';
     }
-    const payload = `${fp}:${frameNum}:${strokeStr}`;
+    const payload = `${fp}:${fpsPart}:${frameNum}:${strokeStr}`;
     let h1 = 0x811c9dc5;
     let h2 = 0x050c5d1f;
     for (let i = 0; i < payload.length; i++) {
@@ -725,15 +726,20 @@
           req.onsuccess = () => {
             const rec = req.result;
             if (rec && rec.blob) {
-              try {
-                const touchTx = db.transaction(THUMB_STORE, 'readwrite');
-                touchTx.objectStore(THUMB_STORE).put({
-                  key: rec.key || key,
-                  blob: rec.blob,
-                  updatedAt: Date.now(),
-                });
-              } catch {
-                // non-blocking LRU touch failure is safe to ignore
+              const now = Date.now();
+              if (!rec.updatedAt || now - rec.updatedAt >= 60000) {
+                try {
+                  const touchTx = db.transaction(THUMB_STORE, 'readwrite');
+                  touchTx.onerror = () => {};
+                  touchTx.onabort = () => {};
+                  touchTx.objectStore(THUMB_STORE).put({
+                    key: rec.key || key,
+                    blob: rec.blob,
+                    updatedAt: now,
+                  });
+                } catch {
+                  // non-blocking LRU touch failure is safe to ignore
+                }
               }
               finish(rec.blob);
             } else {
@@ -917,12 +923,39 @@
     };
 
     const sessionKey = `${SESSION_PREFIX}${fingerprint}`;
-    let ok = writeJson(sessionKey, toStore);
+    let serialized;
+    try {
+      serialized = JSON.stringify(toStore);
+    } catch {
+      return false;
+    }
 
-    // On QuotaExceededError, evict oldest non-current sessions and retry
+    let ok = false;
+    try {
+      localStorage.setItem(sessionKey, serialized);
+      ok = true;
+    } catch {
+      ok = false;
+    }
+
+    // On QuotaExceededError, verify evictable headroom before touching prior sessions
     if (!ok) {
       const existing = listSavedSessions();
       const evictable = existing.filter((item) => item && item.fingerprint && item.fingerprint !== fingerprint);
+      let totalEvictableChars = 0;
+      for (const e of evictable) {
+        try {
+          totalEvictableChars +=
+            (localStorage.getItem(SESSION_PREFIX + e.fingerprint) || '').length +
+            (localStorage.getItem(VIEW_PREFS_PREFIX + e.fingerprint) || '').length;
+        } catch {
+          // ignore
+        }
+      }
+      if (totalEvictableChars + 8192 < serialized.length) {
+        return false;
+      }
+
       const evictedFingerprints = new Set();
       while (!ok && evictable.length > 0) {
         const oldest = evictable.pop();
@@ -932,7 +965,12 @@
         deleteFileHandle(oldest.fingerprint);
         deleteCachedThumbsForFingerprint(oldest.fingerprint);
         evictedFingerprints.add(oldest.fingerprint);
-        ok = writeJson(sessionKey, toStore);
+        try {
+          localStorage.setItem(sessionKey, serialized);
+          ok = true;
+        } catch {
+          ok = false;
+        }
       }
       if (evictedFingerprints.size > 0) {
         writeJson(
@@ -942,6 +980,7 @@
       }
     }
 
+    let indexOk = false;
     if (ok) {
       const idx = listSavedSessions().filter((item) => item.fingerprint !== fingerprint);
       idx.unshift({
@@ -965,7 +1004,7 @@
           deleteCachedThumbsForFingerprint(item.fingerprint);
         }
       }
-      let indexOk = writeJson(INDEX_KEY, kept);
+      indexOk = writeJson(INDEX_KEY, kept);
       while (!indexOk && kept.length > 1) {
         const oldest = kept.pop();
         if (oldest && oldest.fingerprint && oldest.fingerprint !== fingerprint) {
@@ -978,7 +1017,7 @@
         indexOk = writeJson(INDEX_KEY, kept);
       }
     }
-    return ok;
+    return Boolean(ok && indexOk);
   }
 
   function deleteSavedSession(fingerprint) {
@@ -1134,10 +1173,14 @@
                   .filter((p) => Array.isArray(p) && p.length >= 2 && Number.isFinite(Number(p[0])) && Number.isFinite(Number(p[1])))
                   .map((p) => [clamp(Number(p[0]), 0, 1), clamp(Number(p[1]), 0, 1)]);
                 if (s.tool === 'blur') {
-                  return {
+                  const norm = {
                     tool: 'blur',
                     points: pts,
                   };
+                  if (s.blurStyle === 'fine' || s.blurStyle === 'blackout') {
+                    norm.blurStyle = s.blurStyle;
+                  }
+                  return norm;
                 }
                 const out = {
                   tool: s.tool,

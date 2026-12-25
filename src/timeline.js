@@ -416,6 +416,10 @@
       this.setZoom(this.zoom * f, anchor);
     }
 
+    fitToView({ persist = true } = {}) {
+      this.setZoom(1, 0, { persist });
+    }
+
     zoomToFrameRange(startFrame, endFrame, { persist = true } = {}) {
       const a = clamp(Math.round(Math.min(startFrame, endFrame)), 0, this.maxFrame);
       const b = clamp(Math.round(Math.max(startFrame, endFrame)), 0, this.maxFrame);
@@ -538,9 +542,17 @@
 
     _syncZoomUi() {
       const isZoomed = this.zoom > 1.01;
+      const canResetZoom = this.zoom > 1.001;
       const label = this.zoom >= 10 ? `${Math.round(this.zoom)}×` : `${this.zoom.toFixed(1)}×`;
       if (this.zoomReadoutEl) {
         this.zoomReadoutEl.textContent = label;
+        if (this.zoomReadoutEl.classList) {
+          this.zoomReadoutEl.classList.toggle('is-zoomed', canResetZoom);
+        }
+        this.zoomReadoutEl.title = canResetZoom ? 'Click to fit entire clip (0)' : '';
+        if (this.zoomReadoutEl.style) {
+          this.zoomReadoutEl.style.cursor = canResetZoom ? 'pointer' : '';
+        }
       }
       if (this.overviewEl) {
         this.overviewEl.classList.toggle('hidden', !isZoomed);
@@ -575,6 +587,13 @@
       const usableW = rightX - TRACK_PAD_X;
       const frac = clamp((x - TRACK_PAD_X) / usableW, 0, 1);
       return clamp(Math.round(this.viewStart + frac * this.viewSpan), 0, this.maxFrame);
+    }
+
+    _xToVisualFrame(x) {
+      const rightX = Math.max(TRACK_PAD_X + 1, this._width - TRACK_PAD_X);
+      const usableW = rightX - TRACK_PAD_X;
+      const frac = clamp((x - TRACK_PAD_X) / usableW, 0, 1);
+      return clamp(Math.round(this.viewStart + frac * this.viewSpan), 0, this.totalFrames);
     }
 
     requestRender() {
@@ -629,7 +648,7 @@
         if (chosen + 1 > maxUsedLanes) maxUsedLanes = chosen + 1;
       }
 
-      const laneCount = Math.min(RANGE_MAX_LANES, Math.max(1, maxUsedLanes));
+      const laneCount = Math.min(RANGE_MAX_LANES, maxUsedLanes);
       return { items, laneCount };
     }
 
@@ -771,7 +790,7 @@
       }
 
       const { items: packedRanges, laneCount } = this._layoutRangeNotes(rangeNotes, w);
-      const rangeTrackH = laneCount * RANGE_LANE_H + 3;
+      const rangeTrackH = laneCount > 0 ? laneCount * RANGE_LANE_H + 2 : 0;
 
       const ctx = this.ctx;
       ctx.save();
@@ -803,13 +822,14 @@
 
       const playheadX = this.loaded ? this.frameToX(this.currentFrame) : null;
       const playheadVisible = playheadX !== null && playheadX >= -2 && playheadX <= w + 2;
+      const playheadStemX = playheadVisible ? Math.round(playheadX) + 0.5 : null;
 
       if (playheadVisible) {
         ctx.strokeStyle = 'rgba(242, 240, 235, 0.92)';
         ctx.lineWidth = 1;
         ctx.beginPath();
-        ctx.moveTo(playheadX, 10);
-        ctx.lineTo(playheadX, h);
+        ctx.moveTo(playheadStemX, 10);
+        ctx.lineTo(playheadStemX, h);
         ctx.stroke();
       }
 
@@ -837,11 +857,11 @@
       if (playheadVisible) {
         ctx.fillStyle = '#2eb8a6';
         ctx.beginPath();
-        ctx.moveTo(playheadX - 5, 0);
-        ctx.lineTo(playheadX + 5, 0);
-        ctx.lineTo(playheadX + 5, 6);
-        ctx.lineTo(playheadX, 11);
-        ctx.lineTo(playheadX - 5, 6);
+        ctx.moveTo(playheadStemX - 5, 0);
+        ctx.lineTo(playheadStemX + 5, 0);
+        ctx.lineTo(playheadStemX + 5, 6);
+        ctx.lineTo(playheadStemX, 11);
+        ctx.lineTo(playheadStemX - 5, 6);
         ctx.closePath();
         ctx.fill();
       }
@@ -1128,11 +1148,10 @@
         return aRank - bRank;
       });
 
-      const bottomPad = 4;
-      const usablePointH = Math.max(12, pointH - bottomPad);
-      const minMidY = pointTop + 7;
-      const maxMidY = Math.max(minMidY, pointTop + pointH - 11);
-      const midY = clamp(pointTop + usablePointH / 2, minMidY, maxMidY);
+      const canvasH = pointTop + pointH;
+      const maxMidY = canvasH - 4 - 6.5;
+      const minMidY = Math.min(pointTop + 7, maxMidY);
+      const midY = clamp(Math.round(pointTop + pointH * 0.46), minMidY, maxMidY);
 
       for (const cl of clusters) {
         const notes = cl.items.map((i) => i.note);
@@ -1205,7 +1224,7 @@
           }
 
           if (hasDraw) {
-            const dOff = isActive ? 4.6 : 4.0;
+            const dOff = isActive ? 5.6 : 4.4;
             const dx = x + dOff;
             const dy = midY - dOff;
             const ds = 2.2;
@@ -1491,8 +1510,11 @@
       }
       this._previewLastReqAt = now;
       if (Math.abs(this._previewVideo.currentTime - clamped) < 0.02) {
-        this._paintHoverPreview();
-        return;
+        if (this._previewVideo && this._previewVideo.readyState >= 2) {
+          this._paintHoverPreview();
+          return;
+        }
+        if (this.hoverCanvasEl) this.hoverCanvasEl.classList.add('hidden');
       }
       this._previewSeekStartedAt = performance.now();
       this._previewSeeking = true;
@@ -1525,7 +1547,16 @@
     }
 
     _paintHoverPreview() {
-      if (!this.hoverCtx || !this.hoverCanvasEl || !this._previewReady) return;
+      if (
+        !this.hoverCtx ||
+        !this.hoverCanvasEl ||
+        !this._previewReady ||
+        !this._previewVideo ||
+        this._previewVideo.readyState < 2
+      ) {
+        if (this.hoverCanvasEl) this.hoverCanvasEl.classList.add('hidden');
+        return;
+      }
       const vw = this._previewVideo.videoWidth;
       const vh = this._previewVideo.videoHeight;
       if (!vw || !vh) return;
@@ -1801,14 +1832,17 @@
           }
           this.onSeek(f);
         } else if (this._dragMode === 'handle-out') {
-          const f = this.xToFrame(relX);
           const anchor = this._rangeAnchorFrame;
           if (anchor === null || anchor === undefined) {
+            const f = this.xToFrame(relX);
             this.onRangeDrag(null, f, true);
+            this.onSeek(f);
           } else {
-            this.onRangeDrag(Math.min(anchor, f), Math.max(anchor, f), true);
+            const f = this._xToVisualFrame(relX);
+            const rawOut = clamp(f > anchor ? f - 1 : f, 0, this.maxFrame);
+            this.onRangeDrag(Math.min(anchor, rawOut), Math.max(anchor, rawOut), true);
+            this.onSeek(rawOut);
           }
-          this.onSeek(f);
         } else {
           // Cursor affordance for In/Out handles
           const handle = this._hitTestRangeHandle(relX, relY);
@@ -1902,7 +1936,17 @@
       if (this.btnZoomFit) {
         this.btnZoomFit.addEventListener('click', (e) => {
           if (e.detail > 0) this.btnZoomFit.blur();
-          this.setZoom(1, 0);
+          this.fitToView();
+        });
+      }
+      if (this.zoomReadoutEl) {
+        this.zoomReadoutEl.addEventListener('click', (e) => {
+          if (this.zoom > 1.001) {
+            if (e && e.detail > 0 && typeof this.zoomReadoutEl.blur === 'function') {
+              this.zoomReadoutEl.blur();
+            }
+            this.fitToView();
+          }
         });
       }
 

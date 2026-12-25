@@ -57,7 +57,7 @@
   padding: 3px 7px;
   min-width: 68px;
   max-width: calc(100% - 8px);
-  background: rgba(11, 13, 17, 0.88);
+  background: rgba(11, 13, 17, 0.90);
   border: 1px solid rgba(255, 255, 255, 0.28);
   border-radius: 5px;
   outline: none;
@@ -71,6 +71,17 @@
   line-height: 1.24;
   text-shadow: 0 1px 3px rgba(0, 0, 0, 0.95);
   box-sizing: border-box;
+}
+
+.an-text-input.an-text-input-light {
+  background: rgba(238, 236, 230, 0.94);
+  border-color: rgba(11, 13, 17, 0.24);
+  color: #101113;
+  text-shadow: none;
+}
+
+.an-text-input.an-text-input-light::placeholder {
+  color: rgba(16, 17, 19, 0.48);
 }
 
 .an-text-input:focus,
@@ -228,6 +239,11 @@
   display: block;
   border-radius: 50%;
   background: currentColor;
+  transition: border-radius 120ms ease;
+}
+
+.an-group.an-width-blur-mode .an-width-dot {
+  border-radius: 2px;
 }
 
 .an-action-btn.an-danger:hover:not(:disabled) {

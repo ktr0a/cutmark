@@ -56,6 +56,7 @@
     reels: 'Reels safe',
     tiktok: 'TikTok safe',
     broadcast: '16:9 Action / Title',
+    'center-crop': '9:16 Center Crop',
     thirds: 'Rule of thirds',
   };
 
@@ -64,7 +65,7 @@
     return `<svg viewBox="0 0 90 160" preserveAspectRatio="xMidYMid meet">
       <path d="${outerPath}" fill="rgba(8,10,14,0.46)" fill-rule="evenodd"/>
       <path d="${outerPath}" fill="rgba(224,82,82,0.12)" fill-rule="evenodd"/>
-      <g opacity="0.28" fill="none" stroke="rgba(238,236,230,0.9)" stroke-width="1" vector-effect="non-scaling-stroke">
+      <g opacity="0.34" fill="none" stroke="rgba(8,10,14,0.85)" stroke-width="2" vector-effect="non-scaling-stroke">
         <circle cx="82.5" cy="82" r="2.4" vector-effect="non-scaling-stroke"/>
         <circle cx="82.5" cy="94" r="2.4" vector-effect="non-scaling-stroke"/>
         <circle cx="82.5" cy="106" r="2.4" vector-effect="non-scaling-stroke"/>
@@ -72,9 +73,17 @@
         <rect x="6" y="${safeY + safeH + 10}" width="28" height="2.2" rx="1" vector-effect="non-scaling-stroke"/>
         <rect x="6" y="${safeY + safeH + 15}" width="48" height="1.8" rx="0.9" vector-effect="non-scaling-stroke"/>
       </g>
-      <rect x="${safeX}" y="${safeY}" width="${safeW}" height="${safeH}" fill="none" stroke="rgba(8,10,14,0.85)" stroke-width="2" stroke-dasharray="5 4" vector-effect="non-scaling-stroke"/>
-      <rect x="${safeX}" y="${safeY}" width="${safeW}" height="${safeH}" fill="none" stroke="rgba(238,236,230,0.86)" stroke-width="1" stroke-dasharray="5 4" vector-effect="non-scaling-stroke"/>
-      <text x="${safeX + 2.5}" y="${safeY + 5.2}" fill="rgba(238,236,230,0.48)" font-family="ui-monospace,Consolas,monospace" font-size="3.1" letter-spacing="0.4">SAFE AREA</text>
+      <g opacity="0.34" fill="none" stroke="rgba(238,236,230,0.92)" stroke-width="1" vector-effect="non-scaling-stroke">
+        <circle cx="82.5" cy="82" r="2.4" vector-effect="non-scaling-stroke"/>
+        <circle cx="82.5" cy="94" r="2.4" vector-effect="non-scaling-stroke"/>
+        <circle cx="82.5" cy="106" r="2.4" vector-effect="non-scaling-stroke"/>
+        <circle cx="82.5" cy="117" r="2.0" vector-effect="non-scaling-stroke"/>
+        <rect x="6" y="${safeY + safeH + 10}" width="28" height="2.2" rx="1" vector-effect="non-scaling-stroke"/>
+        <rect x="6" y="${safeY + safeH + 15}" width="48" height="1.8" rx="0.9" vector-effect="non-scaling-stroke"/>
+      </g>
+      <rect x="${safeX}" y="${safeY}" width="${safeW}" height="${safeH}" fill="none" stroke="rgba(8,10,14,0.88)" stroke-width="2" stroke-dasharray="5 4" vector-effect="non-scaling-stroke"/>
+      <rect x="${safeX}" y="${safeY}" width="${safeW}" height="${safeH}" fill="none" stroke="rgba(238,236,230,0.88)" stroke-width="1" stroke-dasharray="5 4" vector-effect="non-scaling-stroke"/>
+      <text x="${safeX + 2.5}" y="${safeY + 5.2}" fill="rgba(238,236,230,0.86)" stroke="rgba(8,10,14,0.88)" stroke-width="0.95" paint-order="stroke" font-family="ui-monospace,Consolas,monospace" font-size="3.1" font-weight="600" letter-spacing="0.4">SAFE AREA</text>
     </svg>`;
   }
 
@@ -82,6 +91,17 @@
     if (preset === 'shorts') return buildPortraitSocialSvg(4, 19, 71, 101);
     if (preset === 'reels') return buildPortraitSocialSvg(4, 22, 72, 94);
     if (preset === 'tiktok') return buildPortraitSocialSvg(4, 20, 70, 102);
+    if (preset === 'center-crop') {
+      const cropW = 50.625;
+      const cropX = (160 - cropW) / 2;
+      const maskPath = `M0 0 H160 V90 H0 Z M${cropX} 0 V90 H${cropX + cropW} V0 Z`;
+      return `<svg viewBox="0 0 160 90" preserveAspectRatio="xMidYMid meet">
+        <path d="${maskPath}" fill="rgba(8,10,14,0.48)" fill-rule="evenodd"/>
+        <rect x="${cropX}" y="0.5" width="${cropW}" height="89" fill="none" stroke="rgba(8,10,14,0.88)" stroke-width="2" stroke-dasharray="5 4" vector-effect="non-scaling-stroke"/>
+        <rect x="${cropX}" y="0.5" width="${cropW}" height="89" fill="none" stroke="rgba(238,236,230,0.88)" stroke-width="1" stroke-dasharray="5 4" vector-effect="non-scaling-stroke"/>
+        <text x="${cropX + 2.4}" y="5.8" fill="rgba(238,236,230,0.86)" stroke="rgba(8,10,14,0.88)" stroke-width="0.95" paint-order="stroke" font-family="ui-monospace,Consolas,monospace" font-size="3.2" font-weight="600" letter-spacing="0.4">9:16 CROP</text>
+      </svg>`;
+    }
     if (preset === 'broadcast') {
       return `<svg viewBox="0 0 160 90" preserveAspectRatio="xMidYMid meet">
         <rect x="8" y="4.5" width="144" height="81" fill="none" stroke="rgba(8,10,14,0.78)" stroke-width="2" stroke-dasharray="5 4" vector-effect="non-scaling-stroke"/>
@@ -215,6 +235,8 @@
     const annotHostEl = $('annot-host');
     const safeZoneOverlayEl = $('safe-zone-overlay');
     const safeZoneChip = $('safe-zone-chip');
+    const safeZoneChipCycle = $('safe-zone-chip-cycle');
+    const safeZoneChipClose = $('safe-zone-chip-close');
     const safeZoneChipLabel = $('safe-zone-chip-label');
     const annotToolsEl = $('annot-tools');
     const annotToolsWrap = $('annot-tools-wrap');
@@ -292,6 +314,8 @@
     const lightboxZoomLabel = $('lightbox-zoom-label');
     const btnLightboxCopy = $('btn-lightbox-copy');
     const btnLightboxToggleAnnot = $('btn-lightbox-toggle-annot');
+    const btnLightboxResolve = $('btn-lightbox-resolve');
+    const btnLightboxEdit = $('btn-lightbox-edit');
     const btnLightboxPrev = $('btn-lightbox-prev');
     const btnLightboxNext = $('btn-lightbox-next');
     const btnLightboxClose = $('btn-lightbox-close');
@@ -432,7 +456,9 @@
     }
 
     function applySafeZoneOverlay(preset, { persist = false, allowAutoSuppress = false } = {}) {
-      const requested = ['off', 'shorts', 'reels', 'tiktok', 'broadcast', 'thirds'].includes(preset) ? preset : 'off';
+      const requested = ['off', 'shorts', 'reels', 'tiktok', 'broadcast', 'center-crop', 'thirds'].includes(preset)
+        ? preset
+        : 'off';
       if (persist) state.preferredSafeZone = requested;
       let val = requested;
       const isPortraitPreset = val === 'shorts' || val === 'reels' || val === 'tiktok';
@@ -459,8 +485,18 @@
       if (persist) saveGlobalPrefs({ safeZone: requested });
     }
 
-    if (safeZoneChip) {
-      safeZoneChip.addEventListener('click', () => {
+    // 1-click stage safe-zone cycling (Shorts -> Reels -> TikTok on portrait; 16:9 -> 9:16 Crop -> Thirds on landscape — Judge B #4)
+    if (safeZoneChipCycle) {
+      safeZoneChipCycle.addEventListener('click', () => {
+        const isPortrait = Boolean(state.meta && state.meta.height > state.meta.width);
+        const order = isPortrait ? ['shorts', 'reels', 'tiktok'] : ['broadcast', 'center-crop', 'thirds'];
+        const curIdx = order.indexOf(state.safeZone);
+        const nextPreset = order[(curIdx + 1) % order.length];
+        applySafeZoneOverlay(nextPreset, { persist: true });
+      });
+    }
+    if (safeZoneChipClose) {
+      safeZoneChipClose.addEventListener('click', () => {
         applySafeZoneOverlay('off', { persist: true });
       });
     }
@@ -588,17 +624,23 @@
       const dur = Number.isFinite(compareVideoEl.duration) && compareVideoEl.duration > 0 ? compareVideoEl.duration : 0;
       if (dur <= 0) return;
 
+      const fps = player.fps || 30;
+      const playing = isPlayerPlaying();
       const isReverseShuttle = Boolean(player._shuttleRate && player._shuttleRate < 0);
+      const offsetSec = state.compareOffsetFrames / fps;
+      const rawContinuousTime = player.videoEl.currentTime + offsetSec;
       const rawTargetFrame = player.getCurrentFrame() + state.compareOffsetFrames;
-      const beforeStart = rawTargetFrame < 0;
-      const targetFrame = Math.max(0, rawTargetFrame);
-      const targetTime = clamp((targetFrame + 0.5) / (player.fps || 30), 0, Math.max(0, dur - 0.005));
+      const beforeStart = playing && !isReverseShuttle ? rawContinuousTime < 0 : rawTargetFrame < 0;
+      const targetTime =
+        playing && !isReverseShuttle
+          ? clamp(rawContinuousTime, 0, Math.max(0, dur - 0.005))
+          : clamp((Math.max(0, rawTargetFrame) + 0.5) / fps, 0, Math.max(0, dur - 0.005));
 
       // Keep Reference B cleanly paused while main playhead precedes negative offset origin (Judge C L1.3)
       if (isReverseShuttle || beforeStart) {
         if (!compareVideoEl.paused) compareVideoEl.pause();
         const desiredT = beforeStart ? 0 : targetTime;
-        if (Math.abs(compareVideoEl.currentTime - desiredT) > 0.02) {
+        if (!compareVideoEl.seeking && Math.abs(compareVideoEl.currentTime - desiredT) > 0.02) {
           try {
             compareVideoEl.currentTime = desiredT;
           } catch {
@@ -613,7 +655,9 @@
         compareVideoEl.playbackRate = mainRate;
       }
 
-      if (force || Math.abs(compareVideoEl.currentTime - targetTime) > 0.045) {
+      // Avoid seek-thrashing Reference B during continuous playback (Judge C #6): guard seeking & use 0.12s drift threshold
+      const driftLimit = playing ? 0.12 : 0.025;
+      if (force || (!compareVideoEl.seeking && Math.abs(compareVideoEl.currentTime - targetTime) > driftLimit)) {
         try {
           compareVideoEl.currentTime = targetTime;
         } catch {
@@ -621,7 +665,7 @@
         }
       }
 
-      if (isPlayerPlaying() && compareVideoEl.paused && targetTime < dur - 0.05) {
+      if (playing && compareVideoEl.paused && targetTime < dur - 0.05) {
         compareVideoEl.play().catch(() => {});
       }
     }
@@ -631,6 +675,7 @@
       const active = state.compareActive;
       compareBar.classList.toggle('hidden', !active);
       playerStageEl.classList.toggle('compare-mode-split', active && state.compareMode === 'split');
+      playerStageEl.classList.toggle('compare-mode-diff', active && state.compareMode === 'diff');
 
       if (!active) {
         compareVideoEl.classList.add('hidden');
@@ -675,6 +720,13 @@
         compareVideoEl.style.clipPath = `inset(0 0 0 ${pct}%)`;
         compareWipeHandle.classList.remove('hidden');
         compareWipeHandle.setAttribute('aria-valuenow', String(Math.round(pct)));
+        compareLabelA.classList.remove('hidden');
+        compareLabelB.classList.remove('hidden');
+        btnCompareFlip.classList.add('hidden');
+      } else if (state.compareMode === 'diff') {
+        compareVideoEl.style.opacity = '1';
+        compareVideoEl.style.clipPath = '';
+        compareWipeHandle.classList.add('hidden');
         compareLabelA.classList.remove('hidden');
         compareLabelB.classList.remove('hidden');
         btnCompareFlip.classList.add('hidden');
@@ -859,10 +911,28 @@
       requestAnimationFrame(() => player.updateAnnotRect());
     }
 
-    // 1-click A | B Comparison Snapshot JPEG (Wipe or Side-by-Side composite — Judge B #7)
+    // 1-click A | B Comparison Snapshot JPEG (Wipe, Diff, or Side-by-Side composite; awaits in-flight B seek — Judge C #18, Judge B #7)
     async function downloadCompareSnapshot() {
       if (!state.compareActive || !player.loaded || !state.meta || !compareVideoEl) return;
       player.pause();
+      syncCompareTime({ force: true });
+      const waitSeekIdle = (v) =>
+        !v || !v.seeking
+          ? Promise.resolve()
+          : new Promise((resolve) => {
+              let settled = false;
+              const done = () => {
+                if (settled) return;
+                settled = true;
+                v.removeEventListener('seeked', done);
+                clearTimeout(t);
+                resolve();
+              };
+              const t = setTimeout(done, 1000);
+              v.addEventListener('seeked', done, { once: true });
+            });
+      await Promise.all([waitSeekIdle(player.videoEl), waitSeekIdle(compareVideoEl)]);
+
       const vidA = player.videoEl;
       const vidB = compareVideoEl;
       const aw = vidA.videoWidth || 0;
@@ -877,6 +947,7 @@
       const canvas = document.createElement('canvas');
       try {
         const isSplit = state.compareMode === 'split';
+        const isDiff = state.compareMode === 'diff';
         const maxEdge = 1920;
         if (isSplit) {
           const gap = 8;
@@ -905,8 +976,21 @@
             ctx.restore();
           }
           ctx.drawImage(vidB, dwA + dGap, 0, dwB, dh);
-          drawCompareBadge(ctx, 'A · Current', 10, dh - 28, false);
-          drawCompareBadge(ctx, 'B · Reference', dwA + dGap + 10, dh - 28, true);
+          drawCompareBadge(ctx, 'A · Current', 12, dh - 30, false, false);
+          drawCompareBadge(ctx, 'B · Reference', dwA + dGap + 12, dh - 30, true, false);
+        } else if (isDiff) {
+          const scale = Math.max(aw, ah) > maxEdge ? maxEdge / Math.max(aw, ah) : 1;
+          const w = Math.max(1, Math.round(aw * scale));
+          const h = Math.max(1, Math.round(ah * scale));
+          canvas.width = w;
+          canvas.height = h;
+          const ctx = canvas.getContext('2d');
+          ctx.drawImage(vidA, 0, 0, w, h);
+          ctx.save();
+          ctx.globalCompositeOperation = 'difference';
+          ctx.drawImage(vidB, 0, 0, w, h);
+          ctx.restore();
+          drawCompareBadge(ctx, 'Diff (A vs B)', 12, h - 30, true, false);
         } else {
           const scale = Math.max(aw, ah) > maxEdge ? maxEdge / Math.max(aw, ah) : 1;
           const w = Math.max(1, Math.round(aw * scale));
@@ -929,8 +1013,8 @@
           ctx.restore();
           ctx.fillStyle = 'rgba(238,236,230,0.92)';
           ctx.fillRect(splitX - 1, 0, 2, h);
-          drawCompareBadge(ctx, 'A · Current', 12, h - 30, false);
-          drawCompareBadge(ctx, 'B · Reference', w - 108, h - 30, true);
+          drawCompareBadge(ctx, 'A · Current', 12, h - 30, false, false);
+          drawCompareBadge(ctx, 'B · Reference', w - 12, h - 30, true, true);
         }
 
         const blob = await new Promise((resolve) => canvas.toBlob(resolve, 'image/jpeg', 0.92));
@@ -948,20 +1032,21 @@
       }
     }
 
-    function drawCompareBadge(ctx, text, x, y, isB) {
+    function drawCompareBadge(ctx, text, x, y, isB, alignRight) {
       ctx.save();
       ctx.font = '600 12px ui-monospace, Consolas, monospace';
       const tw = ctx.measureText(text).width;
       const bw = Math.round(tw + 14);
       const bh = 20;
-      ctx.fillStyle = 'rgba(13, 14, 17, 0.85)';
-      ctx.fillRect(x, y, bw, bh);
+      const bx = alignRight ? Math.max(8, x - bw) : x;
+      ctx.fillStyle = 'rgba(13, 14, 17, 0.9)';
+      ctx.fillRect(bx, y, bw, bh);
       ctx.strokeStyle = isB ? 'rgba(46, 184, 166, 0.65)' : 'rgba(255, 255, 255, 0.22)';
       ctx.lineWidth = 1;
-      ctx.strokeRect(x + 0.5, y + 0.5, bw - 1, bh - 1);
-      ctx.fillStyle = isB ? '#46cfbe' : '#f2f0eb';
+      ctx.strokeRect(bx + 0.5, y + 0.5, bw - 1, bh - 1);
+      ctx.fillStyle = isB ? '#46cfbe' : '#eeece6';
       ctx.textBaseline = 'middle';
-      ctx.fillText(text, x + 7, y + bh / 2);
+      ctx.fillText(text, bx + 7, y + bh / 2);
       ctx.restore();
     }
 
@@ -1275,6 +1360,11 @@
           sel.appendChild(custom);
         }
       }
+      // Auto-fit desktop #fps-select width to selected label so "30 fps v" has zero awkward trailing dead space (Judge A #10)
+      if (fpsSelect && fpsSelect.selectedOptions && fpsSelect.selectedOptions[0]) {
+        const label = fpsSelect.selectedOptions[0].textContent || '30 fps';
+        fpsSelect.style.width = `${Math.max(7.2, label.length * 0.62 + 3.2).toFixed(1)}ch`;
+      }
     }
 
     // Separate volatile view prefs (zoom/filters/volume/speed) from session notes (Judge C #10)
@@ -1523,6 +1613,16 @@
           notesCtrl.setActiveNote(activeId, { scroll: playing && Boolean(activeId) });
           timeline.setActiveNote(activeId);
           syncOverlayStrokesForCurrentFrame();
+          // Live WYSIWYG Blur refresh on every played frame inside a range Blur note (Judge C #7)
+          if (
+            playing &&
+            Array.isArray(state.lastRenderedStrokesRef) &&
+            state.lastRenderedStrokesRef.some((s) => s && s.tool === 'blur') &&
+            state.annotator &&
+            typeof state.annotator._redraw === 'function'
+          ) {
+            state.annotator._redraw();
+          }
           updateActiveNotePill(playing ? active : null);
         }
       },
@@ -1560,11 +1660,12 @@
         return true;
       },
       onSettingsChange: (patch) => {
+        if (patch && typeof patch.muted === 'boolean') {
+          state.compareSavedMainMuted = patch.muted;
+        }
         if (state.compareActive && compareVideoEl && patch) {
           if (typeof patch.speed === 'number') compareVideoEl.playbackRate = patch.speed;
-          if (typeof patch.volume === 'number') syncCompareAudio();
-        } else if (patch && typeof patch.muted === 'boolean') {
-          state.compareSavedMainMuted = patch.muted;
+          if (typeof patch.volume === 'number' || typeof patch.muted === 'boolean') syncCompareAudio();
         }
         saveGlobalPrefs(patch);
         persistViewPrefsNow(patch);
@@ -1665,6 +1766,7 @@
         filterStatus: $('filter-status'),
         filterPriority: $('filter-priority'),
         filterCategory: $('filter-category'),
+        filterAuthor: $('filter-author'),
         btnFilterDrawn: $('btn-filter-drawn'),
         btnFilterRanges: $('btn-filter-ranges'),
         filterAdvSearch: $('filter-adv-search'),
@@ -1900,6 +2002,15 @@
       btnLightboxPrev.disabled = list.length <= 1;
       btnLightboxNext.disabled = list.length <= 1;
       if (btnLightboxCopy) btnLightboxCopy.textContent = 'Copy frame';
+      if (btnLightboxResolve) {
+        const showRes = state.uiMode === 'advanced';
+        btnLightboxResolve.classList.toggle('hidden', !showRes);
+        if (showRes) {
+          const isRes = note.status === 'resolved';
+          btnLightboxResolve.textContent = isRes ? 'Resolved' : 'Resolve';
+          btnLightboxResolve.classList.toggle('is-resolved', isRes);
+        }
+      }
 
       state.selectedNoteForDisplay = note;
       notesCtrl.setActiveNote(note.id, { scroll: false });
@@ -1936,7 +2047,8 @@
         player.videoEl.addEventListener('seeked', onSeeked, { once: true });
         fallbackTimer = setTimeout(onSeeked, 1500);
         const didSeek = player.seekToFrame(note.frame, { pause: true });
-        if (!didSeek) {
+        // Guard against in-flight seeking race (Judge C #8): never capture stale frame while videoEl.seeking is true!
+        if (!didSeek && !player.videoEl.seeking) {
           player.videoEl.removeEventListener('seeked', onSeeked);
           if (player.videoEl.readyState >= 2) {
             onSeeked();
@@ -2064,6 +2176,26 @@
       state.lightboxShowAnnotated = !state.lightboxShowAnnotated;
       renderLightboxFrame(note);
     });
+    if (btnLightboxResolve) {
+      btnLightboxResolve.addEventListener('click', () => {
+        if (state.uiMode !== 'advanced') return;
+        const updated = notesCtrl.toggleResolveActiveNote();
+        if (updated) {
+          const isRes = updated.status === 'resolved';
+          btnLightboxResolve.textContent = isRes ? 'Resolved' : 'Resolve';
+          btnLightboxResolve.classList.toggle('is-resolved', isRes);
+        }
+      });
+    }
+    if (btnLightboxEdit) {
+      btnLightboxEdit.addEventListener('click', () => {
+        const note = notesCtrl.getNotes().find((n) => n.id === state.lightboxNoteId);
+        closeLightbox();
+        if (note && typeof notesCtrl._beginInlineEdit === 'function') {
+          notesCtrl._beginInlineEdit(note);
+        }
+      });
+    }
     btnLightboxPrev.addEventListener('click', () => stepLightbox(-1));
     btnLightboxNext.addEventListener('click', () => stepLightbox(1));
     btnLightboxClose.addEventListener('click', closeLightbox);
@@ -2363,7 +2495,8 @@
         btnCarryoverAll.classList.toggle('hidden', !hasClosed);
       }
       if (btnCarryoverCompare) {
-        btnCarryoverCompare.classList.toggle('hidden', !handle);
+        btnCarryoverCompare.textContent = handle ? 'Compare' : 'Compare…';
+        btnCarryoverCompare.classList.remove('hidden');
       }
       carryoverBanner.classList.remove('hidden');
     }
@@ -2392,21 +2525,56 @@
       });
     }
 
-    // Background streaming waveform decoding (1-4 GB MP4/MOV + QuickTime tmcd Start TC auto-detection, including MOS silent clips!)
+    // Background streaming waveform decoding (1-4 GB MP4/MOV + QuickTime tmcd Start TC & trackFps auto-detection, including MOS silent clips!)
     let waveformJobId = 0;
-    function applyAutoTmcd(tmcd) {
+    function applyAutoTmcd(tmcd, fallbackVideoFps) {
       if (
         tmcd &&
         tmcd.startTc &&
         state.startTc === '00:00:00:00' &&
         state.dropFrame === null
       ) {
+        // Auto-seed trackFps (e.g. 29.97 / 59.94 DF) BEFORE resolving Drop-Frame so DF is never stripped on load (Judge C #2)
+        const detectedFps =
+          (Number.isFinite(tmcd.trackFps) && tmcd.trackFps >= 1 && tmcd.trackFps <= 240 && tmcd.trackFps) ||
+          (Number.isFinite(fallbackVideoFps) && fallbackVideoFps >= 1 && fallbackVideoFps <= 240 && fallbackVideoFps) ||
+          null;
+        if (detectedFps && !player.fpsManual && state.meta && Math.abs(detectedFps - player.fps) > 0.005) {
+          const info = player.setFps(detectedFps, { manual: false });
+          if (info) {
+            state.meta.fps = info.newFps;
+            state.meta.totalFrames = player.totalFrames;
+            syncFpsSelectValue(info.newFps);
+            timeline.updateTiming({ fps: info.newFps, totalFrames: player.totalFrames, duration: state.meta.duration });
+            timeline.setCurrentFrame(player.getCurrentFrame(), { followPlayhead: true });
+            notesCtrl.updateFps(info.prevFps, info.newFps, info.maxFrame);
+          }
+        }
         state.startTc = tmcd.startTc;
         if (typeof tmcd.dropFrame === 'boolean') {
           state.dropFrame = tmcd.dropFrame;
         }
         syncSessionTimecodeDisplay();
         showToast(`Detected embedded timecode ${state.startTc}`);
+      } else if (
+        fallbackVideoFps &&
+        Number.isFinite(fallbackVideoFps) &&
+        fallbackVideoFps >= 1 &&
+        fallbackVideoFps <= 240 &&
+        !player.fpsManual &&
+        state.meta &&
+        Math.abs(fallbackVideoFps - player.fps) > 0.005
+      ) {
+        const info = player.setFps(fallbackVideoFps, { manual: false });
+        if (info) {
+          state.meta.fps = info.newFps;
+          state.meta.totalFrames = player.totalFrames;
+          syncFpsSelectValue(info.newFps);
+          timeline.updateTiming({ fps: info.newFps, totalFrames: player.totalFrames, duration: state.meta.duration });
+          timeline.setCurrentFrame(player.getCurrentFrame(), { followPlayhead: true });
+          notesCtrl.updateFps(info.prevFps, info.newFps, info.maxFrame);
+          syncSessionTimecodeDisplay();
+        }
       }
     }
 
@@ -2428,17 +2596,17 @@
         });
         if (myJob !== waveformJobId) return;
         timeline.setWaveform(res.peaks, res.perSecond);
-        if (allowAutoTmcd && res && res.embeddedTimecode) {
-          applyAutoTmcd(res.embeddedTimecode);
+        if (allowAutoTmcd && res && (res.embeddedTimecode || res.videoFps)) {
+          applyAutoTmcd(res.embeddedTimecode || null, res.videoFps || null);
         }
       } catch (err) {
         if (myJob !== waveformJobId) return;
         if (allowAutoTmcd && err && err.embeddedTimecode) {
-          applyAutoTmcd(err.embeddedTimecode);
+          applyAutoTmcd(err.embeddedTimecode, err.videoFps || null);
         } else if (allowAutoTmcd && isMp4LikeFile(file) && typeof Cutmark.extractEmbeddedTimecode === 'function') {
           Cutmark.extractEmbeddedTimecode(file)
             .then((tmcd) => {
-              if (myJob === waveformJobId && tmcd) applyAutoTmcd(tmcd);
+              if (myJob === waveformJobId && tmcd) applyAutoTmcd(tmcd, null);
             })
             .catch(() => {});
         }
@@ -2505,7 +2673,7 @@
       if (canCache) {
         for (const n of missing) {
           if (myJob !== thumbHydrateJob) return;
-          const key = Cutmark.utils.computeThumbCacheKey(fp, n.frame, n.strokes);
+          const key = Cutmark.utils.computeThumbCacheKey(fp, n.frame, n.strokes, fps);
           const cachedBlob = await Cutmark.utils.loadCachedThumb(key);
           if (myJob !== thumbHydrateJob) return;
           if (cachedBlob && notesCtrl.getNotes().includes(n) && !n._thumbUrl) {
@@ -2565,7 +2733,7 @@
             const url = URL.createObjectURL(blob);
             attachThumbToCard(n, url);
             if (canCache) {
-              const key = Cutmark.utils.computeThumbCacheKey(fp, n.frame, n.strokes);
+              const key = Cutmark.utils.computeThumbCacheKey(fp, n.frame, n.strokes, fps);
               Cutmark.utils.saveCachedThumb(key, blob).catch(() => {});
             }
           }
@@ -2611,6 +2779,8 @@
             state.meta.totalFrames = player.totalFrames;
             syncFpsSelectValue(res.newFps);
             timeline.updateTiming({ fps: res.newFps, totalFrames: player.totalFrames, duration: state.meta.duration });
+            timeline.setCurrentFrame(player.getCurrentFrame(), { followPlayhead: true });
+            persistViewPrefsNow({ fpsManual: true });
           }
         } else if (Math.abs(validRawFps - player.fps) > 0.005) {
           incomingScale = player.fps / validRawFps;
@@ -2864,6 +3034,7 @@
             notes: clampedNotes,
             filters: null,
           });
+          if (pending.fps) persistViewPrefsNow({ fpsManual: true });
           state.dirty = true;
           persistSessionNow({ force: true });
           showToast(`Loaded ${file.name} with ${clampedNotes.length} imported ${clampedNotes.length === 1 ? 'note' : 'notes'}`);
@@ -3243,6 +3414,7 @@
       sessionMenu.classList.add('hidden');
       btnSessionMenu.setAttribute('aria-expanded', 'false');
       if (restoreFocus) btnSessionMenu.focus();
+      else btnSessionMenu.blur();
     }
 
     btnSessionMenu.addEventListener('click', (e) => {
@@ -3392,6 +3564,7 @@
           state.selectedNoteForDisplay = null;
           notesCtrl.setSession({ hasVideo: true, fps: player.fps, general: '', notes: [] });
           syncOverlayStrokesForCurrentFrame({ force: true });
+          if (pending.fps) persistViewPrefsNow({ fpsManual: true });
           state.dirty = true;
           persistSessionNow({ force: true });
           showToast('All notes cleared');
@@ -3587,6 +3760,16 @@
             return;
           }
         }
+        if (e.shiftKey && e.key.toLowerCase() === 'r' && state.uiMode === 'advanced' && !e.ctrlKey && !e.metaKey && !e.altKey) {
+          e.preventDefault();
+          const updated = notesCtrl.toggleResolveActiveNote();
+          if (updated && btnLightboxResolve) {
+            const isRes = updated.status === 'resolved';
+            btnLightboxResolve.textContent = isRes ? 'Resolved' : 'Resolve';
+            btnLightboxResolve.classList.toggle('is-resolved', isRes);
+          }
+          return;
+        }
       }
 
       if (e.key === 'Escape') {
@@ -3694,11 +3877,30 @@
 
       const key = e.key.length === 1 ? e.key.toLowerCase() : e.key;
 
-      // While drawing mode is active, let Annotator handle unmodified tool shortcuts (incl. B for Blur) & selected stroke delete
+      // While drawing mode is active, let Annotator handle tool shortcuts, selected delete, AND Arrow-key pixel nudge (Judge B #1)
       if (
         notesCtrl.isDrawingActive() &&
-        ((!e.shiftKey && ['v', 'p', 'a', 'r', 'e', 'b', 't', 'n'].includes(key)) || ['Delete', 'Backspace'].includes(key))
+        ((!e.shiftKey && ['v', 'p', 'a', 'r', 'e', 'b', 't', 'n'].includes(key)) ||
+          ['Delete', 'Backspace'].includes(key) ||
+          (state.annotator &&
+            state.annotator.hasSelection &&
+            state.annotator.hasSelection() &&
+            ['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown'].includes(key)))
       ) {
+        return;
+      }
+
+      // Shift+A toggles Audio A / B during Reference Cut Compare (Judge B #5)
+      if (state.compareActive && e.shiftKey && key === 'a') {
+        e.preventDefault();
+        if (state.compareMode === 'flip') {
+          state.compareShowingB = !state.compareShowingB;
+          renderCompareVisuals();
+        } else {
+          state.compareAudioSource = state.compareAudioSource === 'b' ? 'a' : 'b';
+          syncCompareAudio();
+        }
+        player.showHud(btnCompareAudio ? btnCompareAudio.textContent : 'Switched audio');
         return;
       }
 

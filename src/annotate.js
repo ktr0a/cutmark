@@ -73,11 +73,12 @@
   ];
 
   const WIDTHS = [
-    { id: 'thin', label: 'Fine', rel: 0.003, dot: 4 },
-    { id: 'medium', label: 'Medium', rel: 0.006, dot: 7 },
-    { id: 'thick', label: 'Bold', rel: 0.011, dot: 10 },
+    { id: 'thin', label: 'Thin', blurLabel: 'Fine mosaic', rel: 0.003, dot: 4 },
+    { id: 'medium', label: 'Medium', blurLabel: 'Coarse mosaic', rel: 0.006, dot: 7 },
+    { id: 'thick', label: 'Thick', blurLabel: 'Solid blackout', rel: 0.011, dot: 10 },
   ];
 
+  const VALID_BLUR_STYLES = new Set(['fine', 'coarse', 'blackout']);
   const VALID_TOOLS = new Set(TOOLS.map((t) => t.id));
   const VALID_COLORS = new Map(COLORS.map((c) => [c.css.toLowerCase(), c.css]));
   const VALID_WIDTHS = WIDTHS.map((w) => w.rel);
@@ -86,11 +87,36 @@
   const MAX_PEN_POINTS = 220;
   const MAX_UNDO_DEPTH = 100;
 
+  function normalizeBlurStyle(style) {
+    if (typeof style === 'string') {
+      const s = style.trim().toLowerCase();
+      if (VALID_BLUR_STYLES.has(s)) return s;
+    }
+    return 'coarse';
+  }
+
+  function widthRelToBlurStyle(rel) {
+    const v = Number(rel);
+    if (Number.isFinite(v)) {
+      if (v <= 0.004) return 'fine';
+      if (v >= 0.009) return 'blackout';
+    }
+    return 'coarse';
+  }
+
+  function blurStyleToWidthRel(style) {
+    const s = normalizeBlurStyle(style);
+    if (s === 'fine') return WIDTHS[0].rel;
+    if (s === 'blackout') return WIDTHS[2].rel;
+    return WIDTHS[1].rel;
+  }
+
   function loadAnnotPrefs() {
     const prefs = {
       tool: 'arrow',
       color: COLORS[0].css,
       width: WIDTHS[1].rel,
+      blurStyle: 'coarse',
     };
     try {
       if (typeof localStorage === 'undefined') return prefs;
@@ -110,6 +136,9 @@
         const matchedWidth = VALID_WIDTHS.find((w) => Math.abs(w - wNum) < 1e-6);
         if (matchedWidth !== undefined) prefs.width = matchedWidth;
       }
+      if (typeof parsed.blurStyle === 'string' && VALID_BLUR_STYLES.has(parsed.blurStyle.trim().toLowerCase())) {
+        prefs.blurStyle = parsed.blurStyle.trim().toLowerCase();
+      }
     } catch {
       // ignore storage or JSON errors
     }
@@ -125,6 +154,7 @@
           tool: prefs.tool,
           color: prefs.color,
           width: prefs.width,
+          blurStyle: normalizeBlurStyle(prefs.blurStyle),
         }),
       );
     } catch {
@@ -183,6 +213,53 @@
       return 0.299 * r + 0.587 * g + 0.114 * b >= 135;
     }
     return false;
+  }
+
+  function isVeryDarkColor(css) {
+    if (typeof css !== 'string') return false;
+    const s = css.trim().toLowerCase();
+    if (s === 'black') return true;
+    let hex = s.startsWith('#') ? s.slice(1) : '';
+    if (hex.length === 3) {
+      hex = hex[0] + hex[0] + hex[1] + hex[1] + hex[2] + hex[2];
+    }
+    if (hex.length === 6 && /^[0-9a-f]{6}$/.test(hex)) {
+      const r = parseInt(hex.slice(0, 2), 16);
+      const g = parseInt(hex.slice(2, 4), 16);
+      const b = parseInt(hex.slice(4, 6), 16);
+      return 0.299 * r + 0.587 * g + 0.114 * b < 42;
+    }
+    const rgbMatch = s.match(/^rgba?\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)/);
+    if (rgbMatch) {
+      const r = Number(rgbMatch[1]);
+      const g = Number(rgbMatch[2]);
+      const b = Number(rgbMatch[3]);
+      return 0.299 * r + 0.587 * g + 0.114 * b < 42;
+    }
+    return false;
+  }
+
+  function drawLiveBlurFrame(ctx, rx, ry, rw, rh) {
+    ctx.save();
+    ctx.lineWidth = 1;
+    if (typeof ctx.setLineDash === 'function') {
+      ctx.setLineDash([]);
+    }
+    ctx.strokeStyle = 'rgba(0, 0, 0, 0.72)';
+    ctx.strokeRect(rx + 0.5, ry + 0.5, Math.max(0, rw - 1), Math.max(0, rh - 1));
+    if (typeof ctx.setLineDash === 'function') {
+      ctx.setLineDash([5, 4]);
+    }
+    ctx.strokeStyle = 'rgba(238, 236, 230, 0.80)';
+    if (rw >= 4 && rh >= 4) {
+      ctx.strokeRect(rx + 1.5, ry + 1.5, Math.max(0, rw - 3), Math.max(0, rh - 3));
+    } else {
+      ctx.strokeRect(rx + 0.5, ry + 0.5, Math.max(0, rw - 1), Math.max(0, rh - 1));
+    }
+    if (typeof ctx.setLineDash === 'function') {
+      ctx.setLineDash([]);
+    }
+    ctx.restore();
   }
 
   function drawRoundedRectPath(ctx, x, y, width, height, radius) {
@@ -345,6 +422,8 @@
     if (s.tool !== 'blur') {
       out.color = s.color;
       out.width = s.width;
+    } else if (s.blurStyle === 'fine' || s.blurStyle === 'blackout') {
+      out.blurStyle = s.blurStyle;
     }
     if (s.tool === 'text') {
       out.text = typeof s.text === 'string' ? s.text : '';
@@ -438,6 +517,7 @@
       this._lastDrawTool = prefs.tool !== 'select' ? prefs.tool : 'arrow';
       this._color = prefs.color;
       this._width = prefs.width;
+      this._blurStyle = prefs.blurStyle || 'coarse';
       this._strokes = [];
       this._undoStack = [];
       this._redoStack = [];
@@ -472,7 +552,7 @@
       this._canvas.addEventListener('pointerup', this._onPointerUp);
       this._canvas.addEventListener('pointercancel', this._onPointerCancel);
       this._canvas.addEventListener('dblclick', this._onDblClick);
-      window.addEventListener('keydown', this._onKeyDown);
+      window.addEventListener('keydown', this._onKeyDown, true);
       window.addEventListener('resize', this._onResize);
 
       if (typeof ResizeObserver !== 'undefined') {
@@ -492,6 +572,7 @@
         tool: persistedTool || 'arrow',
         color: this._color,
         width: this._width,
+        blurStyle: this._blurStyle,
       });
     }
 
@@ -536,14 +617,32 @@
       }
     }
 
+    _applyTextInputColor(input, cssColor) {
+      if (!input) return;
+      const col = typeof cssColor === 'string' && cssColor.trim() ? cssColor.trim() : this._color;
+      const darkInk = isVeryDarkColor(col);
+      input.dataset.color = col;
+      input.classList.toggle('an-text-input-light', darkInk);
+      if (darkInk) {
+        input.style.color = '#101113';
+        input.style.background = 'rgba(238, 236, 230, 0.94)';
+        input.style.borderColor = 'rgba(11, 13, 17, 0.24)';
+        input.style.textShadow = 'none';
+      } else {
+        input.style.color = col.toLowerCase() === '#ff453a' ? '#ff7a72' : col;
+        input.style.background = 'rgba(11, 13, 17, 0.90)';
+        input.style.borderColor = 'rgba(255, 255, 255, 0.28)';
+        input.style.textShadow = '0 1px 3px rgba(0, 0, 0, 0.95)';
+      }
+    }
+
     setColor(css) {
       if (typeof css !== 'string' || !css.trim()) return;
       const nextColor = css.trim();
       this._color = nextColor;
       this._savePrefs();
       if (this._textInput) {
-        this._textInput.style.color = this._color.toLowerCase() === '#ff453a' ? '#ff6961' : this._color;
-        this._textInput.dataset.color = this._color;
+        this._applyTextInputColor(this._textInput, this._color);
       }
       if (
         this._enabled &&
@@ -567,22 +666,51 @@
     setWidth(rel) {
       const v = Number(rel);
       if (!Number.isFinite(v) || v <= 0) return;
+
+      const selectedStroke =
+        this._enabled &&
+        this._selectedIndex >= 0 &&
+        this._selectedIndex !== this._editingTextIndex &&
+        this._strokes[this._selectedIndex]
+          ? this._strokes[this._selectedIndex]
+          : null;
+      const isBlurMode =
+        this._tool === 'blur' ||
+        (this._tool === 'select' && selectedStroke && selectedStroke.tool === 'blur');
+
+      if (isBlurMode) {
+        const nextStyle = widthRelToBlurStyle(v);
+        this._blurStyle = nextStyle;
+        this._savePrefs();
+        if (selectedStroke && selectedStroke.tool === 'blur') {
+          const currentStyle = normalizeBlurStyle(selectedStroke.blurStyle);
+          if (currentStyle !== nextStyle) {
+            this._pushUndoSnapshot();
+            if (nextStyle === 'coarse') {
+              delete selectedStroke.blurStyle;
+            } else {
+              selectedStroke.blurStyle = nextStyle;
+            }
+            this._redraw();
+            this._syncToolbar();
+            this._emitChange();
+            return;
+          }
+        }
+        this._syncToolbar();
+        return;
+      }
+
       this._width = v;
       this._savePrefs();
       if (this._textInput) {
         this._textInput.dataset.width = String(this._width);
         this._positionTextInput();
       }
-      if (
-        this._enabled &&
-        this._selectedIndex >= 0 &&
-        this._selectedIndex !== this._editingTextIndex &&
-        this._strokes[this._selectedIndex]
-      ) {
-        const stroke = this._strokes[this._selectedIndex];
-        if (stroke.tool !== 'blur' && Math.abs((Number(stroke.width) || 0) - v) > 1e-6) {
+      if (selectedStroke) {
+        if (selectedStroke.tool !== 'blur' && Math.abs((Number(selectedStroke.width) || 0) - v) > 1e-6) {
           this._pushUndoSnapshot();
-          stroke.width = v;
+          selectedStroke.width = v;
           this._redraw();
           this._syncToolbar();
           this._emitChange();
@@ -895,17 +1023,69 @@
             const y1 = p1[1] * h;
             const dx = x1 - x0;
             const dy = y1 - y0;
-            if (Math.hypot(dx, dy) >= 0.5) {
+            const dist = Math.hypot(dx, dy);
+            if (dist >= 0.5) {
               const angle = Math.atan2(dy, dx);
-              const headLen = Math.max(4 * lw, 0.022 * baseDim);
-              const spread = 0.5;
-              ctx.beginPath();
-              ctx.moveTo(x0, y0);
-              ctx.lineTo(x1, y1);
-              ctx.moveTo(x1 - headLen * Math.cos(angle - spread), y1 - headLen * Math.sin(angle - spread));
-              ctx.lineTo(x1, y1);
-              ctx.lineTo(x1 - headLen * Math.cos(angle + spread), y1 - headLen * Math.sin(angle + spread));
+              const ux = Math.cos(angle);
+              const uy = Math.sin(angle);
+              const px = -uy;
+              const py = ux;
+              const headLen = Math.min(dist * 0.85, Math.max(4.4 * lw, 0.025 * baseDim));
+              const halfWidth = headLen * 0.42;
+              const notchLen = headLen * 0.76;
+              const nx = x1 - notchLen * ux;
+              const ny = y1 - notchLen * uy;
+              const w1x = x1 - headLen * ux + halfWidth * px;
+              const w1y = y1 - headLen * uy + halfWidth * py;
+              const w2x = x1 - headLen * ux - halfWidth * px;
+              const w2y = y1 - headLen * uy - halfWidth * py;
+
+              const traceHead = () => {
+                ctx.beginPath();
+                ctx.moveTo(x1, y1);
+                ctx.lineTo(w1x, w1y);
+                ctx.lineTo(nx, ny);
+                ctx.lineTo(w2x, w2y);
+                ctx.closePath();
+              };
+
+              // Subtle dark keyline pass behind shaft + filled tapered arrowhead
+              ctx.save();
+              ctx.shadowColor = 'rgba(0, 0, 0, 0.40)';
+              ctx.shadowBlur = Math.max(2, lw * 0.55);
+              ctx.strokeStyle = 'rgba(11, 13, 17, 0.55)';
+              ctx.fillStyle = 'rgba(11, 13, 17, 0.55)';
+              ctx.lineWidth = lw + 2;
+              ctx.lineCap = 'round';
+              ctx.lineJoin = 'round';
+              if (dist > notchLen) {
+                ctx.beginPath();
+                ctx.moveTo(x0, y0);
+                ctx.lineTo(nx, ny);
+                ctx.stroke();
+              }
+              traceHead();
+              ctx.lineWidth = 2;
+              ctx.fill();
               ctx.stroke();
+              ctx.restore();
+
+              // Crisp foreground shaft + filled tapered arrowhead in stroke color
+              ctx.shadowBlur = 0;
+              ctx.shadowColor = 'transparent';
+              ctx.strokeStyle = color;
+              ctx.fillStyle = color;
+              ctx.lineWidth = lw;
+              ctx.lineCap = 'round';
+              ctx.lineJoin = 'round';
+              if (dist > notchLen) {
+                ctx.beginPath();
+                ctx.moveTo(x0, y0);
+                ctx.lineTo(nx, ny);
+                ctx.stroke();
+              }
+              traceHead();
+              ctx.fill();
             }
           } else if (tool === 'rect') {
             const p0 = stroke.points[0];
@@ -943,99 +1123,124 @@
             const rw = rx2 - rx;
             const rh = ry2 - ry;
             if (rw >= 2 && rh >= 2) {
-              const blockPx = Math.max(8, Math.round(baseDim * 0.02));
               ctx.shadowBlur = 0;
               ctx.shadowColor = 'transparent';
-              let pixelated = false;
-              const srcW = src ? src.videoWidth || src.width || 0 : 0;
-              const srcH = src ? src.videoHeight || src.height || 0 : 0;
-              const srcReady = !(src && typeof src.readyState === 'number' && src.readyState < 2);
-              if (
-                src &&
-                srcW > 0 &&
-                srcH > 0 &&
-                srcReady &&
-                typeof document !== 'undefined' &&
-                typeof document.createElement === 'function'
-              ) {
-                const sx = Math.max(0, Math.min(srcW - 1, Math.floor(nx1 * srcW)));
-                const sy = Math.max(0, Math.min(srcH - 1, Math.floor(ny1 * srcH)));
-                const sw = Math.max(1, Math.min(srcW - sx, Math.ceil((nx2 - nx1) * srcW)));
-                const sh = Math.max(1, Math.min(srcH - sy, Math.ceil((ny2 - ny1) * srcH)));
-                const tw = Math.max(2, Math.round(rw / blockPx));
-                const th = Math.max(2, Math.round(rh / blockPx));
-                if (!blurCanvas) {
-                  blurCanvas = document.createElement('canvas');
-                  blurCtx = blurCanvas.getContext('2d');
-                }
-                if (blurCanvas && blurCtx) {
-                  const prevSmooth = ctx.imageSmoothingEnabled;
-                  try {
-                    if (blurCanvas.width !== tw || blurCanvas.height !== th) {
-                      blurCanvas.width = tw;
-                      blurCanvas.height = th;
-                    } else if (typeof blurCtx.clearRect === 'function') {
-                      blurCtx.clearRect(0, 0, tw, th);
-                    }
-                    blurCtx.imageSmoothingEnabled = true;
-                    blurCtx.drawImage(src, sx, sy, sw, sh, 0, 0, tw, th);
-                    ctx.imageSmoothingEnabled = false;
-                    ctx.drawImage(blurCanvas, 0, 0, tw, th, rx, ry, rw, rh);
-                    ctx.imageSmoothingEnabled = prevSmooth;
-                    if (isLivePreview) {
-                      ctx.lineWidth = 1;
-                      ctx.strokeStyle = 'rgba(255, 255, 255, 0.30)';
-                      ctx.strokeRect(rx + 0.5, ry + 0.5, Math.max(0, rw - 1), Math.max(0, rh - 1));
-                    }
-                    pixelated = true;
-                  } catch {
-                    ctx.imageSmoothingEnabled = prevSmooth;
-                    pixelated = false;
-                  }
-                }
-              }
-              if (!pixelated) {
-                ctx.fillStyle = 'rgba(14, 16, 20, 0.76)';
+              if (stroke.blurStyle === 'blackout') {
+                ctx.fillStyle = '#0b0d11';
                 ctx.fillRect(rx, ry, rw, rh);
-                ctx.save();
-                ctx.beginPath();
-                ctx.rect(rx, ry, rw, rh);
-                if (typeof ctx.clip === 'function') ctx.clip();
-                ctx.fillStyle = 'rgba(255, 255, 255, 0.09)';
-                const cols = Math.ceil(rw / blockPx);
-                const rows = Math.ceil(rh / blockPx);
-                for (let row = 0; row < rows; row++) {
-                  for (let col = 0; col < cols; col++) {
-                    if ((row + col) % 2 === 0) {
-                      const bx = rx + col * blockPx;
-                      const by = ry + row * blockPx;
-                      const cw = Math.min(blockPx, rx + rw - bx);
-                      const ch = Math.min(blockPx, ry + rh - by);
-                      ctx.fillRect(bx, by, cw, ch);
+                if (isLivePreview) {
+                  drawLiveBlurFrame(ctx, rx, ry, rw, rh);
+                }
+              } else {
+                const blockPx =
+                  stroke.blurStyle === 'fine'
+                    ? Math.max(6, Math.round(Math.min(w, h) * 0.014))
+                    : Math.max(12, Math.round(Math.min(w, h) * 0.028));
+                let pixelated = false;
+                const srcW = src ? src.videoWidth || src.width || 0 : 0;
+                const srcH = src ? src.videoHeight || src.height || 0 : 0;
+                const srcReady = !(src && typeof src.readyState === 'number' && src.readyState < 2);
+                if (
+                  src &&
+                  srcW > 0 &&
+                  srcH > 0 &&
+                  srcReady &&
+                  typeof document !== 'undefined' &&
+                  typeof document.createElement === 'function'
+                ) {
+                  const sx = Math.max(0, Math.min(srcW - 1, Math.floor(nx1 * srcW)));
+                  const sy = Math.max(0, Math.min(srcH - 1, Math.floor(ny1 * srcH)));
+                  const sw = Math.max(1, Math.min(srcW - sx, Math.ceil((nx2 - nx1) * srcW)));
+                  const sh = Math.max(1, Math.min(srcH - sy, Math.ceil((ny2 - ny1) * srcH)));
+                  const tw = Math.max(2, Math.round(rw / blockPx));
+                  const th = Math.max(2, Math.round(rh / blockPx));
+                  if (!blurCanvas) {
+                    blurCanvas = document.createElement('canvas');
+                    blurCtx = blurCanvas.getContext('2d');
+                  }
+                  if (blurCanvas && blurCtx) {
+                    const prevSmooth = ctx.imageSmoothingEnabled;
+                    try {
+                      if (blurCanvas.width !== tw || blurCanvas.height !== th) {
+                        blurCanvas.width = tw;
+                        blurCanvas.height = th;
+                      } else if (typeof blurCtx.clearRect === 'function') {
+                        blurCtx.clearRect(0, 0, tw, th);
+                      }
+                      blurCtx.imageSmoothingEnabled = true;
+                      blurCtx.drawImage(src, sx, sy, sw, sh, 0, 0, tw, th);
+                      ctx.imageSmoothingEnabled = false;
+                      ctx.drawImage(blurCanvas, 0, 0, tw, th, rx, ry, rw, rh);
+                      ctx.imageSmoothingEnabled = prevSmooth;
+                      if (isLivePreview) {
+                        drawLiveBlurFrame(ctx, rx, ry, rw, rh);
+                      }
+                      pixelated = true;
+                    } catch {
+                      ctx.imageSmoothingEnabled = prevSmooth;
+                      pixelated = false;
                     }
                   }
                 }
-                ctx.restore();
-                ctx.lineWidth = 1;
-                ctx.strokeStyle = 'rgba(238, 236, 230, 0.45)';
-                if (typeof ctx.setLineDash === 'function') {
-                  ctx.setLineDash([4, 3]);
+                if (!pixelated) {
+                  ctx.fillStyle = 'rgba(14, 16, 20, 0.76)';
+                  ctx.fillRect(rx, ry, rw, rh);
+                  ctx.save();
+                  ctx.beginPath();
+                  ctx.rect(rx, ry, rw, rh);
+                  if (typeof ctx.clip === 'function') ctx.clip();
+                  ctx.fillStyle = 'rgba(255, 255, 255, 0.09)';
+                  const cols = Math.ceil(rw / blockPx);
+                  const rows = Math.ceil(rh / blockPx);
+                  for (let row = 0; row < rows; row++) {
+                    for (let col = 0; col < cols; col++) {
+                      if ((row + col) % 2 === 0) {
+                        const bx = rx + col * blockPx;
+                        const by = ry + row * blockPx;
+                        const cw = Math.min(blockPx, rx + rw - bx);
+                        const ch = Math.min(blockPx, ry + rh - by);
+                        ctx.fillRect(bx, by, cw, ch);
+                      }
+                    }
+                  }
+                  ctx.restore();
+                  if (isLivePreview) {
+                    drawLiveBlurFrame(ctx, rx, ry, rw, rh);
+                  } else {
+                    ctx.lineWidth = 1;
+                    ctx.strokeStyle = 'rgba(238, 236, 230, 0.45)';
+                    if (typeof ctx.setLineDash === 'function') {
+                      ctx.setLineDash([4, 3]);
+                    }
+                    ctx.strokeRect(rx + 0.5, ry + 0.5, Math.max(0, rw - 1), Math.max(0, rh - 1));
+                    if (typeof ctx.setLineDash === 'function') {
+                      ctx.setLineDash([]);
+                    }
+                  }
                 }
-                ctx.strokeRect(rx + 0.5, ry + 0.5, Math.max(0, rw - 1), Math.max(0, rh - 1));
               }
             }
           } else if (tool === 'text') {
             const str = typeof stroke.text === 'string' ? stroke.text : '';
             if (str.length > 0) {
               const layout = getTextLayout(ctx, stroke, w, h);
+              const darkInk = isVeryDarkColor(color);
               ctx.shadowBlur = 0;
               ctx.shadowColor = 'transparent';
               drawRoundedRectPath(ctx, layout.pillX, layout.pillY, layout.pillW, layout.pillH, layout.radius);
-              ctx.fillStyle = 'rgba(11, 13, 17, 0.88)';
-              ctx.fill();
-              ctx.lineWidth = 1;
-              ctx.strokeStyle = 'rgba(255, 255, 255, 0.16)';
-              ctx.stroke();
+              if (darkInk) {
+                ctx.fillStyle = 'rgba(238, 236, 230, 0.94)';
+                ctx.fill();
+                ctx.lineWidth = 1;
+                ctx.strokeStyle = 'rgba(11, 13, 17, 0.24)';
+                ctx.stroke();
+              } else {
+                ctx.fillStyle = 'rgba(11, 13, 17, 0.90)';
+                ctx.fill();
+                ctx.lineWidth = 1;
+                ctx.strokeStyle = 'rgba(255, 255, 255, 0.16)';
+                ctx.stroke();
+              }
 
               ctx.save();
               drawRoundedRectPath(ctx, layout.pillX, layout.pillY, layout.pillW, layout.pillH, layout.radius);
@@ -1044,11 +1249,19 @@
               ctx.font = layout.font;
               ctx.textBaseline = 'middle';
               ctx.textAlign = 'left';
-              ctx.shadowColor = 'rgba(0, 0, 0, 0.72)';
-              ctx.shadowBlur = Math.max(1.5, layout.fontSize * 0.12);
-              ctx.shadowOffsetX = 0;
-              ctx.shadowOffsetY = 1;
-              ctx.fillStyle = color.trim().toLowerCase() === '#ff453a' ? '#ff6961' : color;
+              if (darkInk) {
+                ctx.shadowColor = 'transparent';
+                ctx.shadowBlur = 0;
+                ctx.shadowOffsetX = 0;
+                ctx.shadowOffsetY = 0;
+                ctx.fillStyle = '#101113';
+              } else {
+                ctx.shadowColor = 'rgba(0, 0, 0, 0.72)';
+                ctx.shadowBlur = Math.max(1.5, layout.fontSize * 0.12);
+                ctx.shadowOffsetX = 0;
+                ctx.shadowOffsetY = 1;
+                ctx.fillStyle = color.trim().toLowerCase() === '#ff453a' ? '#ff7a72' : color;
+              }
 
               for (let i = 0; i < layout.lines.length; i++) {
                 const ly = layout.y + i * layout.lineH + layout.fontSize * 0.52;
@@ -1132,12 +1345,23 @@
         this._selectedIndex < this._strokes.length
           ? this._strokes[this._selectedIndex]
           : null;
+      const blurOnly = Boolean(
+        this._tool === 'blur' ||
+          (this._tool === 'select' &&
+            selectedStroke &&
+            selectedStroke.tool === 'blur'),
+      );
       const displayColor =
         selectedStroke && selectedStroke.tool !== 'blur' && typeof selectedStroke.color === 'string' && selectedStroke.color.trim()
           ? selectedStroke.color.trim()
           : this._color;
-      const displayWidth =
-        selectedStroke && selectedStroke.tool !== 'blur' && Number(selectedStroke.width) > 0
+      const displayBlurStyle =
+        selectedStroke && selectedStroke.tool === 'blur'
+          ? normalizeBlurStyle(selectedStroke.blurStyle)
+          : normalizeBlurStyle(this._blurStyle);
+      const displayWidth = blurOnly
+        ? blurStyleToWidthRel(displayBlurStyle)
+        : selectedStroke && selectedStroke.tool !== 'blur' && Number(selectedStroke.width) > 0
           ? Number(selectedStroke.width)
           : this._width;
       const currentCol = displayColor.toLowerCase();
@@ -1146,25 +1370,27 @@
         btn.classList.toggle('an-swatch-active', active);
         btn.setAttribute('aria-pressed', String(active));
       }
-      for (const item of widthButtons) {
+      const strokeTitles = ['Thin stroke', 'Medium stroke', 'Thick stroke'];
+      const blurTitles = ['Fine mosaic', 'Coarse mosaic', 'Solid blackout'];
+      for (let i = 0; i < widthButtons.length; i++) {
+        const item = widthButtons[i];
         const active = Math.abs(item.rel - displayWidth) < 1e-6;
         item.btn.classList.toggle('an-btn-active', active);
         item.btn.setAttribute('aria-pressed', String(active));
+        const tip = blurOnly ? blurTitles[i] : strokeTitles[i];
+        if (tip) {
+          item.btn.title = tip;
+          item.btn.setAttribute('aria-label', tip);
+        }
       }
-      const blurOnly = Boolean(
-        this._tool === 'blur' ||
-          (this._tool === 'select' &&
-            this._selectedIndex >= 0 &&
-            this._strokes[this._selectedIndex] &&
-            this._strokes[this._selectedIndex].tool === 'blur'),
-      );
       if (this._colorGroupEl) {
         this._colorGroupEl.classList.toggle('an-group-disabled', blurOnly);
         this._colorGroupEl.setAttribute('aria-disabled', String(blurOnly));
       }
       if (this._widthGroupEl) {
-        this._widthGroupEl.classList.toggle('an-group-disabled', blurOnly);
-        this._widthGroupEl.setAttribute('aria-disabled', String(blurOnly));
+        this._widthGroupEl.classList.remove('an-group-disabled');
+        this._widthGroupEl.setAttribute('aria-disabled', 'false');
+        this._widthGroupEl.classList.toggle('an-width-blur-mode', blurOnly);
       }
       const empty = this._strokes.length === 0;
       undoBtn.disabled = this._undoStack.length === 0 && empty && !this._textInput;
@@ -1208,7 +1434,7 @@
       const hasBlur =
         visibleStrokes.some((s) => s && s.tool === 'blur') ||
         Boolean(this._activeStroke && this._activeStroke.tool === 'blur');
-      let renderOpts;
+      const renderOpts = { isLivePreview: true };
       if (hasBlur && this._getSource) {
         const src = this._getSource();
         if (src) {
@@ -1219,7 +1445,7 @@
             (typeof src.tagName === 'string' && src.tagName.toUpperCase() === 'VIDEO') ||
             typeof src.readyState === 'number';
           if (srcW > 0 && srcH > 0 && (!isVideo || src.readyState >= 2)) {
-            renderOpts = { source: src, isLivePreview: true };
+            renderOpts.source = src;
           }
         }
       }
@@ -1746,18 +1972,23 @@
 
       const startPt = [round4(pt[0]), round4(pt[1])];
       this._lastDrawClient = [e.clientX, e.clientY];
-      this._activeStroke =
-        this._tool === 'blur'
-          ? {
-              tool: 'blur',
-              points: [startPt, startPt],
-            }
-          : {
-              tool: this._tool,
-              color: this._color,
-              width: this._width,
-              points: this._tool === 'pen' ? [startPt] : [startPt, startPt],
-            };
+      if (this._tool === 'blur') {
+        const blurStroke = {
+          tool: 'blur',
+          points: [startPt, startPt],
+        };
+        if (this._blurStyle === 'fine' || this._blurStyle === 'blackout') {
+          blurStroke.blurStyle = this._blurStyle;
+        }
+        this._activeStroke = blurStroke;
+      } else {
+        this._activeStroke = {
+          tool: this._tool,
+          color: this._color,
+          width: this._width,
+          points: this._tool === 'pen' ? [startPt] : [startPt, startPt],
+        };
+      }
       this._redraw();
     }
 
@@ -2047,9 +2278,8 @@
       input.dataset.rawNy = rawNy;
       input.dataset.nx = rawNx;
       input.dataset.ny = rawNy;
-      input.dataset.color = strokeColor;
       input.dataset.width = String(strokeWidth);
-      input.style.color = strokeColor.toLowerCase() === '#ff453a' ? '#ff6961' : strokeColor;
+      this._applyTextInputColor(input, strokeColor);
 
       if (isEdit) {
         this._editingTextIndex = editIndex;
@@ -2278,7 +2508,17 @@
     _handleKeyDown(e) {
       if (!this._enabled) return;
       if (document.querySelector('.modal-backdrop:not(.hidden)')) return;
-      if (Cutmark.utils && Cutmark.utils.isEditableElement && Cutmark.utils.isEditableElement(document.activeElement)) return;
+      const activeEl = document.activeElement;
+      if (
+        (Cutmark.utils && Cutmark.utils.isEditableElement && Cutmark.utils.isEditableElement(activeEl)) ||
+        (activeEl &&
+          (activeEl.tagName === 'INPUT' ||
+            activeEl.tagName === 'TEXTAREA' ||
+            activeEl.tagName === 'SELECT' ||
+            activeEl.isContentEditable))
+      ) {
+        return;
+      }
       if ((e.ctrlKey || e.metaKey) && !e.altKey) {
         const k = e.key.toLowerCase();
         if (k === 'z' && !e.shiftKey) {
@@ -2289,6 +2529,84 @@
           this.redo();
         }
         return;
+      }
+      if (
+        this._tool === 'select' &&
+        this._selectedIndex >= 0 &&
+        this._selectedIndex < this._strokes.length &&
+        !this._textInput &&
+        !e.ctrlKey &&
+        !e.metaKey &&
+        !e.altKey &&
+        (e.key === 'ArrowLeft' || e.key === 'ArrowRight' || e.key === 'ArrowUp' || e.key === 'ArrowDown')
+      ) {
+        const activeRole = activeEl && typeof activeEl.getAttribute === 'function' ? activeEl.getAttribute('role') : null;
+        if (activeRole === 'slider' || activeRole === 'menuitem' || activeRole === 'menuitemcheckbox') {
+          return;
+        }
+        const stroke = this._strokes[this._selectedIndex];
+        if (stroke && Array.isArray(stroke.points) && stroke.points.length > 0) {
+          e.preventDefault();
+          e.stopPropagation();
+          const px = e.shiftKey ? 10 : 1;
+          let dxPx = 0;
+          let dyPx = 0;
+          if (e.key === 'ArrowLeft') dxPx = -px;
+          else if (e.key === 'ArrowRight') dxPx = px;
+          else if (e.key === 'ArrowUp') dyPx = -px;
+          else if (e.key === 'ArrowDown') dyPx = px;
+
+          const rawDnx = dxPx / Math.max(1, this._cssW);
+          const rawDny = dyPx / Math.max(1, this._cssH);
+
+          let basePoints = stroke.points.map((p) => [Number(p[0]), Number(p[1])]);
+          if (stroke.tool === 'text' && this._cssW > 0 && this._cssH > 0) {
+            const layout = getTextLayout(this._ctx, stroke, this._cssW, this._cssH);
+            basePoints = [[round4(clamp01(layout.pillX / this._cssW)), round4(clamp01(layout.pillY / this._cssH))]];
+          } else if (stroke.tool === 'pin' && this._cssW > 0 && this._cssH > 0) {
+            const { cx, cy } = getPinCenter(stroke, this._cssW, this._cssH);
+            basePoints = [[round4(clamp01(cx / this._cssW)), round4(clamp01(cy / this._cssH))]];
+          }
+
+          let minX = Infinity;
+          let maxX = -Infinity;
+          let minY = Infinity;
+          let maxY = -Infinity;
+          for (const p of basePoints) {
+            if (p[0] < minX) minX = p[0];
+            if (p[0] > maxX) maxX = p[0];
+            if (p[1] < minY) minY = p[1];
+            if (p[1] > maxY) maxY = p[1];
+          }
+
+          const dnx = Math.max(-minX, Math.min(1 - maxX, rawDnx));
+          const dny = Math.max(-minY, Math.min(1 - maxY, rawDny));
+
+          const nextPoints = basePoints.map((p) => [
+            round4(clamp01(p[0] + dnx)),
+            round4(clamp01(p[1] + dny)),
+          ]);
+
+          let moved = false;
+          for (let i = 0; i < nextPoints.length; i++) {
+            if (
+              Math.abs(nextPoints[i][0] - stroke.points[i][0]) > 1e-6 ||
+              Math.abs(nextPoints[i][1] - stroke.points[i][1]) > 1e-6
+            ) {
+              moved = true;
+              break;
+            }
+          }
+
+          if (moved) {
+            this._pushUndoSnapshot();
+            stroke.points = nextPoints;
+            this._redraw();
+            this._syncToolbar();
+            this._emitChange();
+          }
+          return;
+        }
       }
       if (
         (e.key === 'Delete' || e.key === 'Backspace') &&

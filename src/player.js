@@ -5,7 +5,7 @@
   const Cutmark = (global.Cutmark = global.Cutmark || {});
   const { clamp, formatTimecode, parseTimecode } = Cutmark.utils;
 
-  const FORWARD_SHUTTLE = [1, 1.5, 2, 4];
+  const FORWARD_SHUTTLE = [1, 2, 4];
   const REVERSE_SHUTTLE = [-1, -2, -4, -8];
   const SPEED_STEPS = [0.25, 0.5, 0.75, 1, 1.25, 1.5, 1.75, 2, 2.5];
   const STANDARD_RATES = [23.976, 24, 25, 29.97, 30, 50, 59.94, 60];
@@ -623,7 +623,9 @@
         }
         this._syncRangeUi();
         this.onRangeChange(this.getRange());
-        this._setCurrentFrame(this.currentTimeToFrame(curTime));
+        const nextFrame = this.currentTimeToFrame(curTime);
+        this.currentFrame = nextFrame;
+        this._updateTimecodeUi(nextFrame);
       }
       return { prevFps, newFps: this.fps, maxFrame: this.maxFrame };
     }
@@ -958,12 +960,31 @@
 
     shuttleForward() {
       if (!this.loaded) return;
-      this._stopReverseShuttle();
       this._stopAtFrame = null;
+      if (this._shuttleRate < -1) {
+        let revIdx = REVERSE_SHUTTLE.indexOf(this._shuttleRate);
+        if (revIdx === -1) {
+          revIdx = 0;
+          for (let i = REVERSE_SHUTTLE.length - 1; i >= 0; i--) {
+            if (REVERSE_SHUTTLE[i] > this._shuttleRate) {
+              revIdx = i;
+              break;
+            }
+          }
+        } else {
+          revIdx = Math.max(0, revIdx - 1);
+        }
+        const rate = REVERSE_SHUTTLE[revIdx];
+        this._shuttleRate = rate;
+        this.showHud(`${rate}×`);
+        this._startReverseShuttle();
+        return;
+      }
+      this._stopReverseShuttle();
       let idx = FORWARD_SHUTTLE.indexOf(this._shuttleRate);
       if (idx === -1) {
-        // If already playing at >= 1x, immediately bump to 1.5x instead of no-op
-        idx = !this.videoEl.paused && this.videoEl.playbackRate >= 1 ? 1 : 0;
+        // If already playing forward at >= 1x, immediately bump to 2x instead of no-op
+        idx = !this.videoEl.paused && this._shuttleRate >= 0 && this.videoEl.playbackRate >= 1 ? 1 : 0;
       } else {
         idx = Math.min(idx + 1, FORWARD_SHUTTLE.length - 1);
       }
@@ -971,18 +992,40 @@
       this._shuttleRate = rate;
       this.videoEl.playbackRate = rate;
       this.videoEl.play().catch(() => {});
-      this.showHud(`Forward ${rate}×`);
+      this.showHud(`${rate}×`);
     }
 
     shuttleBackward() {
       if (!this.loaded) return;
       this._stopAtFrame = null;
+      if (this._shuttleRate > 1) {
+        let fwdIdx = FORWARD_SHUTTLE.indexOf(this._shuttleRate);
+        if (fwdIdx === -1) {
+          fwdIdx = 0;
+          for (let i = FORWARD_SHUTTLE.length - 1; i >= 0; i--) {
+            if (FORWARD_SHUTTLE[i] < this._shuttleRate) {
+              fwdIdx = i;
+              break;
+            }
+          }
+        } else {
+          fwdIdx = Math.max(0, fwdIdx - 1);
+        }
+        const rate = FORWARD_SHUTTLE[fwdIdx];
+        this._shuttleRate = rate;
+        this.videoEl.playbackRate = rate;
+        if (this.videoEl.paused) {
+          this.videoEl.play().catch(() => {});
+        }
+        this.showHud(`${rate}×`);
+        return;
+      }
       if (!this.videoEl.paused) this.videoEl.pause();
       let idx = REVERSE_SHUTTLE.indexOf(this._shuttleRate);
       idx = idx === -1 ? 0 : Math.min(idx + 1, REVERSE_SHUTTLE.length - 1);
       const rate = REVERSE_SHUTTLE[idx];
       this._shuttleRate = rate;
-      this.showHud(`Reverse ${Math.abs(rate)}×`);
+      this.showHud(`${rate}×`);
       this._startReverseShuttle();
     }
 

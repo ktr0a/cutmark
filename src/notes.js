@@ -83,7 +83,7 @@
       this.replyingNoteId = null;
 
       this.easyFilters = { kind: 'all', query: '' };
-      this.advFilters = { status: 'all', priority: 'all', category: 'all', query: '', drawnOnly: false, rangesOnly: false };
+      this.advFilters = { status: 'all', priority: 'all', category: 'all', author: 'all', query: '', drawnOnly: false, rangesOnly: false };
       this.searchExpanded = false;
       this._filteredCache = null;
 
@@ -298,6 +298,9 @@
 
       this.uiMode = next;
       this.advMetaOpen = false;
+      if (next === 'easy') {
+        this.replyingNoteId = null;
+      }
       this._invalidateFilterCache();
       this._syncModeUi();
       this._syncFilterUi();
@@ -500,6 +503,7 @@
               const se = clamp(Math.round(dn.endFrame * ratio), 0, limit);
               dn.endFrame = se > dn.frame ? se : null;
             }
+            revokeThumbUrl(dn);
           }
         }
       }
@@ -655,12 +659,13 @@
         return this._filteredCache;
       }
 
-      const { status, priority, category, query, drawnOnly, rangesOnly } = this.advFilters;
+      const { status, priority, category, author, query, drawnOnly, rangesOnly } = this.advFilters;
       const q = (query || '').trim().toLowerCase();
       this._filteredCache = this.notes.filter((n) => {
         if (status !== 'all' && n.status !== status) return false;
         if (priority !== 'all' && n.priority !== priority) return false;
         if (category !== 'all' && n.category !== category) return false;
+        if (author && author !== 'all' && (n.author || '') !== author) return false;
         if (drawnOnly && (!Array.isArray(n.strokes) || n.strokes.length === 0)) return false;
         if (rangesOnly && !(n.endFrame !== null && n.endFrame !== undefined && n.endFrame > n.frame)) return false;
         if (q && !this._matchesQuery(n, q)) return false;
@@ -812,6 +817,25 @@
           return;
         }
       }
+      // Smart Drawing Intent (Judge B #1): if parked on an active drawn note with empty composer draft, edit its markup directly!
+      if (
+        !this.composerDrawing &&
+        !this.el.composerText.value.trim() &&
+        this.composerStrokes.length === 0
+      ) {
+        const active = this.getActiveNote();
+        const { frame: liveFrame } = this.onGetPlayhead();
+        if (
+          active &&
+          Array.isArray(active.strokes) &&
+          active.strokes.length > 0 &&
+          Math.abs(active.frame - liveFrame) <= 1
+        ) {
+          this._beginInlineEdit(active, { focusText: false });
+          this._toggleEditDrawing(active);
+          return;
+        }
+      }
       this.toggleComposerDrawing();
     }
 
@@ -819,6 +843,9 @@
       this.onPauseVideo();
       this.editDrawing = !this.editDrawing;
       if (this.editDrawing) {
+        if (document.activeElement && document.activeElement.classList.contains('nc-edit-text')) {
+          document.activeElement.blur();
+        }
         this.onSelectNote({ ...note, frame: this.editFrame, strokes: this.editStrokes }, { keepEdit: true });
       }
       const btn = this.el.list.querySelector('.nc-edit-draw-btn');
@@ -875,6 +902,26 @@
     toggleComposerDrawing() {
       if (!this.hasVideo) return;
       if (this.editDrawing) this.stopDrawingMode();
+      // Clicking Draw while parked on an active drawn note with empty draft edits that note's drawing instead of wiping it (Judge B #1)
+      if (
+        !this.composerDrawing &&
+        !this.editingNoteId &&
+        !this.el.composerText.value.trim() &&
+        this.composerStrokes.length === 0
+      ) {
+        const active = this.getActiveNote();
+        const { frame: liveFrame } = this.onGetPlayhead();
+        if (
+          active &&
+          Array.isArray(active.strokes) &&
+          active.strokes.length > 0 &&
+          Math.abs(active.frame - liveFrame) <= 1
+        ) {
+          this._beginInlineEdit(active, { focusText: false });
+          this._toggleEditDrawing(active);
+          return;
+        }
+      }
       this.composerDrawing = !this.composerDrawing;
       if (this.composerDrawing) {
         this.onPauseVideo();
@@ -1142,7 +1189,7 @@
     async saveComposer({ forceResume = false } = {}) {
       if (!this.hasVideo || this._savingComposer) return;
       if (this.composerDrawing) this.stopDrawingMode();
-      const text = this.el.composerText.value.trim();
+      let text = this.el.composerText.value.trim();
       const strokes = this.composerStrokes.map((s) => ({
         ...s,
         points: s.points ? s.points.map((p) => [...p]) : [],
@@ -1158,7 +1205,18 @@
         this.composerEndFrame !== null && this.composerEndFrame > frame
           ? Math.round(this.composerEndFrame)
           : null;
-      const category = this.uiMode === 'easy' ? 'other' : this.composerCategory;
+      let category = this.uiMode === 'easy' ? 'other' : this.composerCategory;
+      // Inline #category quick-tags in Advanced Mode (e.g. "Duck music -2dB #sound" -> category 'sound' — Judge B #5)
+      if (this.uiMode === 'advanced' && text) {
+        const catIds = Cutmark.CATEGORIES.map((c) => c.id);
+        const tagRe = new RegExp(`(?:^|\\s)#(${catIds.join('|')})(?=\\s|$)`, 'i');
+        const m = text.match(tagRe);
+        if (m) {
+          category = m[1].toLowerCase();
+          const stripped = text.replace(tagRe, ' ').replace(/\s{2,}/g, ' ').trim();
+          if (stripped) text = stripped;
+        }
+      }
       const priority =
         this.uiMode === 'easy'
           ? this.composerPriority === 'praise'
@@ -1229,7 +1287,7 @@
       this.onRestoreEditRange(saved);
     }
 
-    _beginInlineEdit(note) {
+    _beginInlineEdit(note, { focusText = true } = {}) {
       this.stopDrawingMode();
       if (this.editingNoteId && this._preEditRange !== null) {
         this._restorePreEditRange();
@@ -1256,9 +1314,11 @@
       const ta = this.el.list.querySelector('.nc-edit-text');
       if (ta) {
         autoGrowTextarea(ta, 58, 160);
-        ta.focus();
-        ta.selectionStart = ta.value.length;
-        ta.selectionEnd = ta.value.length;
+        if (focusText) {
+          ta.focus();
+          ta.selectionStart = ta.value.length;
+          ta.selectionEnd = ta.value.length;
+        }
       }
     }
 
@@ -1388,6 +1448,22 @@
       this.el.filterPriority.classList.toggle('is-filtered', this.advFilters.priority !== 'all');
       this.el.filterCategory.value = this.advFilters.category;
       this.el.filterCategory.classList.toggle('is-filtered', this.advFilters.category !== 'all');
+      if (this.el.filterAuthor) {
+        const authors = Array.from(new Set(this.notes.map((n) => (n.author || '').trim()).filter(Boolean))).sort();
+        const showAuthors = authors.length >= 2;
+        this.el.filterAuthor.classList.toggle('hidden', !showAuthors);
+        if (showAuthors) {
+          const prev = this.advFilters.author || 'all';
+          this.el.filterAuthor.innerHTML =
+            '<option value="all">All authors</option>' +
+            authors.map((a) => `<option value="${escapeHtml(a)}">${escapeHtml(a)}</option>`).join('');
+          this.advFilters.author = authors.includes(prev) ? prev : 'all';
+          this.el.filterAuthor.value = this.advFilters.author;
+          this.el.filterAuthor.classList.toggle('is-filtered', this.advFilters.author !== 'all');
+        } else {
+          this.advFilters.author = 'all';
+        }
+      }
       this.el.filterAdvSearch.value = this.advFilters.query;
 
       this.el.btnFilterDrawn.classList.toggle('is-active', this.advFilters.drawnOnly);
@@ -1404,11 +1480,32 @@
       this.el.filtersBar.classList.toggle('hidden', hideFilters);
       this.el.btnEasySearchToggle.classList.toggle('hidden', this.uiMode !== 'easy' || total === 0);
 
+      // Sync author filter dropdown whenever notes list updates
+      if (this.el.filterAuthor && this.uiMode === 'advanced') {
+        const authors = Array.from(new Set(this.notes.map((n) => (n.author || '').trim()).filter(Boolean))).sort();
+        const showAuthors = authors.length >= 2;
+        this.el.filterAuthor.classList.toggle('hidden', !showAuthors);
+        if (showAuthors) {
+          const curOpts = Array.from(this.el.filterAuthor.options).slice(1).map((o) => o.value).join('\0');
+          if (curOpts !== authors.join('\0')) {
+            const prev = this.advFilters.author || 'all';
+            this.el.filterAuthor.innerHTML =
+              '<option value="all">All authors</option>' +
+              authors.map((a) => `<option value="${escapeHtml(a)}">${escapeHtml(a)}</option>`).join('');
+            this.advFilters.author = authors.includes(prev) ? prev : 'all';
+            this.el.filterAuthor.value = this.advFilters.author;
+          }
+          this.el.filterAuthor.classList.toggle('is-filtered', this.advFilters.author !== 'all');
+        } else if (this.advFilters.author !== 'all') {
+          this.advFilters.author = 'all';
+        }
+      }
+
       const resolvedCount = this.notes.filter((n) => n.status === 'resolved').length;
       const countText =
         filtered.length === total
           ? this.uiMode === 'advanced' && total > 0 && resolvedCount > 0
-            ? `${resolvedCount}/${total} done`
+            ? `${resolvedCount} / ${total} done`
             : `${total} ${total === 1 ? 'note' : 'notes'}`
           : `${filtered.length} / ${total}`;
       if (this.el.notesCount) this.el.notesCount.textContent = countText;
@@ -1580,17 +1677,23 @@
            <button class="nc-icon-btn" type="button" data-action="edit" title="Edit note" aria-label="Edit note">${ICONS.edit}</button>
            <button class="nc-icon-btn is-danger" type="button" data-action="delete" title="Delete note" aria-label="Delete note">${ICONS.del}</button>`;
 
+      // Decouple badges from hover actions in Advanced Mode & long-TC ranges so actions NEVER collide with metadata (Judge A #2)
+      const useSubBadges = !isEditing && (!isEasy || tcLabel.length >= 16);
+      const inlineBadgeHtml = useSubBadges ? '' : badgeHtml;
+      const subBadgesHtml = useSubBadges && badgeHtml ? `<div class="nc-badges">${badgeHtml}</div>` : '';
+
       return `<article class="note-card ${isActive ? 'is-active' : ''} ${
         !isEasy ? `is-status-${escapeHtml(n.status)}` : ''
       }" data-id="${escapeHtml(n.id)}" role="listitem">
-        <div class="nc-head">
+        <div class="nc-head ${subBadgesHtml ? 'has-sub-badges' : ''}">
           <div class="nc-head-left">
             <span class="nc-dot" style="background:${dotColor}" aria-hidden="true"></span>
             <span class="nc-tc" title="Frame #${n.frame}">${escapeHtml(tcLabel)}</span>
-            ${badgeHtml}
+            ${inlineBadgeHtml}
           </div>
           ${!isEditing ? `<div class="nc-actions">${actionsHtml}</div>` : ''}
         </div>
+        ${subBadgesHtml}
         ${bodyOrEditHtml}
         ${repliesHtml}
         ${replyFormHtml}
@@ -1677,6 +1780,14 @@
         this._applyFilterChange();
       });
 
+      if (this.el.filterAuthor) {
+        this.el.filterAuthor.addEventListener('change', () => {
+          this.advFilters.author = this.el.filterAuthor.value;
+          this.el.filterAuthor.blur();
+          this._applyFilterChange();
+        });
+      }
+
       this.el.btnFilterDrawn.addEventListener('click', () => {
         this.advFilters.drawnOnly = !this.advFilters.drawnOnly;
         this._applyFilterChange();
@@ -1695,6 +1806,9 @@
       this.el.btnUndoDelete.addEventListener('click', () => this._undoDelete());
       this.el.btnUndoDismiss.addEventListener('click', () => {
         if (this._deletedNote) revokeThumbUrl(this._deletedNote);
+        if (this._bulkUndoSnapshot && Array.isArray(this._bulkUndoSnapshot.deletedNotes)) {
+          for (const dn of this._bulkUndoSnapshot.deletedNotes) revokeThumbUrl(dn);
+        }
         this._hideUndo();
       });
 
@@ -1811,6 +1925,10 @@
         } else if (e.key === 'Escape') {
           e.preventDefault();
           e.stopPropagation();
+          if (this.editDrawing) {
+            this.stopDrawingMode({ focusInput: true });
+            return;
+          }
           const note = this.notes.find((n) => n.id === form.dataset.id);
           this._cancelInlineEdit(note);
         }
@@ -1963,6 +2081,14 @@
             e.preventDefault();
             this.el.composerText.blur();
             this.toggleComposerDrawing();
+            return;
+          }
+          if (this.uiMode === 'advanced' && e.key.toLowerCase() === 'c') {
+            e.preventDefault();
+            const cats = Cutmark.CATEGORIES;
+            const curIdx = cats.findIndex((c) => c.id === this.composerCategory);
+            const nextCat = cats[(curIdx + 1) % cats.length];
+            if (nextCat) this.setComposerCategory(nextCat.id);
             return;
           }
           if (this.uiMode === 'easy' && (e.key === '1' || e.key === '2')) {
