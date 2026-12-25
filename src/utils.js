@@ -4,7 +4,7 @@
 
   const Cutmark = (global.Cutmark = global.Cutmark || {});
 
-  Cutmark.VERSION = '2.0.0';
+  Cutmark.VERSION = '3.0.0';
 
   Cutmark.PRIORITIES = [
     { id: 'must', label: 'Must', color: '#e05252', shortcut: '1' },
@@ -70,6 +70,28 @@
       .replace(/>/g, '&gt;')
       .replace(/"/g, '&quot;')
       .replace(/'/g, '&#39;');
+  }
+
+  function formatLocalDateTag(date = new Date()) {
+    const d = date instanceof Date && Number.isFinite(date.getTime()) ? date : new Date();
+    const y = d.getFullYear();
+    const m = String(d.getMonth() + 1).padStart(2, '0');
+    const day = String(d.getDate()).padStart(2, '0');
+    return `${y}-${m}-${day}`;
+  }
+
+  function sanitizeLine(str) {
+    return String(str ?? '')
+      .replace(/[\r\n]+/g, ' ')
+      .trim();
+  }
+
+  function sanitizeMdInline(str) {
+    return String(str ?? '')
+      .replace(/[\r\n]+/g, ' ')
+      .replace(/`/g, "'")
+      .replace(/\*{2,}/g, '*')
+      .trim();
   }
 
   function formatTimecode(frame, fps) {
@@ -327,17 +349,21 @@
     // On QuotaExceededError, evict oldest non-current sessions and retry
     if (!ok) {
       const existing = listSavedSessions();
-      let evictedAny = false;
-      while (!ok && existing.length > 0) {
-        const oldest = existing.pop();
-        if (oldest && oldest.fingerprint && oldest.fingerprint !== fingerprint) {
-          safeRemove(`${SESSION_PREFIX}${oldest.fingerprint}`);
-          safeRemove(`${PLAYHEAD_PREFIX}${oldest.fingerprint}`);
-          evictedAny = true;
-          ok = writeJson(sessionKey, toStore);
-        }
+      const evictable = existing.filter((item) => item && item.fingerprint && item.fingerprint !== fingerprint);
+      const evictedFingerprints = new Set();
+      while (!ok && evictable.length > 0) {
+        const oldest = evictable.pop();
+        safeRemove(`${SESSION_PREFIX}${oldest.fingerprint}`);
+        safeRemove(`${PLAYHEAD_PREFIX}${oldest.fingerprint}`);
+        evictedFingerprints.add(oldest.fingerprint);
+        ok = writeJson(sessionKey, toStore);
       }
-      if (evictedAny) writeJson(INDEX_KEY, existing);
+      if (evictedFingerprints.size > 0) {
+        writeJson(
+          INDEX_KEY,
+          existing.filter((item) => item && !evictedFingerprints.has(item.fingerprint)),
+        );
+      }
     }
 
     if (ok) {
@@ -379,6 +405,8 @@
       ...raw,
       uiMode: raw.uiMode === 'advanced' ? 'advanced' : 'easy',
       resumeAfterAdd: Boolean(raw.resumeAfterAdd),
+      enterToSubmit: raw.enterToSubmit !== false,
+      compactCards: Boolean(raw.compactCards),
       sidebarWidth: Number.isFinite(Number(raw.sidebarWidth)) ? clamp(Number(raw.sidebarWidth), 300, 520) : null,
     };
   }
@@ -435,7 +463,7 @@
                 const out = {
                   tool: s.tool,
                   color: typeof s.color === 'string' && s.color.trim() ? s.color.trim() : '#ff453a',
-                  width: Number.isFinite(Number(s.width)) && Number(s.width) > 0 ? Number(s.width) : 0.006,
+                  width: Number.isFinite(Number(s.width)) && Number(s.width) > 0 ? clamp(Number(s.width), 0.001, 0.05) : 0.006,
                   points: pts,
                 };
                 if (s.tool === 'text') out.text = typeof s.text === 'string' ? s.text : '';
@@ -470,20 +498,31 @@
   }
 
   async function copyTextToClipboard(text) {
-    if (navigator.clipboard && navigator.clipboard.writeText) {
+    const str = String(text ?? '');
+    const prevFocus = typeof document !== 'undefined' ? document.activeElement : null;
+    if (global.isSecureContext && typeof navigator !== 'undefined' && navigator.clipboard && navigator.clipboard.writeText) {
       try {
-        await navigator.clipboard.writeText(text);
+        await navigator.clipboard.writeText(str);
         return true;
       } catch {
         // fallback below
       }
     }
     const ta = document.createElement('textarea');
-    ta.value = text;
+    ta.readOnly = true;
+    ta.value = str;
     ta.style.position = 'fixed';
+    ta.style.top = '0';
+    ta.style.left = '0';
     ta.style.opacity = '0';
+    ta.style.pointerEvents = 'none';
     document.body.appendChild(ta);
-    ta.select();
+    try {
+      ta.focus({ preventScroll: true });
+    } catch {
+      ta.focus();
+    }
+    ta.setSelectionRange(0, str.length);
     let ok = false;
     try {
       ok = document.execCommand('copy');
@@ -491,6 +530,13 @@
       ok = false;
     }
     ta.remove();
+    if (prevFocus && prevFocus.isConnected && typeof prevFocus.focus === 'function') {
+      try {
+        prevFocus.focus({ preventScroll: true });
+      } catch {
+        prevFocus.focus();
+      }
+    }
     return ok;
   }
 
@@ -498,6 +544,9 @@
     clamp,
     uid,
     escapeHtml,
+    formatLocalDateTag,
+    sanitizeMdInline,
+    sanitizeLine,
     noteEasyKind,
     noteDisplayColor,
     formatTimecode,

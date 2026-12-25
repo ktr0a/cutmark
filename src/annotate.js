@@ -53,8 +53,57 @@
   ];
 
   const VALID_TOOLS = new Set(TOOLS.map((t) => t.id));
+  const VALID_COLORS = new Map(COLORS.map((c) => [c.css.toLowerCase(), c.css]));
+  const VALID_WIDTHS = WIDTHS.map((w) => w.rel);
   const TOOL_SHORTCUTS = new Map(TOOLS.map((t) => [t.shortcut.toLowerCase(), t.id]));
+  const ANNOT_PREFS_KEY = 'cutmark_v1:annot_prefs';
   const MAX_PEN_POINTS = 220;
+
+  function loadAnnotPrefs() {
+    const prefs = {
+      tool: 'arrow',
+      color: COLORS[0].css,
+      width: WIDTHS[1].rel,
+    };
+    try {
+      if (typeof localStorage === 'undefined') return prefs;
+      const raw = localStorage.getItem(ANNOT_PREFS_KEY);
+      if (!raw) return prefs;
+      const parsed = JSON.parse(raw);
+      if (!parsed || typeof parsed !== 'object') return prefs;
+      if (typeof parsed.tool === 'string' && VALID_TOOLS.has(parsed.tool)) {
+        prefs.tool = parsed.tool;
+      }
+      if (typeof parsed.color === 'string') {
+        const matched = VALID_COLORS.get(parsed.color.trim().toLowerCase());
+        if (matched) prefs.color = matched;
+      }
+      const wNum = Number(parsed.width);
+      if (Number.isFinite(wNum)) {
+        const matchedWidth = VALID_WIDTHS.find((w) => Math.abs(w - wNum) < 1e-6);
+        if (matchedWidth !== undefined) prefs.width = matchedWidth;
+      }
+    } catch {
+      // ignore storage or JSON errors
+    }
+    return prefs;
+  }
+
+  function saveAnnotPrefs(prefs) {
+    try {
+      if (typeof localStorage === 'undefined') return;
+      localStorage.setItem(
+        ANNOT_PREFS_KEY,
+        JSON.stringify({
+          tool: prefs.tool,
+          color: prefs.color,
+          width: prefs.width,
+        }),
+      );
+    } catch {
+      // ignore storage errors
+    }
+  }
 
   function clamp01(v) {
     return v < 0 ? 0 : v > 1 ? 1 : v;
@@ -161,10 +210,11 @@
       this._host.appendChild(this._canvas);
       this._ctx = this._canvas.getContext('2d');
 
+      const prefs = loadAnnotPrefs();
       this._enabled = false;
-      this._tool = 'pen';
-      this._color = COLORS[0].css;
-      this._width = WIDTHS[1].rel;
+      this._tool = prefs.tool;
+      this._color = prefs.color;
+      this._width = prefs.width;
       this._strokes = [];
       this._redoStack = [];
       this._activeStroke = null;
@@ -198,7 +248,16 @@
         this._ro = null;
       }
 
+      this._updateCanvasClasses();
       this._syncSize();
+    }
+
+    _savePrefs() {
+      saveAnnotPrefs({
+        tool: this._tool,
+        color: this._color,
+        width: this._width,
+      });
     }
 
     setEnabled(on) {
@@ -219,6 +278,7 @@
         this._finishTextInput(true);
         this._cancelActiveStroke();
         this._tool = name;
+        this._savePrefs();
         this._updateCanvasClasses();
         this._syncToolbar();
       }
@@ -227,6 +287,7 @@
     setColor(css) {
       if (typeof css !== 'string' || !css.trim()) return;
       this._color = css.trim();
+      this._savePrefs();
       if (this._textInput) {
         this._textInput.style.color = this._color;
       }
@@ -237,6 +298,7 @@
       const v = Number(rel);
       if (!Number.isFinite(v) || v <= 0) return;
       this._width = v;
+      this._savePrefs();
       if (this._textInput) {
         this._positionTextInput();
       }
@@ -631,6 +693,16 @@
 
     _handlePointerDown(e) {
       if (!this._enabled) return;
+      if (
+        Cutmark.utils &&
+        Cutmark.utils.isEditableElement &&
+        Cutmark.utils.isEditableElement(document.activeElement) &&
+        document.activeElement !== this._textInput
+      ) {
+        if (typeof document.activeElement.blur === 'function') {
+          document.activeElement.blur();
+        }
+      }
       if (e.pointerType === 'mouse' && e.button !== 0) return;
       if (this._pointerId !== null) return;
 
@@ -755,8 +827,16 @@
         const value = input.value.trim();
         if (input.parentNode) input.parentNode.removeChild(input);
         if (commit && value.length > 0) {
-          const nx = Number(input.dataset.nx);
-          const ny = Number(input.dataset.ny);
+          const nxRaw =
+            input.dataset.rawNx !== undefined && input.dataset.rawNx !== ''
+              ? input.dataset.rawNx
+              : input.dataset.nx;
+          const nyRaw =
+            input.dataset.rawNy !== undefined && input.dataset.rawNy !== ''
+              ? input.dataset.rawNy
+              : input.dataset.ny;
+          const nx = Number(nxRaw);
+          const ny = Number(nyRaw);
           this._strokes.push({
             tool: 'text',
             color: this._color,
@@ -819,6 +899,10 @@
 
       input.dataset.nx = String(round4(clamp01(left / this._cssW)));
       input.dataset.ny = String(round4(clamp01(top / this._cssH)));
+    }
+
+    _commitTextInput() {
+      this._finishTextInput(true);
     }
 
     _finishTextInput(commit) {

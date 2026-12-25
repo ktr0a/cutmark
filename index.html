@@ -27,10 +27,16 @@
         <span class="topbar-rule only-loaded" aria-hidden="true"></span>
 
         <div class="file-bar only-loaded">
-          <span id="header-file-title" class="file-title">No video loaded</span>
+          <button id="btn-switch-video" class="file-switcher" type="button" title="Switch video file">
+            <span id="header-file-title" class="file-title">No video loaded</span>
+            <svg class="file-chevron" viewBox="0 0 12 12" width="11" height="11" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <polyline points="3 4.5 6 7.5 9 4.5"/>
+            </svg>
+          </button>
+
           <div id="header-specs" class="file-specs hidden" aria-label="Video specifications">
             <span id="spec-res" class="spec-cell"></span>
-            <select id="fps-select" class="fps-select" title="Timeline frame rate" aria-label="Frame rate" disabled>
+            <select id="fps-select" class="fps-select studio-select" title="Timeline frame rate" aria-label="Frame rate" disabled>
               <option value="23.976">23.976 fps</option>
               <option value="24">24 fps</option>
               <option value="25">25 fps</option>
@@ -52,25 +58,64 @@
           <span class="status-text">Local</span>
         </div>
 
-        <button id="btn-open-video" class="btn btn-secondary btn-sm" type="button">Open video</button>
-
         <div class="menu-wrap only-loaded">
-          <button id="btn-session-menu" class="btn btn-ghost btn-sm btn-icon" type="button" aria-haspopup="menu" aria-expanded="false" title="Session actions" aria-label="Session actions">
+          <button id="btn-session-menu" class="btn btn-ghost btn-sm btn-icon" type="button" aria-haspopup="menu" aria-expanded="false" title="Session & review options" aria-label="Session & review options">
             <svg viewBox="0 0 16 16" width="15" height="15" fill="currentColor" aria-hidden="true">
-              <circle cx="3" cy="8" r="1.3"/><circle cx="8" cy="8" r="1.3"/><circle cx="13" cy="8" r="1.3"/>
+              <circle cx="3" cy="8" r="1.25"/><circle cx="8" cy="8" r="1.25"/><circle cx="13" cy="8" r="1.25"/>
             </svg>
           </button>
           <div id="session-menu" class="dropdown-menu hidden" role="menu">
+            <button class="dropdown-item" type="button" role="menuitem" data-menu-action="open-video">Switch video file…</button>
             <button class="dropdown-item" type="button" role="menuitem" data-menu-action="import-json">Import session JSON…</button>
             <button class="dropdown-item" type="button" role="menuitem" data-menu-action="save-json">Save session JSON</button>
             <button class="dropdown-item" type="button" role="menuitem" data-menu-action="copy-md">Copy Markdown summary</button>
+
             <div class="dropdown-sep" role="separator"></div>
-            <button class="dropdown-item" type="button" role="menuitem" data-menu-action="toggle-theater">Toggle sidebar <kbd>\</kbd></button>
+
+            <button class="dropdown-item" type="button" role="menuitemcheckbox" aria-checked="true" data-menu-action="toggle-enter-submit">
+              <span>Enter submits note</span>
+              <span id="menu-chk-enter" class="menu-check is-on" aria-hidden="true">✓</span>
+            </button>
+            <button class="dropdown-item" type="button" role="menuitemcheckbox" aria-checked="false" data-menu-action="toggle-autoplay">
+              <span>Auto-play after note</span>
+              <span id="menu-chk-autoplay" class="menu-check" aria-hidden="true">✓</span>
+            </button>
+            <button class="dropdown-item" type="button" role="menuitemcheckbox" aria-checked="false" data-menu-action="toggle-compact">
+              <span>Compact note list</span>
+              <span id="menu-chk-compact" class="menu-check" aria-hidden="true">✓</span>
+            </button>
+
+            <div class="dropdown-sep mobile-only-sep" role="separator"></div>
+            <div class="dropdown-fps-row mobile-only-item">
+              <label for="mobile-fps-select">Frame rate</label>
+              <select id="mobile-fps-select" class="studio-select dropdown-fps-select" aria-label="Frame rate">
+                <option value="23.976">23.976 fps</option>
+                <option value="24">24 fps</option>
+                <option value="25">25 fps</option>
+                <option value="29.97">29.97 fps</option>
+                <option value="30" selected>30 fps</option>
+                <option value="50">50 fps</option>
+                <option value="59.94">59.94 fps</option>
+                <option value="60">60 fps</option>
+              </select>
+            </div>
+            <button class="dropdown-item mobile-only-item" type="button" role="menuitem" data-menu-action="mobile-snapshot">Save frame JPEG</button>
+            <button class="dropdown-item mobile-only-item" type="button" role="menuitem" data-menu-action="mobile-mute">Mute / unmute audio</button>
+            <button class="dropdown-item mobile-only-item" type="button" role="menuitem" data-menu-action="mobile-fullscreen">Fullscreen</button>
+
+            <div class="dropdown-sep" role="separator"></div>
+            <button class="dropdown-item desktop-only-item" type="button" role="menuitem" data-menu-action="toggle-theater">Toggle sidebar <kbd>\</kbd></button>
             <button class="dropdown-item is-danger" type="button" role="menuitem" data-menu-action="clear-notes">Clear all notes</button>
           </div>
         </div>
 
-        <button id="btn-shortcuts" class="btn btn-ghost btn-sm btn-icon" type="button" title="Keyboard shortcuts (?)" aria-label="Keyboard shortcuts">?</button>
+        <button id="btn-shortcuts" class="btn btn-ghost btn-sm btn-icon" type="button" title="Keyboard shortcuts (?)" aria-label="Keyboard shortcuts">
+          <svg viewBox="0 0 16 16" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <circle cx="8" cy="8" r="6.2"/>
+            <path d="M6.3 6.2a1.8 1.8 0 0 1 3.4.7c0 1.2-1.7 1.5-1.7 2.4"/>
+            <circle cx="8" cy="11.6" r="0.65" fill="currentColor" stroke="none"/>
+          </svg>
+        </button>
 
         <button id="btn-export" class="btn btn-primary btn-sm only-loaded" type="button" disabled>
           <span>Export ZIP</span>
@@ -87,12 +132,6 @@
           <div id="player-stage" class="player-stage">
             <video id="video-el" class="video-el" preload="auto" playsinline></video>
             <div id="annot-host" class="annot-host" aria-label="Frame drawing overlay"></div>
-
-            <div id="draw-banner" class="draw-banner hidden" aria-live="polite">
-              <span class="draw-banner-dot"></span>
-              <span id="draw-banner-text">Drawing</span>
-              <span class="draw-banner-keys">P Pen · A Arrow · R Rect · E Ellipse · T Text · Esc done</span>
-            </div>
 
             <div id="player-hud" class="player-hud hidden" aria-live="polite"></div>
             <div id="stage-toast" class="stage-toast hidden" role="status" aria-live="polite"></div>
@@ -121,9 +160,7 @@
 
                 <div class="vf-body">
                   <h1 class="vf-title">Open a video to start reviewing</h1>
-                  <p class="vf-sub">
-                    Drop an MP4, WebM, or MOV file anywhere in this window. Everything stays offline on your machine — scrub frame by frame, draw on frames, and download a ZIP review package.
-                  </p>
+                  <p class="vf-sub">Drop MP4, WebM, or MOV anywhere — offline, frame-accurate review and ZIP export.</p>
 
                   <div id="pending-import-card" class="pending-import hidden">
                     <div class="pending-import-info">
@@ -147,33 +184,22 @@
             </div>
           </div>
 
-          <!-- Docked Drawing Bar (zero occlusion of video lower-thirds on desktop & mobile) -->
+          <!-- Docked Drawing Bar (zero occlusion of top or bottom video edges) -->
           <div id="annot-tools-wrap" class="annot-tools-wrap hidden">
+            <div class="draw-live-pill" aria-live="polite">
+              <span class="draw-live-dot" aria-hidden="true"></span>
+              <span id="draw-live-label">Drawing</span>
+            </div>
             <div id="annot-tools" class="annot-tools"></div>
-            <button id="btn-annot-done" class="btn btn-xs btn-secondary" type="button">Finish drawing</button>
-          </div>
-
-          <!-- Compact Mobile Video Info & FPS Bar (shown <= 640px) -->
-          <div id="mobile-file-strip" class="mobile-file-strip only-loaded">
-            <span id="mobile-file-name" class="mobile-file-name"></span>
-            <select id="mobile-fps-select" class="fps-select" title="Timeline frame rate" aria-label="Frame rate">
-              <option value="23.976">23.976 fps</option>
-              <option value="24">24 fps</option>
-              <option value="25">25 fps</option>
-              <option value="29.97">29.97 fps</option>
-              <option value="30" selected>30 fps</option>
-              <option value="50">50 fps</option>
-              <option value="59.94">59.94 fps</option>
-              <option value="60">60 fps</option>
-            </select>
+            <button id="btn-annot-done" class="btn btn-xs btn-bone" type="button" title="Finish drawing (Esc)">Done</button>
           </div>
 
           <!-- Transport Bar -->
-          <div class="transport-bar only-loaded">
+          <div id="transport-bar" class="transport-bar only-loaded">
             <div class="transport-group">
               <button id="btn-play" class="tbtn tbtn-play" type="button" title="Play or pause (Space / K)" aria-label="Play or pause">
-                <svg class="icon-play" viewBox="0 0 16 16" width="14" height="14" fill="currentColor"><path d="M4 2.5v11l9.5-5.5z"/></svg>
-                <svg class="icon-pause hidden" viewBox="0 0 16 16" width="14" height="14" fill="currentColor"><rect x="3" y="2.5" width="3.5" height="11" rx="0.6"/><rect x="9.5" y="2.5" width="3.5" height="11" rx="0.6"/></svg>
+                <svg class="icon-play" viewBox="0 0 16 16" width="13" height="13" fill="currentColor"><path d="M4 2.5v11l9.5-5.5z"/></svg>
+                <svg class="icon-pause hidden" viewBox="0 0 16 16" width="13" height="13" fill="currentColor"><rect x="3" y="2.5" width="3.4" height="11" rx="0.6"/><rect x="9.6" y="2.5" width="3.4" height="11" rx="0.6"/></svg>
               </button>
               <button id="btn-step-m10" class="tbtn tbtn-mono hide-compact" type="button" title="Back 10 frames (Shift+Left)">-10f</button>
               <button id="btn-step-m1" class="tbtn tbtn-mono" type="button" title="Back 1 frame (Left)">-1f</button>
@@ -182,7 +208,7 @@
             </div>
 
             <div class="transport-group tc-group">
-              <button id="tc-display" class="tc-display" type="button" title="Click to jump to a timecode or frame number">
+              <button id="tc-display" class="tc-display" type="button" title="Jump to timecode or frame (G)">
                 <span id="tc-time" class="tc-time">0:00.00</span>
                 <span id="tc-frame" class="tc-frame">#0</span>
               </button>
@@ -195,7 +221,7 @@
               <button id="btn-in" class="tbtn tbtn-mono" type="button" title="Set In point (I)">In</button>
               <button id="btn-out" class="tbtn tbtn-mono" type="button" title="Set Out point (O)">Out</button>
               <button id="btn-clear-range" class="tbtn tbtn-mono hidden" type="button" title="Clear range (X)">Clear</button>
-              <button id="btn-loop" class="tbtn hidden" type="button" title="Loop In/Out range" aria-pressed="false" aria-label="Loop range">
+              <button id="btn-loop" class="tbtn hidden" type="button" title="Loop In/Out range (Shift+L)" aria-pressed="false" aria-label="Loop range">
                 <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
                   <path d="M11.5 2.5 14 5l-2.5 2.5"/><path d="M2 7V5.5A1.5 1.5 0 0 1 3.5 4H14"/>
                   <path d="M4.5 13.5 2 11l2.5-2.5"/><path d="M14 9v1.5A1.5 1.5 0 0 1 12.5 12H2"/>
@@ -205,7 +231,7 @@
             </div>
 
             <div class="transport-group transport-right">
-              <select id="speed-select" class="speed-select" title="Playback speed" aria-label="Playback speed">
+              <select id="speed-select" class="speed-select studio-select" title="Playback speed" aria-label="Playback speed">
                 <option value="0.25">0.25×</option>
                 <option value="0.5">0.5×</option>
                 <option value="0.75">0.75×</option>
@@ -215,7 +241,7 @@
                 <option value="2">2×</option>
               </select>
 
-              <div class="volume-group">
+              <div class="volume-group hide-mobile">
                 <button id="btn-mute" class="tbtn" type="button" title="Mute or unmute (M)" aria-label="Mute or unmute">
                   <svg class="icon-vol" viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
                     <path d="M2.5 6v4h3l3.5 3V3L5.5 6h-3z" fill="currentColor" stroke="none"/>
@@ -229,14 +255,14 @@
                 <input id="vol-slider" class="vol-slider hide-narrow" type="range" min="0" max="1" step="0.02" value="1" aria-label="Volume">
               </div>
 
-              <button id="btn-snapshot" class="tbtn" type="button" title="Save current frame as JPEG" aria-label="Save frame snapshot">
+              <button id="btn-snapshot" class="tbtn hide-mobile" type="button" title="Save current frame as JPEG" aria-label="Save frame snapshot">
                 <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round">
                   <path d="M2.5 5h2l1.2-1.8h4.6L11.5 5h2a1 1 0 0 1 1 1v6.2a1 1 0 0 1-1 1h-11a1 1 0 0 1-1-1V6a1 1 0 0 1 1-1z"/>
                   <circle cx="8" cy="9" r="2.3"/>
                 </svg>
               </button>
 
-              <button id="btn-fullscreen" class="tbtn" type="button" title="Fullscreen (F)" aria-label="Fullscreen">
+              <button id="btn-fullscreen" class="tbtn hide-mobile" type="button" title="Fullscreen (F)" aria-label="Fullscreen">
                 <svg viewBox="0 0 16 16" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
                   <path d="M2.5 6V2.5H6M10 2.5h3.5V6M13.5 10v3.5H10M6 13.5H2.5V10"/>
                 </svg>
@@ -245,32 +271,34 @@
           </div>
         </div>
 
-        <!-- Zoomable Timeline -->
+        <!-- Zoomable Timeline (reclaimed 24px: zoom controls float quietly over waveform corner) -->
         <section id="timeline-panel" class="timeline-panel only-loaded" aria-label="Video timeline">
-          <div class="timeline-toolbar">
-            <div class="tl-info">
-              <span class="tl-hint">Shift+drag for range</span>
-              <span id="tl-waveform-status" class="tl-waveform-status hidden"></span>
-              <button id="btn-load-waveform" class="btn btn-ghost btn-xs hidden" type="button">Decode waveform</button>
-            </div>
-            <div class="tl-zoom-controls">
-              <button id="btn-zoom-out" class="tbtn tbtn-xs" type="button" title="Zoom out">−</button>
-              <span id="zoom-readout" class="zoom-readout">1.0×</span>
-              <button id="btn-zoom-in" class="tbtn tbtn-xs" type="button" title="Zoom in">+</button>
-              <button id="btn-zoom-fit" class="tbtn tbtn-xs" type="button" title="Fit entire clip">Fit</button>
-            </div>
-          </div>
-
-          <div id="tl-viewport" class="tl-viewport">
+          <div id="tl-viewport" class="tl-viewport" title="Drag to scrub, Shift+drag to paint range, Ctrl+wheel to zoom">
             <canvas id="tl-canvas" class="tl-canvas"></canvas>
+
+            <div class="tl-floating-controls" aria-label="Timeline zoom and waveform">
+              <span id="tl-waveform-status" class="tl-waveform-status hidden"></span>
+              <button id="btn-load-waveform" class="tl-float-btn hidden" type="button">Decode audio</button>
+              <div class="tl-zoom-pill">
+                <button id="btn-zoom-out" class="tl-float-btn" type="button" title="Zoom out (-)" aria-label="Zoom out">−</button>
+                <span id="zoom-readout" class="zoom-readout">1.0×</span>
+                <button id="btn-zoom-in" class="tl-float-btn" type="button" title="Zoom in (+)" aria-label="Zoom in">+</button>
+                <button id="btn-zoom-fit" class="tl-float-btn" type="button" title="Fit entire clip (0)">Fit</button>
+              </div>
+            </div>
+
             <div id="tl-hover" class="tl-hover hidden">
-              <canvas id="tl-hover-canvas" class="tl-hover-canvas hidden" width="192" height="108"></canvas>
+              <div class="tl-hover-frame-box">
+                <canvas id="tl-hover-canvas" class="tl-hover-canvas hidden" width="192" height="108"></canvas>
+              </div>
               <div class="tl-hover-meta">
                 <span id="tl-hover-tc" class="tl-hover-tc">0:00.00</span>
                 <span id="tl-hover-frame" class="tl-hover-frame">#0</span>
               </div>
               <div id="tl-hover-note" class="tl-hover-note hidden"></div>
             </div>
+
+            <div id="tl-cluster-pop" class="tl-cluster-pop hidden" role="dialog" aria-label="Notes at this moment"></div>
           </div>
 
           <div id="tl-overview" class="tl-overview hidden" title="Drag to pan timeline">
@@ -284,23 +312,31 @@
 
       <!-- Right: Editorial Notes Sidebar -->
       <aside id="notes-column" class="notes-column only-loaded" data-mode="easy" aria-label="Review notes">
-        <!-- Mode Switcher & Collapse Bar -->
+        <!-- Unified Sidebar Header (Mode switch + Count + Search toggle + Collapse) -->
         <div class="sidebar-header">
           <div id="mode-switch" class="mode-switch" role="group" aria-label="Interface mode">
             <button class="mode-btn is-active" type="button" data-mode="easy" aria-pressed="true">Easy</button>
             <button class="mode-btn" type="button" data-mode="advanced" aria-pressed="false" title="Show priorities, categories, statuses, and replies">Advanced</button>
           </div>
-          <button id="btn-collapse-sidebar" class="tbtn tbtn-xs" type="button" title="Hide sidebar (\)" aria-label="Hide sidebar">
-            <svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-              <polyline points="6 3.5 10.5 8 6 12.5"/>
-            </svg>
-          </button>
+          <div class="sidebar-header-right">
+            <span id="notes-count" class="notes-count">0 notes</span>
+            <button id="btn-easy-search-toggle" class="tbtn tbtn-xs hidden" type="button" title="Search notes (Ctrl+F)" aria-label="Search notes" aria-pressed="false">
+              <svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round">
+                <circle cx="7" cy="7" r="4.3"/><line x1="10.2" y1="10.2" x2="13.8" y2="13.8"/>
+              </svg>
+            </button>
+            <button id="btn-collapse-sidebar" class="tbtn tbtn-xs" type="button" title="Hide sidebar (\)" aria-label="Hide sidebar">
+              <svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <polyline points="6 3.5 10.5 8 6 12.5"/>
+              </svg>
+            </button>
+          </div>
         </div>
 
-        <!-- Collapsible Overall Notes (collapsed by default to preserve vertical note feed) -->
+        <!-- Collapsible Overall Notes (auto-growing textarea, zero resize grip) -->
         <div id="general-box" class="general-box is-collapsed">
           <button id="btn-general-toggle" class="general-toggle" type="button" aria-expanded="false">
-            <svg class="general-chevron" viewBox="0 0 12 12" width="10" height="10" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <svg class="general-chevron" viewBox="0 0 12 12" width="10" height="10" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
               <polyline points="4 2.5 8 6 4 9.5"/>
             </svg>
             <span class="general-label">Overall notes</span>
@@ -312,51 +348,44 @@
           </div>
         </div>
 
-        <!-- Adaptive Filters Bar (hidden in Easy Mode when 0 notes) -->
+        <!-- Adaptive Filters Bar (hidden in Easy Mode when 0 notes; compact 2-row strip in Advanced Mode) -->
         <div id="filters-bar" class="filters-bar hidden">
-          <!-- Easy Mode: Single Compact Row + Optional Search -->
+          <!-- Easy Mode: Single Calm Row + Optional Search -->
           <div id="filter-easy-row" class="filter-easy-wrap">
             <div class="filter-row">
-              <span id="notes-count-easy" class="notes-count">0 notes</span>
               <div id="filter-easy-pills" class="pill-group" role="group" aria-label="Filter notes">
-                <button class="fpill is-active" data-kind="all" type="button">All</button>
-                <button class="fpill kind-change" data-kind="change" type="button">Change</button>
-                <button class="fpill kind-praise" data-kind="praise" type="button">Praise</button>
+                <button class="fpill is-active" data-kind="all" type="button" aria-pressed="true">All</button>
+                <button class="fpill kind-change" data-kind="change" type="button" aria-pressed="false">Change</button>
+                <button class="fpill kind-praise" data-kind="praise" type="button" aria-pressed="false">Praise</button>
               </div>
-              <button id="btn-easy-search-toggle" class="tbtn tbtn-xs" type="button" title="Search notes (Ctrl+F)" aria-label="Search notes">
-                <svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round">
-                  <circle cx="7" cy="7" r="4.5"/><line x1="10.4" y1="10.4" x2="14" y2="14"/>
-                </svg>
-              </button>
             </div>
             <div id="filter-easy-search-wrap" class="filter-search-drop hidden">
               <input id="filter-easy-search" class="filter-search" type="search" placeholder="Search notes or timestamps…" aria-label="Search notes">
             </div>
           </div>
 
-          <!-- Advanced Mode: Full Status / Priority / Category / Search -->
+          <!-- Advanced Mode: Compact 2-Row Filter Strip (reclaims ~42px vs v2) -->
           <div id="filter-adv-wrap" class="filter-adv-wrap hidden">
-            <div class="filter-row">
-              <span id="notes-count-adv" class="notes-count">0 notes</span>
-              <div id="filter-status-pills" class="pill-group" role="group" aria-label="Filter by status">
-                <button class="fpill is-active" data-status="all" type="button">All</button>
-                <button class="fpill" data-status="open" type="button">Open</button>
-                <button class="fpill" data-status="resolved" type="button">Resolved</button>
-                <button class="fpill" data-status="skipped" type="button">Skipped</button>
-              </div>
-            </div>
-            <div class="filter-row">
-              <div id="filter-priority-pills" class="pill-group" role="group" aria-label="Filter by priority">
-                <button class="fpill is-active" data-priority="all" type="button">All</button>
-                <button class="fpill prio-must" data-priority="must" type="button">Must</button>
-                <button class="fpill prio-should" data-priority="should" type="button">Should</button>
-                <button class="fpill prio-nice" data-priority="nice" type="button">Nice</button>
-                <button class="fpill prio-praise" data-priority="praise" type="button">Praise</button>
-              </div>
-            </div>
             <div class="filter-row filter-search-row">
               <input id="filter-adv-search" class="filter-search" type="search" placeholder="Search notes…" aria-label="Search notes">
-              <select id="filter-category" class="filter-select" aria-label="Filter by category">
+              <button id="btn-filter-drawn" class="fpill fpill-toggle" type="button" aria-pressed="false" title="Show only notes with drawings">Drawn</button>
+              <button id="btn-filter-ranges" class="fpill fpill-toggle" type="button" aria-pressed="false" title="Show only In/Out range notes">Ranges</button>
+            </div>
+            <div class="filter-select-grid">
+              <select id="filter-status" class="filter-select studio-select" aria-label="Filter by status">
+                <option value="all">All status</option>
+                <option value="open">Open</option>
+                <option value="resolved">Resolved</option>
+                <option value="skipped">Skipped</option>
+              </select>
+              <select id="filter-priority" class="filter-select studio-select" aria-label="Filter by priority">
+                <option value="all">All priority</option>
+                <option value="must">Must</option>
+                <option value="should">Should</option>
+                <option value="nice">Nice</option>
+                <option value="praise">Praise</option>
+              </select>
+              <select id="filter-category" class="filter-select studio-select" aria-label="Filter by category">
                 <option value="all">All categories</option>
                 <option value="pacing">Pacing</option>
                 <option value="story">Story</option>
@@ -374,8 +403,10 @@
         <div id="undo-banner" class="undo-banner hidden" role="status">
           <span id="undo-text" class="undo-text">Note deleted</span>
           <div class="undo-actions">
-            <button id="btn-undo-delete" class="btn btn-xs btn-primary" type="button">Undo</button>
-            <button id="btn-undo-dismiss" class="btn btn-xs btn-ghost modal-close" type="button" aria-label="Dismiss"><svg viewBox="0 0 14 14" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><line x1="3" y1="3" x2="11" y2="11"/><line x1="11" y1="3" x2="3" y2="11"/></svg></button>
+            <button id="btn-undo-delete" class="btn btn-xs btn-bone" type="button">Undo</button>
+            <button id="btn-undo-dismiss" class="btn btn-xs btn-ghost modal-close" type="button" aria-label="Dismiss">
+              <svg viewBox="0 0 14 14" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><line x1="3" y1="3" x2="11" y2="11"/><line x1="11" y1="3" x2="3" y2="11"/></svg>
+            </button>
           </div>
         </div>
 
@@ -390,28 +421,19 @@
               <span id="composer-stamp-text">At 0:00.00</span>
             </button>
 
-            <div class="composer-top-right">
-              <button id="btn-resume-toggle" class="tbtn tbtn-xs resume-toggle" type="button" aria-pressed="false" title="Automatically resume playback after adding a note">
-                <svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true">
-                  <circle cx="8" cy="8" r="5.8"/>
-                  <polygon points="6.6 5.4 10.8 8 6.6 10.6" fill="currentColor" stroke="none"/>
-                </svg>
-                <span>Auto-play</span>
-              </button>
-              <button id="btn-draw-toggle" class="btn btn-xs btn-secondary draw-toggle" type="button" aria-pressed="false" title="Draw on paused frame (D)">
-                <svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                  <path d="M11.5 2.5l2 2L5 13H3v-2l8.5-8.5z"/>
-                </svg>
-                <span>Draw</span>
-                <span id="composer-stroke-count" class="stroke-badge hidden">0</span>
-              </button>
-            </div>
+            <button id="btn-draw-toggle" class="btn btn-xs btn-secondary draw-toggle" type="button" aria-pressed="false" title="Draw on paused frame (D)">
+              <svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M11.5 2.5l2 2L5 13H3v-2l8.5-8.5z"/>
+              </svg>
+              <span>Draw</span>
+              <span id="composer-stroke-count" class="stroke-badge hidden">0</span>
+            </button>
           </div>
 
           <textarea id="composer-text" class="composer-text" rows="2"
-                    placeholder="Add a note… typing pauses playback and pins this frame"></textarea>
+                    placeholder="Add a note… Enter saves, Shift+Enter new line"></textarea>
 
-          <!-- Advanced Mode Extra Metadata (Hidden in Easy Mode) -->
+          <!-- Collapsible Advanced Metadata Drawer (toggled via summary pill so Advanced stays spacious!) -->
           <div id="composer-adv-meta" class="composer-meta hidden">
             <div id="composer-priority" class="chip-row" role="group" aria-label="Priority">
               <button class="chip prio-must" data-priority="must" type="button" aria-pressed="false" title="Must fix (1 / Alt+1)"><kbd>1</kbd> Must</button>
@@ -431,7 +453,7 @@
           </div>
 
           <div class="composer-actions">
-            <!-- Easy Mode: 2 clean note kinds right in the action row -->
+            <!-- Easy Mode: 2 clean note kinds -->
             <div id="composer-easy-row" class="composer-easy-row">
               <div id="composer-easy-kind" class="seg-mini" role="group" aria-label="Note type">
                 <button class="seg-btn kind-change is-selected" data-kind="change" type="button" aria-pressed="true" title="Change (1 / Alt+1)">Change</button>
@@ -439,14 +461,32 @@
               </div>
             </div>
 
+            <!-- Advanced Mode: Compact expandable metadata summary pill -->
+            <button id="btn-adv-meta-toggle" class="adv-meta-pill hidden" type="button" aria-expanded="false" aria-controls="composer-adv-meta" title="Choose priority and category">
+              <span id="adv-meta-dot" class="meta-dot"></span>
+              <span id="adv-meta-label">Should / Other</span>
+              <svg class="adv-meta-chev" viewBox="0 0 12 12" width="10" height="10" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <polyline points="3 7.5 6 4.5 9 7.5"/>
+              </svg>
+            </button>
+
             <div class="composer-actions-right">
               <button id="btn-composer-clear" class="btn btn-xs btn-ghost hidden" type="button">Reset</button>
-              <button id="btn-composer-save" class="btn btn-primary btn-sm" type="button" title="Add note (Ctrl+Enter)">Add note</button>
+              <button id="btn-composer-save" class="btn btn-bone btn-sm" type="button" title="Add note (Enter)">Add note</button>
             </div>
           </div>
         </div>
       </aside>
     </main>
+
+    <!-- Mobile Sticky Bottom Quick-Add Bar (shown <= 640px when video loaded) -->
+    <div id="mobile-add-bar" class="mobile-add-bar only-loaded">
+      <button id="btn-mobile-quick-note" class="mobile-quick-trigger" type="button">
+        <span class="stamp-dot"></span>
+        <span id="mobile-quick-label">Add note at 0:00.00…</span>
+      </button>
+      <button id="btn-mobile-quick-draw" class="btn btn-secondary btn-sm" type="button" aria-label="Draw on current frame">Draw</button>
+    </div>
   </div>
 
   <!-- Full-Window Drag & Drop Overlay -->
@@ -462,7 +502,9 @@
     <div class="modal-card">
       <div class="modal-header">
         <h2 id="export-modal-title" class="modal-title">Export review package</h2>
-        <button id="btn-export-close" class="btn btn-ghost btn-xs modal-close" type="button" aria-label="Close"><svg viewBox="0 0 14 14" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><line x1="3" y1="3" x2="11" y2="11"/><line x1="11" y1="3" x2="3" y2="11"/></svg></button>
+        <button id="btn-export-close" class="btn btn-ghost btn-xs modal-close" type="button" aria-label="Close">
+          <svg viewBox="0 0 14 14" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><line x1="3" y1="3" x2="11" y2="11"/><line x1="11" y1="3" x2="3" y2="11"/></svg>
+        </button>
       </div>
 
       <div class="modal-body">
@@ -475,12 +517,12 @@
           <div class="field-label">Notes to include</div>
           <div class="option-grid" role="radiogroup" aria-label="Notes scope">
             <label class="radio-card">
-              <input type="radio" name="export-scope" value="all" checked>
+              <input class="studio-radio" type="radio" name="export-scope" value="all" checked>
               <span class="radio-label">All notes</span>
               <span id="export-all-count" class="radio-count">0</span>
             </label>
             <label class="radio-card">
-              <input type="radio" name="export-scope" value="open">
+              <input class="studio-radio" type="radio" name="export-scope" value="open">
               <span class="radio-label">Open only</span>
               <span id="export-open-count" class="radio-count">0</span>
             </label>
@@ -489,34 +531,81 @@
 
         <div id="export-breakdown" class="export-breakdown"></div>
 
+        <!-- Clean 3-Preset Selector -->
         <div class="field-block">
-          <div class="field-label">Frame screenshots</div>
-          <div class="radio-stack" role="radiogroup" aria-label="Screenshot mode">
-            <label class="radio-row">
-              <input type="radio" name="export-shots" value="all" checked>
-              <span>Every note (clean frame + annotated frame when drawn + range end)</span>
+          <div class="field-label">Package preset</div>
+          <div class="preset-grid" role="radiogroup" aria-label="Export preset">
+            <label class="preset-card">
+              <input class="studio-radio" type="radio" name="export-preset" value="full" checked>
+              <div class="preset-copy">
+                <span class="preset-title">Full review ZIP</span>
+                <span class="preset-sub">All frames + reports + HTML</span>
+              </div>
             </label>
-            <label class="radio-row">
-              <input type="radio" name="export-shots" value="drawn">
-              <span>Drawn frames only (clean + annotated pair for frames with markup)</span>
+            <label class="preset-card">
+              <input class="studio-radio" type="radio" name="export-preset" value="visual">
+              <div class="preset-copy">
+                <span class="preset-title">Quick visual share</span>
+                <span class="preset-sub">Drawn frames + HTML + MD</span>
+              </div>
             </label>
-            <label class="radio-row">
-              <input type="radio" name="export-shots" value="none">
-              <span>Reports only (no screenshots)</span>
+            <label class="preset-card">
+              <input class="studio-radio" type="radio" name="export-preset" value="brief">
+              <div class="preset-copy">
+                <span class="preset-title">AI / text brief</span>
+                <span class="preset-sub">Drawn frames + MD + JSON</span>
+              </div>
             </label>
           </div>
         </div>
 
-        <div class="field-block">
-          <div class="field-label">Included files</div>
-          <div class="check-row">
-            <label class="check-item"><input id="chk-export-md" type="checkbox" checked><span>feedback.md</span></label>
-            <label class="check-item"><input id="chk-export-txt" type="checkbox" checked><span>feedback.txt</span></label>
-            <label class="check-item"><input id="chk-export-html" type="checkbox" checked><span>review.html</span></label>
-            <label class="check-item"><input id="chk-export-json" type="checkbox" checked><span>session.json</span></label>
+        <!-- Expandable Custom File & NLE Marker Options -->
+        <div class="customize-section">
+          <button id="btn-export-customize" class="customize-toggle" type="button" aria-expanded="false" aria-controls="export-customize-body">
+            <svg class="customize-chev" viewBox="0 0 12 12" width="10" height="10" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <polyline points="4 2.5 8 6 4 9.5"/>
+            </svg>
+            <span>Customize screenshots, NLE markers &amp; files</span>
+          </button>
+
+          <div id="export-customize-body" class="customize-body hidden">
+            <div class="field-block">
+              <div class="field-label">Frame screenshots</div>
+              <div class="radio-stack" role="radiogroup" aria-label="Screenshot mode">
+                <label class="radio-row">
+                  <input class="studio-radio" type="radio" name="export-shots" value="all" checked>
+                  <span>Every note (clean + annotated when drawn + range end)</span>
+                </label>
+                <label class="radio-row">
+                  <input class="studio-radio" type="radio" name="export-shots" value="drawn">
+                  <span>Drawn frames only (clean + annotated pair)</span>
+                </label>
+                <label class="radio-row">
+                  <input class="studio-radio" type="radio" name="export-shots" value="none">
+                  <span>Reports only (no screenshots)</span>
+                </label>
+              </div>
+              <label class="check-item check-item-plain">
+                <input id="chk-export-fullres" class="studio-check" type="checkbox">
+                <span>Export full native resolution (default caps at 1920px edge for faster ZIPs)</span>
+              </label>
+            </div>
+
+            <div class="field-block">
+              <div class="field-label">Included files</div>
+              <div class="check-grid">
+                <label class="check-item"><input id="chk-export-md" class="studio-check" type="checkbox" checked><span>feedback.md</span></label>
+                <label class="check-item"><input id="chk-export-txt" class="studio-check" type="checkbox" checked><span>feedback.txt</span></label>
+                <label class="check-item"><input id="chk-export-html" class="studio-check" type="checkbox" checked><span>review.html</span></label>
+                <label class="check-item"><input id="chk-export-json" class="studio-check" type="checkbox" checked><span>session.json</span></label>
+                <label class="check-item"><input id="chk-export-edl" class="studio-check" type="checkbox"><span>markers.edl (Resolve)</span></label>
+                <label class="check-item"><input id="chk-export-csv" class="studio-check" type="checkbox"><span>markers.csv (NLE)</span></label>
+              </div>
+            </div>
           </div>
-          <div id="export-package-summary" class="package-summary"></div>
         </div>
+
+        <div id="export-package-summary" class="package-summary"></div>
 
         <div id="export-progress" class="export-progress hidden">
           <div class="progress-track"><div id="export-progress-fill" class="progress-fill"></div></div>
@@ -544,30 +633,51 @@
     <div class="modal-card modal-card-narrow">
       <div class="modal-header">
         <h2 id="import-conflict-title" class="modal-title">Import session notes</h2>
-        <button id="btn-conflict-close" class="btn btn-ghost btn-xs modal-close" type="button" aria-label="Close"><svg viewBox="0 0 14 14" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><line x1="3" y1="3" x2="11" y2="11"/><line x1="11" y1="3" x2="3" y2="11"/></svg></button>
+        <button id="btn-conflict-close" class="btn btn-ghost btn-xs modal-close" type="button" aria-label="Close">
+          <svg viewBox="0 0 14 14" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><line x1="3" y1="3" x2="11" y2="11"/><line x1="11" y1="3" x2="3" y2="11"/></svg>
+        </button>
       </div>
       <div class="modal-body">
         <p id="import-conflict-msg" class="modal-prose"></p>
         <div class="modal-footer">
           <button id="btn-conflict-cancel" class="btn btn-ghost btn-sm" type="button">Cancel</button>
           <button id="btn-conflict-merge" class="btn btn-secondary btn-sm" type="button">Merge notes</button>
-          <button id="btn-conflict-replace" class="btn btn-primary btn-sm" type="button">Replace existing</button>
+          <button id="btn-conflict-replace" class="btn btn-bone btn-sm" type="button">Replace existing</button>
         </div>
       </div>
     </div>
   </div>
 
-  <!-- Frame Lightbox Modal -->
-  <div id="lightbox-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="lightbox-title">
-    <div class="modal-card modal-card-lightbox">
-      <div class="modal-header">
-        <h2 id="lightbox-title" class="modal-title">Frame preview</h2>
-        <button id="btn-lightbox-close" class="btn btn-ghost btn-xs modal-close" type="button" aria-label="Close"><svg viewBox="0 0 14 14" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><line x1="3" y1="3" x2="11" y2="11"/><line x1="11" y1="3" x2="3" y2="11"/></svg></button>
-      </div>
-      <div class="modal-body lightbox-body">
-        <div class="lightbox-stage">
-          <img id="lightbox-img" class="lightbox-img" alt="Captured video frame">
+  <!-- Cinema Frame Lightbox Modal (edge-to-edge, prev/next, clean/annotated toggle) -->
+  <div id="lightbox-modal" class="modal-backdrop modal-backdrop-cinema hidden" role="dialog" aria-modal="true" aria-labelledby="lightbox-title">
+    <div id="lightbox-shell" class="lightbox-shell" tabindex="-1">
+      <div class="lightbox-topbar">
+        <div class="lightbox-title-group">
+          <span id="lightbox-dot" class="meta-dot"></span>
+          <h2 id="lightbox-title" class="lightbox-title">Frame preview</h2>
+          <span id="lightbox-index" class="lightbox-index"></span>
         </div>
+        <div class="lightbox-controls">
+          <button id="btn-lightbox-toggle-annot" class="btn btn-xs btn-secondary hidden" type="button">Show clean</button>
+          <div class="lightbox-nav">
+            <button id="btn-lightbox-prev" class="btn btn-ghost btn-xs btn-icon" type="button" title="Previous note (Left)" aria-label="Previous note">
+              <svg viewBox="0 0 14 14" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><polyline points="8.5 3 4.5 7 8.5 11"/></svg>
+            </button>
+            <button id="btn-lightbox-next" class="btn btn-ghost btn-xs btn-icon" type="button" title="Next note (Right)" aria-label="Next note">
+              <svg viewBox="0 0 14 14" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><polyline points="5.5 3 9.5 7 5.5 11"/></svg>
+            </button>
+          </div>
+          <button id="btn-lightbox-close" class="btn btn-ghost btn-xs modal-close" type="button" aria-label="Close">
+            <svg viewBox="0 0 14 14" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><line x1="3" y1="3" x2="11" y2="11"/><line x1="11" y1="3" x2="3" y2="11"/></svg>
+          </button>
+        </div>
+      </div>
+
+      <div class="lightbox-stage">
+        <img id="lightbox-img" class="lightbox-img" alt="Captured video frame">
+      </div>
+
+      <div class="lightbox-footer">
         <p id="lightbox-caption" class="lightbox-caption"></p>
       </div>
     </div>
@@ -578,19 +688,25 @@
     <div class="modal-card modal-card-wide">
       <div class="modal-header">
         <h2 id="shortcuts-title" class="modal-title">Keyboard shortcuts</h2>
-        <button id="btn-shortcuts-close" class="btn btn-ghost btn-xs modal-close" type="button" aria-label="Close"><svg viewBox="0 0 14 14" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><line x1="3" y1="3" x2="11" y2="11"/><line x1="11" y1="3" x2="3" y2="11"/></svg></button>
+        <button id="btn-shortcuts-close" class="btn btn-ghost btn-xs modal-close" type="button" aria-label="Close">
+          <svg viewBox="0 0 14 14" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><line x1="3" y1="3" x2="11" y2="11"/><line x1="11" y1="3" x2="3" y2="11"/></svg>
+        </button>
       </div>
       <div class="modal-body shortcuts-grid">
         <div class="shortcut-section">
           <h3>Playback and timeline</h3>
           <dl class="shortcut-list">
             <div><dt><kbd>Space</kbd> / <kbd>K</kbd></dt><dd>Play or pause</dd></div>
+            <div><dt><kbd>Shift</kbd>+<kbd>Space</kbd></dt><dd>Play active note context</dd></div>
             <div><dt><kbd>J</kbd> / <kbd>L</kbd></dt><dd>Shuttle reverse or forward</dd></div>
             <div><dt><kbd>←</kbd> / <kbd>→</kbd></dt><dd>Step 1 frame</dd></div>
             <div><dt><kbd>Shift</kbd>+<kbd>←</kbd> / <kbd>→</kbd></dt><dd>Step 10 frames</dd></div>
             <div><dt><kbd>Alt</kbd>+<kbd>←</kbd> / <kbd>→</kbd></dt><dd>Jump 5 seconds</dd></div>
+            <div><dt><kbd>G</kbd></dt><dd>Jump to timecode or frame</dd></div>
             <div><dt><kbd>I</kbd> / <kbd>O</kbd> / <kbd>X</kbd></dt><dd>Set In / Out / Clear range</dd></div>
+            <div><dt><kbd>Shift</kbd>+<kbd>L</kbd></dt><dd>Loop In/Out range</dd></div>
             <div><dt><kbd>Shift</kbd>+Drag</dt><dd>Paint range on timeline</dd></div>
+            <div><dt><kbd>+</kbd> / <kbd>-</kbd> / <kbd>0</kbd></dt><dd>Zoom timeline in / out / fit</dd></div>
             <div><dt><kbd>M</kbd> / <kbd>F</kbd> / <kbd>\</kbd></dt><dd>Mute / Fullscreen / Hide sidebar</dd></div>
           </dl>
         </div>
@@ -598,7 +714,7 @@
           <h3>Notes and drawing</h3>
           <dl class="shortcut-list">
             <div><dt><kbd>C</kbd></dt><dd>Pause, pin frame, and write note</dd></div>
-            <div><dt><kbd>Ctrl</kbd>+<kbd>Enter</kbd></dt><dd>Add note (Shift resumes play)</dd></div>
+            <div><dt id="sc-submit-keys"><kbd>Enter</kbd></dt><dd id="sc-submit-desc">Add note (Shift+Enter new line)</dd></div>
             <div><dt><kbd>↑</kbd> / <kbd>↓</kbd></dt><dd>Previous or next note</dd></div>
             <div><dt id="sc-type-keys"><kbd>1</kbd> / <kbd>2</kbd></dt><dd id="sc-type-desc">Change / Praise (Alt+1–2 while typing)</dd></div>
             <div><dt><kbd>D</kbd></dt><dd>Toggle frame drawing mode</dd></div>

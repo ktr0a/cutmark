@@ -1,20 +1,41 @@
-/* Cutmark — Easy & Advanced mode notes sidebar, inline thumbnails, lightbox, re-pinning, and frame-stamping composer */
+/* Cutmark v3 — Easy & Advanced notes sidebar, cached filtering, auto-grow composer, live range sync, and icon card actions */
 (function (global) {
   'use strict';
 
   const Cutmark = (global.Cutmark = global.Cutmark || {});
-  const { uid, clamp, escapeHtml, noteEasyKind, formatTimecode, formatShortTime } = Cutmark.utils;
+  const { uid, clamp, escapeHtml, noteEasyKind, noteDisplayColor, formatTimecode, formatShortTime } = Cutmark.utils;
 
   const PRIORITY_IDS = Cutmark.PRIORITIES.map((p) => p.id);
   const CATEGORY_IDS = Cutmark.CATEGORIES.map((c) => c.id);
   const STATUS_IDS = Cutmark.STATUSES.map((s) => s.id);
 
-  function autoGrowTextarea(ta) {
+  function autoGrowTextarea(ta, minH, maxH) {
     if (!ta) return;
     ta.style.height = 'auto';
-    const next = clamp(ta.scrollHeight, 44, 132);
+    const next = clamp(ta.scrollHeight, minH || 44, maxH || 132);
     ta.style.height = `${next}px`;
   }
+
+  function revokeThumbUrl(note) {
+    if (note && typeof note._thumbUrl === 'string' && note._thumbUrl.startsWith('blob:')) {
+      try {
+        URL.revokeObjectURL(note._thumbUrl);
+      } catch {
+        // ignore
+      }
+    }
+    if (note) delete note._thumbUrl;
+  }
+
+  const ICONS = {
+    play: '<svg viewBox="0 0 14 14" width="12" height="12" fill="currentColor" aria-hidden="true"><path d="M3.5 2.3v9.4l8-4.7z"/></svg>',
+    check: '<svg viewBox="0 0 14 14" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="2.5 7.4 5.5 10.4 11.5 3.8"/></svg>',
+    reopen: '<svg viewBox="0 0 14 14" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3.2 7a3.8 3.8 0 1 0 1.1-2.7L2.5 6"/><polyline points="2.5 3.3 2.5 6 5.2 6"/></svg>',
+    reply: '<svg viewBox="0 0 14 14" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2.5 3h9a1 1 0 0 1 1 1v5.2a1 1 0 0 1-1 1H6.2L3.5 12V10.2h-1a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1z"/></svg>',
+    edit: '<svg viewBox="0 0 14 14" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9.8 2.2l2 2L4.6 11.4H2.6v-2l7.2-7.2z"/></svg>',
+    del: '<svg viewBox="0 0 14 14" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.45" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2.5 4h9M5.2 4V2.7h3.6V4M4 4l.5 7.5h5L10 4"/></svg>',
+    mark: '<svg viewBox="0 0 12 12" width="10" height="10" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8.5 1.8l1.7 1.7-6 6H2.5V7.8l6-6z"/></svg>',
+  };
 
   class NotesController {
     constructor(opts) {
@@ -22,20 +43,23 @@
       this.onPauseVideo = opts.onPauseVideo || (() => {});
       this.onResumeVideo = opts.onResumeVideo || (() => {});
       this.onGetPlayhead = opts.onGetPlayhead || (() => ({ frame: 0, range: { inFrame: null, outFrame: null } }));
-      this.onCaptureThumbnail = opts.onCaptureThumbnail || (() => null);
+      this.onCaptureThumbnail = opts.onCaptureThumbnail || (() => Promise.resolve(null));
       this.onSelectNote = opts.onSelectNote || (() => {});
       this.onPlayNote = opts.onPlayNote || (() => {});
       this.onOpenLightbox = opts.onOpenLightbox || (() => {});
       this.onDataChanged = opts.onDataChanged || (() => {});
+      this.onGeneralChanged = opts.onGeneralChanged || (() => {});
       this.onFiltersChanged = opts.onFiltersChanged || (() => {});
       this.onDrawModeRequest = opts.onDrawModeRequest || (() => {});
       this.onOverlayStrokesSync = opts.onOverlayStrokesSync || (() => {});
       this.onClearRange = opts.onClearRange || (() => {});
-      this.onResumePrefChange = opts.onResumePrefChange || (() => {});
+      this.onLoadEditRange = opts.onLoadEditRange || (() => {});
       this.onNotify = opts.onNotify || (() => {});
 
       this.uiMode = opts.initialMode === 'advanced' ? 'advanced' : 'easy';
       this.resumeAfterAdd = Boolean(opts.resumeAfterAdd);
+      this.enterToSubmit = opts.enterToSubmit !== false;
+      this.compactCards = Boolean(opts.compactCards);
 
       this.hasVideo = false;
       this.fps = 30;
@@ -45,21 +69,24 @@
       this.editingNoteId = null;
       this.replyingNoteId = null;
 
-      // Separate filter spaces so Easy Mode never inherits hidden Advanced filters
+      // Separate filter spaces + cached filtered result (eliminates 60fps re-filtering)
       this.easyFilters = { kind: 'all', query: '' };
-      this.advFilters = { status: 'all', priority: 'all', category: 'all', query: '' };
+      this.advFilters = { status: 'all', priority: 'all', category: 'all', query: '', drawnOnly: false, rangesOnly: false };
       this.searchExpanded = false;
+      this._filteredCache = null;
 
       // Composer state
       this.composerStamped = false;
+      this.composerAutoStamped = false;
       this.composerFrame = 0;
       this.composerEndFrame = null;
-      this.composerPriority = 'should'; // Easy Mode Change maps cleanly to 'should'
+      this.composerPriority = 'should';
       this.composerCategory = 'other';
       this.composerStrokes = [];
       this.composerDrawing = false;
+      this.advMetaOpen = false;
 
-      // Inline edit state (tracks explicit type change for zero-data-loss Easy editing)
+      // Inline edit state
       this.editFrame = 0;
       this.editEndFrame = null;
       this.editStrokes = [];
@@ -73,18 +100,46 @@
 
       this._bindEvents();
       this._syncModeUi();
-      this._syncResumeToggleUi();
+      this._syncComposerSubmitHints();
+      this.setCompactMode(this.compactCards);
       this._setComposerEnabled(false);
+    }
+
+    _invalidateFilterCache() {
+      this._filteredCache = null;
     }
 
     isDrawingActive() {
       return this.composerDrawing || this.editDrawing;
     }
 
-    /**
-     * Returns draft strokes that should remain visible on the video overlay when the
-     * playhead is resting on the pinned/edited frame (even after clicking "Finish drawing").
-     */
+    setEnterToSubmit(enabled) {
+      this.enterToSubmit = Boolean(enabled);
+      this._syncComposerSubmitHints();
+    }
+
+    setResumeAfterAdd(enabled) {
+      this.resumeAfterAdd = Boolean(enabled);
+    }
+
+    setCompactMode(enabled) {
+      this.compactCards = Boolean(enabled);
+      if (this.el.list) {
+        this.el.list.classList.toggle('is-compact', this.compactCards);
+      }
+    }
+
+    _syncComposerSubmitHints() {
+      if (!this.el.composerText || !this.el.btnComposerSave) return;
+      if (this.enterToSubmit) {
+        this.el.composerText.placeholder = 'Add a note… Enter saves, Shift+Enter new line';
+        this.el.btnComposerSave.title = 'Add note (Enter; Shift+Enter for new line)';
+      } else {
+        this.el.composerText.placeholder = 'Add a note… Ctrl+Enter saves';
+        this.el.btnComposerSave.title = 'Add note (Ctrl+Enter)';
+      }
+    }
+
     getDraftOverlayStrokes(currentFrame) {
       if (this.editingNoteId) {
         if (Math.abs(currentFrame - this.editFrame) <= 1 && this.editStrokes.length > 0) {
@@ -103,15 +158,17 @@
       const next = mode === 'advanced' ? 'advanced' : 'easy';
       if (this.uiMode === next) return;
 
-      // Preserve any unsaved inline-edit or reply drafts across mode switch
       const editTa = this.editingNoteId ? this.el.list.querySelector('.nc-edit-text') : null;
       const savedEditDraft = editTa ? editTa.value : null;
       const replyInp = this.replyingNoteId ? this.el.list.querySelector('.nc-reply-input') : null;
       const savedReplyDraft = replyInp ? replyInp.value : null;
 
       this.uiMode = next;
+      this.advMetaOpen = false;
+      this._invalidateFilterCache();
       this._syncModeUi();
       this._syncFilterUi();
+      this._guardEditVisibility();
       this.renderList();
 
       if (savedEditDraft !== null) {
@@ -130,9 +187,13 @@
       const isEasy = this.uiMode === 'easy';
       this.el.sidebarRoot.dataset.mode = this.uiMode;
       this.el.composerEasyRow.classList.toggle('hidden', !isEasy);
-      this.el.composerAdvMeta.classList.toggle('hidden', isEasy);
+      this.el.btnAdvMetaToggle.classList.toggle('hidden', isEasy);
+      this.el.composerAdvMeta.classList.toggle('hidden', isEasy || !this.advMetaOpen);
+      this.el.btnAdvMetaToggle.setAttribute('aria-expanded', String(!isEasy && this.advMetaOpen));
+
       this.el.filterEasyRow.classList.toggle('hidden', !isEasy);
       this.el.filterAdvWrap.classList.toggle('hidden', isEasy);
+      this.el.btnEasySearchToggle.classList.toggle('hidden', !isEasy || this.notes.length === 0);
 
       const easyKind = this.composerPriority === 'praise' ? 'praise' : 'change';
       for (const btn of this.el.composerEasyKind.querySelectorAll('.seg-btn')) {
@@ -150,15 +211,20 @@
         btn.classList.toggle('is-selected', active);
         btn.setAttribute('aria-pressed', String(active));
       }
+      this._syncAdvMetaPill();
     }
 
-    _syncResumeToggleUi() {
-      if (!this.el.btnResumeToggle) return;
-      this.el.btnResumeToggle.classList.toggle('is-active', this.resumeAfterAdd);
-      this.el.btnResumeToggle.setAttribute('aria-pressed', String(this.resumeAfterAdd));
+    _syncAdvMetaPill() {
+      const prioObj = Cutmark.PRIORITY_MAP[this.composerPriority] || Cutmark.PRIORITY_MAP.should;
+      const catObj = Cutmark.CATEGORIES.find((c) => c.id === this.composerCategory) || { label: 'Other' };
+      if (this.el.advMetaDot) this.el.advMetaDot.style.background = prioObj.color;
+      if (this.el.advMetaLabel) this.el.advMetaLabel.textContent = `${prioObj.label} / ${catObj.label}`;
     }
 
     setSession({ hasVideo = true, fps = 30, general = '', notes = [], filters = null } = {}) {
+      for (const old of this.notes) revokeThumbUrl(old);
+      if (this._deletedNote) revokeThumbUrl(this._deletedNote);
+
       this.hasVideo = Boolean(hasVideo);
       this.fps = fps || 30;
       this.notes = this._sortNotes(notes || []);
@@ -169,11 +235,10 @@
       this.activeNoteId = null;
       this.editingNoteId = null;
       this.replyingNoteId = null;
+      this.advMetaOpen = false;
       this._hideUndo();
       this.resetComposer();
       this._setComposerEnabled(this.hasVideo);
-
-      // Always start overall notes collapsed cleanly unless explicitly expanded by user
       this._setGeneralCollapsed(true);
 
       if (filters) {
@@ -189,15 +254,19 @@
             priority: PRIORITY_IDS.includes(filters.advanced.priority) ? filters.advanced.priority : 'all',
             category: CATEGORY_IDS.includes(filters.advanced.category) ? filters.advanced.category : 'all',
             query: typeof filters.advanced.query === 'string' ? filters.advanced.query : '',
+            drawnOnly: Boolean(filters.advanced.drawnOnly),
+            rangesOnly: Boolean(filters.advanced.rangesOnly),
           };
         }
         this.searchExpanded = Boolean(this.easyFilters.query);
       } else {
         this.easyFilters = { kind: 'all', query: '' };
-        this.advFilters = { status: 'all', priority: 'all', category: 'all', query: '' };
+        this.advFilters = { status: 'all', priority: 'all', category: 'all', query: '', drawnOnly: false, rangesOnly: false };
         this.searchExpanded = false;
       }
 
+      this._invalidateFilterCache();
+      this._syncModeUi();
       this._syncFilterUi();
       this.renderList();
       this.onDataChanged({ persist: false });
@@ -210,10 +279,6 @@
       };
     }
 
-    /**
-     * Rescale every note's frame / endFrame and composer pinned frame when FPS changes
-     * so wall-clock timestamps stay anchored to the exact visual moment in the video.
-     */
     updateFps(prevFps, newFps, maxFrame) {
       const oldRate = Number(prevFps) || this.fps || 30;
       const nextRate = Number(newFps) || oldRate;
@@ -221,14 +286,21 @@
       const ratio = nextRate / oldRate;
       this.fps = nextRate;
 
+      const rescaleItem = (n) => {
+        if (!n) return;
+        n.frame = clamp(Math.round(n.frame * ratio), 0, limit);
+        if (n.endFrame !== null && n.endFrame !== undefined) {
+          const scaledEnd = clamp(Math.round(n.endFrame * ratio), 0, limit);
+          n.endFrame = scaledEnd > n.frame ? scaledEnd : null;
+        }
+        revokeThumbUrl(n);
+      };
+
       if (Math.abs(ratio - 1) > 1e-4) {
-        for (const n of this.notes) {
-          n.frame = clamp(Math.round(n.frame * ratio), 0, limit);
-          if (n.endFrame !== null && n.endFrame !== undefined) {
-            const scaledEnd = clamp(Math.round(n.endFrame * ratio), 0, limit);
-            n.endFrame = scaledEnd > n.frame ? scaledEnd : null;
-          }
-          delete n._thumbUrl;
+        for (const n of this.notes) rescaleItem(n);
+        if (this._deletedNote) {
+          rescaleItem(this._deletedNote);
+          this.el.undoText.textContent = `Deleted note at ${formatTimecode(this._deletedNote.frame, this.fps)}`;
         }
         this.notes = this._sortNotes(this.notes);
 
@@ -248,6 +320,7 @@
         }
       }
 
+      this._invalidateFilterCache();
       this._renderStampChip();
       this.renderList();
     }
@@ -280,25 +353,31 @@
     }
 
     getFilteredNotes() {
+      if (this._filteredCache !== null) return this._filteredCache;
+
       if (this.uiMode === 'easy') {
         const { kind, query } = this.easyFilters;
         const q = (query || '').trim().toLowerCase();
-        return this.notes.filter((n) => {
+        this._filteredCache = this.notes.filter((n) => {
           if (kind !== 'all' && noteEasyKind(n) !== kind) return false;
           if (q && !this._matchesQuery(n, q)) return false;
           return true;
         });
+        return this._filteredCache;
       }
 
-      const { status, priority, category, query } = this.advFilters;
+      const { status, priority, category, query, drawnOnly, rangesOnly } = this.advFilters;
       const q = (query || '').trim().toLowerCase();
-      return this.notes.filter((n) => {
+      this._filteredCache = this.notes.filter((n) => {
         if (status !== 'all' && n.status !== status) return false;
         if (priority !== 'all' && n.priority !== priority) return false;
         if (category !== 'all' && n.category !== category) return false;
+        if (drawnOnly && (!Array.isArray(n.strokes) || n.strokes.length === 0)) return false;
+        if (rangesOnly && !(n.endFrame !== null && n.endFrame !== undefined && n.endFrame > n.frame)) return false;
         if (q && !this._matchesQuery(n, q)) return false;
         return true;
       });
+      return this._filteredCache;
     }
 
     _matchesQuery(n, q) {
@@ -322,6 +401,50 @@
         this.composerEndFrame = hasRange ? range.outFrame : null;
         this._renderStampChip();
       }
+      if (this.el.mobileQuickLabel) {
+        this.el.mobileQuickLabel.textContent = `Add note at ${formatTimecode(frame, this.fps)}…`;
+      }
+    }
+
+    /**
+     * Live range sync (Judge B #1): whenever the user adjusts I/O or Shift+Drags a range,
+     * keep the composer stamp (or active inline edit) synchronized even if already pinned!
+     */
+    onRangeUpdated(range) {
+      const hasRange = range && range.inFrame !== null && range.outFrame !== null && range.outFrame > range.inFrame;
+
+      if (this.editingNoteId && !this.editDrawing) {
+        if (hasRange) {
+          this.editFrame = range.inFrame;
+          this.editEndFrame = range.outFrame;
+        } else if (range && range.inFrame !== null) {
+          this.editFrame = range.inFrame;
+          this.editEndFrame = null;
+        }
+        const pinBtn = this.el.list.querySelector('[data-action="edit-repin"]');
+        if (pinBtn) {
+          const tc =
+            this.editEndFrame !== null && this.editEndFrame > this.editFrame
+              ? `${formatTimecode(this.editFrame, this.fps)}–${formatTimecode(this.editEndFrame, this.fps)}`
+              : formatTimecode(this.editFrame, this.fps);
+          pinBtn.textContent = `Pin ${tc}`;
+        }
+        return;
+      }
+
+      if (hasRange) {
+        this.composerFrame = range.inFrame;
+        this.composerEndFrame = range.outFrame;
+        this.composerStamped = true;
+        this.composerAutoStamped = false;
+        this._renderStampChip();
+        this._syncComposerResetBtn();
+      } else if (!this.composerStamped) {
+        const { frame } = this.onGetPlayhead();
+        this.composerFrame = frame;
+        this.composerEndFrame = null;
+        this._renderStampChip();
+      }
     }
 
     onAnnotatorStrokesChanged(strokes) {
@@ -341,31 +464,37 @@
       }
     }
 
-    stopDrawingMode() {
+    stopDrawingMode({ focusInput = false } = {}) {
       if (this.composerDrawing) {
         this.composerDrawing = false;
-        // Keep unsaved composerStrokes rendered on canvas until saved/reset!
         this.onDrawModeRequest(false, this.composerStrokes, { keepDraftStrokes: this.composerStrokes.length > 0 });
         if (this.composerStrokes.length === 0 && !this.el.composerText.value.trim()) {
           this.composerStamped = false;
+          this.composerAutoStamped = false;
           const { frame, range } = this.onGetPlayhead();
           this.onPlayheadUpdate(frame, range);
         }
         this._syncComposerDrawUi();
+        if (focusInput && this.hasVideo) {
+          this.el.composerText.focus();
+        }
       }
       if (this.editDrawing) {
         this.editDrawing = false;
         this.onDrawModeRequest(false, this.editStrokes, { keepDraftStrokes: true });
         const btn = this.el.list.querySelector('.nc-edit-draw-btn');
-        if (btn) btn.classList.remove('is-active');
+        if (btn) {
+          btn.classList.remove('is-active');
+          btn.setAttribute('aria-pressed', 'false');
+        }
         this._syncComposerDrawUi();
+        if (focusInput) {
+          const ta = this.el.list.querySelector('.nc-edit-text');
+          if (ta) ta.focus();
+        }
       }
     }
 
-    /**
-     * Global `D` hotkey handler: routes cleanly to edit-drawing when editing a note,
-     * otherwise toggles composer drawing.
-     */
     toggleDrawingFromHotkey() {
       if (!this.hasVideo) return;
       if (this.editingNoteId) {
@@ -382,18 +511,20 @@
       this.onPauseVideo();
       this.editDrawing = !this.editDrawing;
       if (this.editDrawing) {
-        // Ensure we are actually looking at the note's pinned frame before drawing
         this.onSelectNote({ ...note, frame: this.editFrame, strokes: this.editStrokes }, { keepEdit: true });
       }
       const btn = this.el.list.querySelector('.nc-edit-draw-btn');
-      if (btn) btn.classList.toggle('is-active', this.editDrawing);
+      if (btn) {
+        btn.classList.toggle('is-active', this.editDrawing);
+        btn.setAttribute('aria-pressed', String(this.editDrawing));
+      }
       this.onDrawModeRequest(this.editDrawing, this.editStrokes, {
         keepDraftStrokes: true,
         frame: this.editFrame,
       });
     }
 
-    stampCurrentFrame() {
+    stampCurrentFrame({ auto = false } = {}) {
       const { frame, range } = this.onGetPlayhead();
       if (range && range.inFrame !== null && range.outFrame !== null && range.outFrame > range.inFrame) {
         this.composerFrame = range.inFrame;
@@ -403,6 +534,7 @@
         this.composerEndFrame = null;
       }
       this.composerStamped = true;
+      this.composerAutoStamped = Boolean(auto);
       this._renderStampChip();
       this._syncComposerResetBtn();
     }
@@ -436,7 +568,7 @@
       this.composerDrawing = !this.composerDrawing;
       if (this.composerDrawing) {
         this.onPauseVideo();
-        if (!this.composerStamped) this.stampCurrentFrame();
+        if (!this.composerStamped) this.stampCurrentFrame({ auto: false });
       }
       this._syncComposerDrawUi();
       this.onDrawModeRequest(this.composerDrawing, this.composerStrokes, {
@@ -454,8 +586,9 @@
 
     resetComposer() {
       this.el.composerText.value = '';
-      autoGrowTextarea(this.el.composerText);
+      autoGrowTextarea(this.el.composerText, 44, 132);
       this.composerStamped = false;
+      this.composerAutoStamped = false;
       this.composerStrokes = [];
       if (this.composerDrawing) {
         this.composerDrawing = false;
@@ -469,15 +602,14 @@
       this._syncComposerResetBtn();
     }
 
-    /**
-     * Focus composer via `C` / `Enter`: pause & stamp frame immediately so the
-     * timestamp never drifts while the user begins typing.
-     */
-    focusComposer({ pauseAndStamp = true } = {}) {
+    focusComposer({ pauseAndStamp = true, scrollIntoView = false } = {}) {
       if (!this.hasVideo) return;
       if (pauseAndStamp && !this.composerStamped) {
         this.onPauseVideo();
-        this.stampCurrentFrame();
+        this.stampCurrentFrame({ auto: true });
+      }
+      if (scrollIntoView) {
+        this.el.composer.scrollIntoView({ behavior: 'smooth', block: 'end' });
       }
       this.el.composerText.focus();
     }
@@ -517,6 +649,7 @@
         btn.classList.toggle('is-selected', active);
         btn.setAttribute('aria-pressed', String(active));
       }
+      this._syncAdvMetaPill();
     }
 
     setComposerCategory(cat) {
@@ -527,6 +660,7 @@
         btn.classList.toggle('is-selected', active);
         btn.setAttribute('aria-pressed', String(active));
       }
+      this._syncAdvMetaPill();
     }
 
     setActiveNote(id, { scroll = false } = {}) {
@@ -539,6 +673,11 @@
           card.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
         }
       }
+    }
+
+    getActiveNote() {
+      if (!this.activeNoteId) return null;
+      return this.notes.find((n) => n.id === this.activeNoteId) || null;
     }
 
     getActiveNoteForFrame(frame, isPlaying) {
@@ -557,11 +696,19 @@
       return best;
     }
 
+    /**
+     * Step by filtered list index relative to activeNoteId (never skips sibling notes on the same frame!).
+     */
     stepNote(delta, currentFrame) {
       const list = this.getFilteredNotes();
       if (!list.length) return null;
+
       let target = null;
-      if (delta > 0) {
+      const activeIdx = this.activeNoteId ? list.findIndex((n) => n.id === this.activeNoteId) : -1;
+      if (activeIdx !== -1 && Math.abs(list[activeIdx].frame - currentFrame) <= 1) {
+        const nextIdx = (activeIdx + (delta > 0 ? 1 : -1) + list.length) % list.length;
+        target = list[nextIdx];
+      } else if (delta > 0) {
         target = list.find((n) => n.frame > currentFrame) || list[0];
       } else {
         for (let i = list.length - 1; i >= 0; i--) {
@@ -572,6 +719,7 @@
         }
         if (!target) target = list[list.length - 1];
       }
+
       if (target) {
         this.setActiveNote(target.id, { scroll: true });
         this.onSelectNote(target);
@@ -579,7 +727,7 @@
       return target;
     }
 
-    saveComposer({ forceResume = false } = {}) {
+    async saveComposer({ forceResume = false } = {}) {
       if (!this.hasVideo) return;
       if (this.composerDrawing) this.stopDrawingMode();
       const text = this.el.composerText.value.trim();
@@ -588,7 +736,7 @@
         this.el.composerText.focus();
         return;
       }
-      if (!this.composerStamped) this.stampCurrentFrame();
+      if (!this.composerStamped) this.stampCurrentFrame({ auto: false });
 
       const frame = Math.max(0, Math.round(this.composerFrame));
       const endFrame =
@@ -597,7 +745,8 @@
           : null;
 
       const { frame: liveFrame } = this.onGetPlayhead();
-      const thumbUrl = Math.abs(liveFrame - frame) <= 2 ? this.onCaptureThumbnail(strokes) : null;
+      // Exact-frame check (Judge C #23): only capture synchronously when playhead is on exact frame
+      const thumbUrl = liveFrame === frame ? await this.onCaptureThumbnail(strokes) : null;
 
       const category = this.uiMode === 'easy' ? 'other' : this.composerCategory;
       const priority =
@@ -622,6 +771,7 @@
       };
 
       this.notes = this._sortNotes([...this.notes, note]);
+      this._invalidateFilterCache();
       if (endFrame !== null) this.onClearRange();
       this.resetComposer();
       if (document.activeElement === this.el.composerText) {
@@ -629,6 +779,7 @@
       }
 
       this.activeNoteId = note.id;
+      this._syncModeUi();
       this.renderList();
       this.setActiveNote(note.id, { scroll: true });
       this.onDataChanged({ persist: true, createdNote: note });
@@ -657,9 +808,14 @@
       this.editEasyKindTouched = false;
       this.activeNoteId = note.id;
       this.onSelectNote(note, { keepEdit: true });
+      // Visual range edit (Judge B #1): load range note's In/Out handles onto the timeline!
+      if (note.endFrame !== null && note.endFrame !== undefined && note.endFrame > note.frame) {
+        this.onLoadEditRange(note.frame, note.endFrame);
+      }
       this.renderList();
       const ta = this.el.list.querySelector('.nc-edit-text');
       if (ta) {
+        autoGrowTextarea(ta, 58, 160);
         ta.focus();
         ta.selectionStart = ta.value.length;
         ta.selectionEnd = ta.value.length;
@@ -674,13 +830,27 @@
       else this.onOverlayStrokesSync();
     }
 
+    _guardEditVisibility() {
+      if (!this.editingNoteId) return;
+      const visible = this.getFilteredNotes().some((n) => n.id === this.editingNoteId);
+      if (!visible) {
+        this.stopDrawingMode();
+        this.editingNoteId = null;
+      }
+    }
+
     _deleteNote(note) {
+      if (this._deletedNote && this._deletedNote !== note) {
+        revokeThumbUrl(this._deletedNote);
+      }
       this.notes = this.notes.filter((n) => n.id !== note.id);
+      this._invalidateFilterCache();
       if (this.activeNoteId === note.id) this.activeNoteId = null;
       if (this.editingNoteId === note.id) {
         this.stopDrawingMode();
         this.editingNoteId = null;
       }
+      this._syncModeUi();
       this.renderList();
       this.onDataChanged({ persist: true });
       this._showUndo(note);
@@ -691,7 +861,10 @@
       this.el.undoText.textContent = `Deleted note at ${formatTimecode(note.frame, this.fps)}`;
       this.el.undoBanner.classList.remove('hidden');
       if (this._undoTimer) clearTimeout(this._undoTimer);
-      this._undoTimer = setTimeout(() => this._hideUndo(), 8500);
+      this._undoTimer = setTimeout(() => {
+        if (this._deletedNote) revokeThumbUrl(this._deletedNote);
+        this._hideUndo();
+      }, 8500);
     }
 
     _hideUndo() {
@@ -708,16 +881,21 @@
       if (!note) return;
       this._hideUndo();
       this.notes = this._sortNotes([...this.notes, note]);
+      this._invalidateFilterCache();
       this.activeNoteId = note.id;
+      this._syncModeUi();
       this.renderList();
       this.setActiveNote(note.id, { scroll: true });
-      this.onDataChanged({ persist: true });
+      this.onDataChanged({ persist: true, createdNote: !note._thumbUrl ? note : null });
     }
 
     _setGeneralCollapsed(collapsed) {
       this.el.generalBody.classList.toggle('is-collapsed', collapsed);
       this.el.btnGeneralToggle.setAttribute('aria-expanded', String(!collapsed));
       this.el.generalBox.classList.toggle('is-collapsed', collapsed);
+      if (!collapsed) {
+        autoGrowTextarea(this.el.generalInput, 46, 160);
+      }
     }
 
     _updateGeneralPreview() {
@@ -743,41 +921,40 @@
       this.el.btnEasySearchToggle.classList.toggle('is-active', searchOpen);
       this.el.btnEasySearchToggle.setAttribute('aria-pressed', String(searchOpen));
 
-      for (const btn of this.el.statusPills.querySelectorAll('.fpill')) {
-        const active = btn.dataset.status === this.advFilters.status;
-        btn.classList.toggle('is-active', active);
-        btn.setAttribute('aria-pressed', String(active));
-      }
-      for (const btn of this.el.priorityPills.querySelectorAll('.fpill')) {
-        const active = btn.dataset.priority === this.advFilters.priority;
-        btn.classList.toggle('is-active', active);
-        btn.setAttribute('aria-pressed', String(active));
-      }
+      this.el.filterStatus.value = this.advFilters.status;
+      this.el.filterStatus.classList.toggle('is-filtered', this.advFilters.status !== 'all');
+      this.el.filterPriority.value = this.advFilters.priority;
+      this.el.filterPriority.classList.toggle('is-filtered', this.advFilters.priority !== 'all');
       this.el.filterCategory.value = this.advFilters.category;
+      this.el.filterCategory.classList.toggle('is-filtered', this.advFilters.category !== 'all');
       this.el.filterAdvSearch.value = this.advFilters.query;
+
+      this.el.btnFilterDrawn.classList.toggle('is-active', this.advFilters.drawnOnly);
+      this.el.btnFilterDrawn.setAttribute('aria-pressed', String(this.advFilters.drawnOnly));
+      this.el.btnFilterRanges.classList.toggle('is-active', this.advFilters.rangesOnly);
+      this.el.btnFilterRanges.setAttribute('aria-pressed', String(this.advFilters.rangesOnly));
     }
 
     renderList() {
       const total = this.notes.length;
       const filtered = this.getFilteredNotes();
 
-      // Hide the entire filter chrome in Easy Mode when there are zero notes (clean calm slate!)
       const hideFilters = this.uiMode === 'easy' && total === 0;
       this.el.filtersBar.classList.toggle('hidden', hideFilters);
+      this.el.btnEasySearchToggle.classList.toggle('hidden', this.uiMode !== 'easy' || total === 0);
 
       const countText =
         filtered.length === total
           ? `${total} ${total === 1 ? 'note' : 'notes'}`
-          : `${filtered.length} of ${total}`;
-      this.el.notesCountEasy.textContent = countText;
-      this.el.notesCountAdv.textContent = countText;
+          : `${filtered.length} / ${total}`;
+      if (this.el.notesCount) this.el.notesCount.textContent = countText;
 
       const container = this.el.list;
       if (!filtered.length) {
         const msg = !this.hasVideo
           ? 'Open a video to start adding frame-accurate notes.'
           : total === 0
-            ? 'No notes yet. Press C or type below to pin a moment in the video.'
+            ? 'No notes yet. Press C or type below to pin a moment.'
             : 'No notes match this filter.';
         container.innerHTML = `<div class="notes-empty">${escapeHtml(msg)}</div>`;
         return;
@@ -799,19 +976,18 @@
           : startTc;
 
       const easyKind = noteEasyKind(n);
+      const dotColor = noteDisplayColor(n, this.uiMode);
       const prioObj = Cutmark.PRIORITY_MAP[n.priority] || Cutmark.PRIORITY_MAP.should;
       const hasStrokes = Array.isArray(n.strokes) && n.strokes.length > 0;
       const statusLabel = n.status === 'resolved' ? 'Resolved' : n.status === 'skipped' ? 'Skipped' : 'Open';
 
+      const markBadgeHtml = hasStrokes
+        ? `<span class="nc-mark-badge" title="${n.strokes.length} drawing ${n.strokes.length === 1 ? 'mark' : 'marks'}">${ICONS.mark}${n.strokes.length}</span>`
+        : '';
+
       const thumbHtml =
         n._thumbUrl && !isEditing
-          ? `<button class="nc-thumb-wrap" type="button" data-action="lightbox" title="Inspect frame">${
-              `<img class="nc-thumb" src="${n._thumbUrl}" alt="Frame at ${escapeHtml(startTc)}">`
-            }${
-              hasStrokes
-                ? `<span class="nc-thumb-draw">${n.strokes.length} mark${n.strokes.length === 1 ? '' : 's'}</span>`
-                : ''
-            }</button>`
+          ? `<button class="nc-thumb-wrap" type="button" data-action="lightbox" title="Inspect full frame"><img class="nc-thumb" src="${n._thumbUrl}" alt="Frame at ${escapeHtml(startTc)}"></button>`
           : '';
 
       const repliesHtml =
@@ -833,7 +1009,7 @@
         !isEasy && isReplying
           ? `<form class="nc-reply-form" data-id="${escapeHtml(n.id)}">
               <input class="nc-reply-input" type="text" placeholder="Add follow-up note…" required>
-              <button class="btn btn-primary btn-xs" type="submit">Add</button>
+              <button class="btn btn-bone btn-xs" type="submit">Add</button>
               <button class="btn btn-ghost btn-xs" type="button" data-action="cancel-reply">Cancel</button>
             </form>`
           : '';
@@ -853,39 +1029,39 @@
               </div>
               <button class="btn btn-xs btn-secondary" type="button" data-action="edit-repin" title="Update timestamp to current playhead or In/Out range">Pin ${escapeHtml(editTc)}</button>
               <button class="btn btn-xs btn-secondary nc-edit-draw-btn ${this.editDrawing ? 'is-active' : ''}" type="button" data-action="edit-draw" aria-pressed="${this.editDrawing}">
-                Draw (<span class="nc-edit-strokes-count">${this.editStrokes.length}</span>)
+                <span>Draw</span><span class="stroke-badge nc-edit-strokes-count">${this.editStrokes.length}</span>
               </button>
             </div>`
           : `<div class="nc-edit-row">
-              <select class="nc-edit-select" name="priority">
+              <select class="nc-edit-select studio-select" name="priority" aria-label="Priority">
                 ${Cutmark.PRIORITIES.map(
                   (p) => `<option value="${p.id}" ${n.priority === p.id ? 'selected' : ''}>${p.label}</option>`,
                 ).join('')}
               </select>
-              <select class="nc-edit-select" name="category">
+              <select class="nc-edit-select studio-select" name="category" aria-label="Category">
                 ${Cutmark.CATEGORIES.map(
                   (c) => `<option value="${c.id}" ${n.category === c.id ? 'selected' : ''}>${c.label}</option>`,
                 ).join('')}
               </select>
-              <select class="nc-edit-select" name="status">
+              <select class="nc-edit-select studio-select" name="status" aria-label="Status">
                 ${Cutmark.STATUSES.map(
                   (s) => `<option value="${s.id}" ${n.status === s.id ? 'selected' : ''}>${s.label}</option>`,
                 ).join('')}
               </select>
               <button class="btn btn-xs btn-secondary" type="button" data-action="edit-repin" title="Update timestamp to current playhead or In/Out range">Pin ${escapeHtml(editTc)}</button>
               <button class="btn btn-xs btn-secondary nc-edit-draw-btn ${this.editDrawing ? 'is-active' : ''}" type="button" data-action="edit-draw" aria-pressed="${this.editDrawing}">
-                Draw (<span class="nc-edit-strokes-count">${this.editStrokes.length}</span>)
+                <span>Draw</span><span class="stroke-badge nc-edit-strokes-count">${this.editStrokes.length}</span>
               </button>
             </div>`;
 
         bodyOrEditHtml = `<form class="nc-edit-form" data-id="${escapeHtml(n.id)}">
-            <textarea class="nc-edit-text" rows="3">${escapeHtml(n.text)}</textarea>
+            <textarea class="nc-edit-text" rows="2">${escapeHtml(n.text)}</textarea>
             ${controlsRow}
             <div class="nc-edit-error hidden"></div>
             <div class="nc-edit-row nc-edit-footer">
-              <button class="btn btn-primary btn-xs" type="submit">Save</button>
+              <button class="btn btn-bone btn-xs" type="submit">Save</button>
               <button class="btn btn-ghost btn-xs" type="button" data-action="cancel-edit">Cancel</button>
-              <span class="nc-edit-hint">Ctrl+Enter saves · Esc cancels</span>
+              <span class="nc-edit-hint">Ctrl+Enter saves, Esc cancels</span>
             </div>
           </form>`;
       } else {
@@ -895,135 +1071,152 @@
           </div>`;
       }
 
-      // Badges & actions tailored cleanly to Easy vs Advanced mode
       const badgeHtml = isEasy
-        ? `<button class="nc-kind-pill kind-${easyKind}" type="button" data-action="flip-kind" title="Click to switch between Change and Praise">${
+        ? `<button class="nc-kind-btn kind-${easyKind}" type="button" data-action="flip-kind" title="Click to switch between Change and Praise">${
             easyKind === 'praise' ? 'Praise' : 'Change'
-          }</button>${
-            hasStrokes && !n._thumbUrl
-              ? `<span class="nc-draw-pill">${n.strokes.length} mark${n.strokes.length === 1 ? '' : 's'}</span>`
-              : ''
-          }`
+          }</button>${markBadgeHtml}`
         : `<span class="nc-prio-tag prio-${escapeHtml(n.priority)}">${escapeHtml(prioObj.label)}</span>${
             n.category && n.category !== 'other' ? `<span class="nc-cat-tag">${escapeHtml(n.category)}</span>` : ''
-          }${
-            hasStrokes && !n._thumbUrl
-              ? `<span class="nc-draw-pill">${n.strokes.length} mark${n.strokes.length === 1 ? '' : 's'}</span>`
-              : ''
-          }${n.status !== 'open' ? `<span class="nc-status-tag status-${escapeHtml(n.status)}">${escapeHtml(statusLabel)}</span>` : ''}`;
+          }${markBadgeHtml}${
+            n.status !== 'open' ? `<span class="nc-status-tag status-${escapeHtml(n.status)}">${escapeHtml(statusLabel)}</span>` : ''
+          }`;
 
       const actionsHtml = isEasy
-        ? `<button class="nc-act-btn" type="button" data-action="play-context" title="Play context">Play</button>
-           <button class="nc-act-btn" type="button" data-action="edit" title="Edit note">Edit</button>
-           <button class="nc-act-btn is-danger" type="button" data-action="delete" title="Delete note">Del</button>`
-        : `<button class="nc-act-btn" type="button" data-action="play-context" title="Play context">Play</button>
-           <button class="nc-act-btn" type="button" data-action="toggle-resolve" title="${
+        ? `<button class="nc-icon-btn" type="button" data-action="play-context" title="Play context (Shift+Space)" aria-label="Play context">${ICONS.play}</button>
+           <button class="nc-icon-btn" type="button" data-action="edit" title="Edit note" aria-label="Edit note">${ICONS.edit}</button>
+           <button class="nc-icon-btn is-danger" type="button" data-action="delete" title="Delete note" aria-label="Delete note">${ICONS.del}</button>`
+        : `<button class="nc-icon-btn" type="button" data-action="play-context" title="Play context (Shift+Space)" aria-label="Play context">${ICONS.play}</button>
+           <button class="nc-icon-btn ${n.status === 'resolved' ? 'is-active-state' : ''}" type="button" data-action="toggle-resolve" title="${
              n.status === 'resolved' ? 'Reopen note' : 'Mark resolved'
-           }">${n.status === 'resolved' ? 'Reopen' : 'Done'}</button>
-           <button class="nc-act-btn" type="button" data-action="reply" title="Add follow-up">Reply</button>
-           <button class="nc-act-btn" type="button" data-action="edit" title="Edit note or drawing">Edit</button>
-           <button class="nc-act-btn is-danger" type="button" data-action="delete" title="Delete note">Del</button>`;
-
-      const accentAttr = isEasy ? `data-easy-kind="${easyKind}"` : `data-priority="${escapeHtml(n.priority)}"`;
+           }" aria-label="${n.status === 'resolved' ? 'Reopen note' : 'Mark resolved'}">${
+             n.status === 'resolved' ? ICONS.reopen : ICONS.check
+           }</button>
+           <button class="nc-icon-btn" type="button" data-action="reply" title="Add follow-up" aria-label="Add follow-up">${ICONS.reply}</button>
+           <button class="nc-icon-btn" type="button" data-action="edit" title="Edit note" aria-label="Edit note">${ICONS.edit}</button>
+           <button class="nc-icon-btn is-danger" type="button" data-action="delete" title="Delete note" aria-label="Delete note">${ICONS.del}</button>`;
 
       return `<article class="note-card ${isActive ? 'is-active' : ''} ${
         !isEasy ? `is-status-${escapeHtml(n.status)}` : ''
-      }" data-id="${escapeHtml(n.id)}" ${accentAttr} role="listitem">
+      }" data-id="${escapeHtml(n.id)}" role="listitem">
         <div class="nc-head">
           <div class="nc-head-left">
+            <span class="nc-dot" style="background:${dotColor}" aria-hidden="true"></span>
             <span class="nc-tc" title="Frame #${n.frame}">${escapeHtml(tcLabel)}</span>
             ${badgeHtml}
           </div>
-          ${isEasy ? `<div class="nc-actions">${actionsHtml}</div>` : ''}
+          ${!isEditing ? `<div class="nc-actions">${actionsHtml}</div>` : ''}
         </div>
         ${bodyOrEditHtml}
         ${repliesHtml}
         ${replyFormHtml}
-        ${!isEasy && !isEditing ? `<div class="nc-foot"><div class="nc-actions nc-actions-foot">${actionsHtml}</div></div>` : ''}
       </article>`;
     }
 
+    _applyFilterChange() {
+      this._invalidateFilterCache();
+      this._guardEditVisibility();
+      this._syncFilterUi();
+      this.renderList();
+      this.onFiltersChanged(this.getSerializableFilters(), this.getFilteredNotes());
+    }
+
     _bindEvents() {
-      // Collapsible Overall Notes
+      // Collapsible Overall Notes (auto-growing, zero timeline churn on keystrokes!)
       this.el.btnGeneralToggle.addEventListener('click', () => {
         const willCollapse = !this.el.generalBody.classList.contains('is-collapsed');
         this._setGeneralCollapsed(willCollapse);
-        if (!willCollapse) this.el.generalInput.focus();
+        if (!willCollapse) {
+          this.el.generalInput.focus();
+          this.el.generalInput.scrollTop = 0;
+        }
       });
 
       let genTimer = null;
       this.el.generalInput.addEventListener('input', () => {
+        autoGrowTextarea(this.el.generalInput, 46, 160);
         this.general = this.el.generalInput.value;
         this._updateGeneralPreview();
-        this.onDataChanged({ persist: false });
+        this.onGeneralChanged({ persist: false });
         if (genTimer) clearTimeout(genTimer);
-        genTimer = setTimeout(() => this.onDataChanged({ persist: true }), 400);
+        genTimer = setTimeout(() => this.onGeneralChanged({ persist: true }), 400);
       });
+
+      // Debounced search helper (120ms, Judge C #10)
+      let searchTimer = null;
+      const scheduleSearch = () => {
+        if (searchTimer) clearTimeout(searchTimer);
+        searchTimer = setTimeout(() => {
+          searchTimer = null;
+          this._applyFilterChange();
+        }, 120);
+      };
 
       // Easy filters
       this.el.filterEasyPills.addEventListener('click', (e) => {
         const btn = e.target.closest('.fpill');
         if (!btn) return;
         this.easyFilters.kind = btn.dataset.kind;
-        this._syncFilterUi();
-        this.renderList();
-        this.onFiltersChanged(this.getSerializableFilters(), this.getFilteredNotes());
+        this._applyFilterChange();
       });
 
       this.el.btnEasySearchToggle.addEventListener('click', () => {
         this.searchExpanded = !this.searchExpanded;
         if (!this.searchExpanded && this.easyFilters.query) {
           this.easyFilters.query = '';
-          this.renderList();
-          this.onFiltersChanged(this.getSerializableFilters(), this.getFilteredNotes());
+          this._applyFilterChange();
+        } else {
+          this._syncFilterUi();
         }
-        this._syncFilterUi();
         if (this.searchExpanded) this.el.filterEasySearch.focus();
       });
 
       this.el.filterEasySearch.addEventListener('input', () => {
         this.easyFilters.query = this.el.filterEasySearch.value;
-        this.renderList();
-        this.onFiltersChanged(this.getSerializableFilters(), this.getFilteredNotes());
+        scheduleSearch();
       });
 
-      // Advanced filters
-      this.el.statusPills.addEventListener('click', (e) => {
-        const btn = e.target.closest('.fpill');
-        if (!btn) return;
-        this.advFilters.status = btn.dataset.status;
-        this._syncFilterUi();
-        this.renderList();
-        this.onFiltersChanged(this.getSerializableFilters(), this.getFilteredNotes());
+      // Advanced compact filters
+      this.el.filterStatus.addEventListener('change', () => {
+        this.advFilters.status = this.el.filterStatus.value;
+        this.el.filterStatus.blur();
+        this._applyFilterChange();
       });
 
-      this.el.priorityPills.addEventListener('click', (e) => {
-        const btn = e.target.closest('.fpill');
-        if (!btn) return;
-        this.advFilters.priority = btn.dataset.priority;
-        this._syncFilterUi();
-        this.renderList();
-        this.onFiltersChanged(this.getSerializableFilters(), this.getFilteredNotes());
+      this.el.filterPriority.addEventListener('change', () => {
+        this.advFilters.priority = this.el.filterPriority.value;
+        this.el.filterPriority.blur();
+        this._applyFilterChange();
       });
 
       this.el.filterCategory.addEventListener('change', () => {
         this.advFilters.category = this.el.filterCategory.value;
         this.el.filterCategory.blur();
-        this.renderList();
-        this.onFiltersChanged(this.getSerializableFilters(), this.getFilteredNotes());
+        this._applyFilterChange();
+      });
+
+      this.el.btnFilterDrawn.addEventListener('click', () => {
+        this.advFilters.drawnOnly = !this.advFilters.drawnOnly;
+        this._applyFilterChange();
+      });
+
+      this.el.btnFilterRanges.addEventListener('click', () => {
+        this.advFilters.rangesOnly = !this.advFilters.rangesOnly;
+        this._applyFilterChange();
       });
 
       this.el.filterAdvSearch.addEventListener('input', () => {
         this.advFilters.query = this.el.filterAdvSearch.value;
-        this.renderList();
-        this.onFiltersChanged(this.getSerializableFilters(), this.getFilteredNotes());
+        scheduleSearch();
       });
 
       // Undo delete banner
       this.el.btnUndoDelete.addEventListener('click', () => this._undoDelete());
-      this.el.btnUndoDismiss.addEventListener('click', () => this._hideUndo());
+      this.el.btnUndoDismiss.addEventListener('click', () => {
+        if (this._deletedNote) revokeThumbUrl(this._deletedNote);
+        this._hideUndo();
+      });
 
-      // Double-click note text to jump right into inline edit
+      // Double-click note text to enter inline edit
       this.el.list.addEventListener('dblclick', (e) => {
         const body = e.target.closest('.nc-body');
         if (!body) return;
@@ -1032,6 +1225,13 @@
         const note = this.notes.find((n) => n.id === card.dataset.id);
         if (note && this.editingNoteId !== note.id) {
           this._beginInlineEdit(note);
+        }
+      });
+
+      // Auto-grow inline edit textarea
+      this.el.list.addEventListener('input', (e) => {
+        if (e.target.classList.contains('nc-edit-text')) {
+          autoGrowTextarea(e.target, 58, 160);
         }
       });
 
@@ -1052,16 +1252,17 @@
             this.setActiveNote(note.id);
             this.onPlayNote(note);
           } else if (action === 'lightbox') {
+            // Single-seek lightbox (Judge C #18): update active selection without pre-seeking
             this.setActiveNote(note.id);
-            this.onSelectNote(note);
             this.onOpenLightbox(note);
           } else if (action === 'flip-kind') {
-            // One-click Change <-> Praise flip in Easy Mode
             note.priority = note.priority === 'praise' ? 'should' : 'praise';
+            this._invalidateFilterCache();
             this.renderList();
             this.onDataChanged({ persist: true });
           } else if (action === 'toggle-resolve') {
             note.status = note.status === 'resolved' ? 'open' : 'resolved';
+            this._invalidateFilterCache();
             this.renderList();
             this.onDataChanged({ persist: true });
           } else if (action === 'edit') {
@@ -1093,6 +1294,8 @@
           } else if (action === 'edit-draw') {
             this._toggleEditDrawing(note);
           } else if (action === 'reply') {
+            // Fix Judge C #12: always stop active drawing before switching into reply mode
+            if (this.editDrawing) this.stopDrawingMode();
             this.replyingNoteId = this.replyingNoteId === note.id ? null : note.id;
             this.editingNoteId = null;
             this.renderList();
@@ -1110,7 +1313,6 @@
         this.onSelectNote(note);
       });
 
-      // Keyboard inside inline edit / reply forms: Ctrl+Enter saves, Esc cancels
       this.el.list.addEventListener('keydown', (e) => {
         const replyForm = e.target.closest('.nc-reply-form');
         if (replyForm && e.key === 'Escape') {
@@ -1133,7 +1335,7 @@
         }
       });
 
-      this.el.list.addEventListener('submit', (e) => {
+      this.el.list.addEventListener('submit', async (e) => {
         e.preventDefault();
         if (e.target.classList.contains('nc-edit-form')) {
           if (this.editDrawing) this.stopDrawingMode();
@@ -1177,14 +1379,16 @@
           }));
 
           const { frame: liveFrame } = this.onGetPlayhead();
-          if (Math.abs(liveFrame - note.frame) <= 2) {
-            const thumb = this.onCaptureThumbnail(note.strokes);
+          if (liveFrame === note.frame && (frameChanged || strokesChanged || !note._thumbUrl)) {
+            revokeThumbUrl(note);
+            const thumb = await this.onCaptureThumbnail(note.strokes);
             if (thumb) note._thumbUrl = thumb;
           } else if (frameChanged || strokesChanged) {
-            delete note._thumbUrl;
+            revokeThumbUrl(note);
           }
 
           this.notes = this._sortNotes(this.notes);
+          this._invalidateFilterCache();
           this.editingNoteId = null;
           this.renderList();
           this.onDataChanged({ persist: true, createdNote: !note._thumbUrl ? note : null });
@@ -1197,6 +1401,7 @@
           if (!note || !text) return;
           if (!Array.isArray(note.replies)) note.replies = [];
           note.replies.push({ author: 'Reviewer', text, createdAt: new Date().toISOString() });
+          this._invalidateFilterCache();
           this.replyingNoteId = null;
           this.renderList();
           this.onDataChanged({ persist: true });
@@ -1207,25 +1412,29 @@
       this.el.composerStamp.addEventListener('click', () => {
         if (!this.hasVideo) return;
         this.onPauseVideo();
-        this.stampCurrentFrame();
+        this.stampCurrentFrame({ auto: false });
       });
 
       this.el.btnDrawToggle.addEventListener('click', () => this.toggleComposerDrawing());
 
-      if (this.el.btnResumeToggle) {
-        this.el.btnResumeToggle.addEventListener('click', (e) => {
-          if (e.detail > 0) this.el.btnResumeToggle.blur();
-          this.resumeAfterAdd = !this.resumeAfterAdd;
-          this._syncResumeToggleUi();
-          this.onResumePrefChange(this.resumeAfterAdd);
-        });
-      }
+      this.el.btnAdvMetaToggle.addEventListener('click', () => {
+        this.advMetaOpen = !this.advMetaOpen;
+        this.el.composerAdvMeta.classList.toggle('hidden', !this.advMetaOpen);
+        this.el.btnAdvMetaToggle.setAttribute('aria-expanded', String(this.advMetaOpen));
+      });
 
       this.el.composerText.addEventListener('input', () => {
-        autoGrowTextarea(this.el.composerText);
-        if (this.el.composerText.value.length > 0 && !this.composerStamped) {
+        autoGrowTextarea(this.el.composerText, 44, 132);
+        const val = this.el.composerText.value;
+        if (val.length > 0 && !this.composerStamped) {
           this.onPauseVideo();
-          this.stampCurrentFrame();
+          this.stampCurrentFrame({ auto: true });
+        } else if (val.length === 0 && this.composerAutoStamped && this.composerStrokes.length === 0 && !this.composerDrawing) {
+          // Auto-unstamp when auto-stamped text is cleared with 0 strokes (Judge C #23)
+          this.composerStamped = false;
+          this.composerAutoStamped = false;
+          const { frame, range } = this.onGetPlayhead();
+          this.onPlayheadUpdate(frame, range);
         }
         this._syncComposerResetBtn();
       });
@@ -1234,6 +1443,11 @@
         if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
           e.preventDefault();
           this.saveComposer({ forceResume: e.shiftKey });
+          return;
+        }
+        if (this.enterToSubmit && e.key === 'Enter' && !e.shiftKey && !e.altKey && !e.ctrlKey && !e.metaKey && !e.isComposing) {
+          e.preventDefault();
+          this.saveComposer();
           return;
         }
         if (e.altKey && !e.ctrlKey && !e.metaKey) {

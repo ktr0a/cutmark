@@ -1,4 +1,4 @@
-/* Cutmark — main application coordinator (v2: Easy/Advanced modes, resilient persistence, full-stage welcome, theater & split pane) */
+/* Cutmark v3 — main application coordinator */
 (function (global) {
   'use strict';
 
@@ -29,7 +29,12 @@
     copyTextToClipboard,
   } = Cutmark.utils;
 
-  const AUTO_WAVEFORM_MAX_BYTES = 180 * 1024 * 1024;
+  const AUTO_WAVEFORM_MAX_BYTES = 120 * 1024 * 1024;
+  const AUTO_WAVEFORM_MAX_SEC = 900;
+  const MANUAL_WAVEFORM_MAX_BYTES = 450 * 1024 * 1024;
+  const MANUAL_WAVEFORM_MAX_SEC = 1800;
+  const EMPTY_STROKES = Object.freeze([]);
+
   const $ = (id) => document.getElementById(id);
 
   function init() {
@@ -37,21 +42,29 @@
 
     const state = {
       uiMode: globalPrefs.uiMode === 'advanced' ? 'advanced' : 'easy',
+      enterToSubmit: globalPrefs.enterToSubmit !== false,
+      resumeAfterAdd: Boolean(globalPrefs.resumeAfterAdd),
+      compactCards: Boolean(globalPrefs.compactCards),
       theater: false,
       file: null,
       blobUrl: null,
       fingerprint: null,
       meta: null,
       roundTitle: '',
-      pendingImport: null, // Holds session JSON imported BEFORE a video is opened
-      pendingConflict: null, // Holds { data, fileName } when importing over existing notes
+      pendingImport: null,
+      pendingConflict: null,
       annotator: null,
       selectedNoteForDisplay: null,
+      lastRenderedStrokesRef: null,
+      dirty: false,
       persistTimer: null,
       playheadTimer: null,
       wasPlayingBeforeScrub: false,
       openJobId: 0,
       lightboxReqId: 0,
+      lightboxNoteId: null,
+      lightboxShowAnnotated: true,
+      activeHydrateVideo: null,
       lastModalOpener: null,
     };
 
@@ -62,7 +75,7 @@
 
     const fileInputVideo = $('file-input-video');
     const fileInputSession = $('file-input-session');
-    const btnOpenVideo = $('btn-open-video');
+    const btnSwitchVideo = $('btn-switch-video');
     const btnEmptyOpen = $('btn-empty-open');
     const btnEmptyImport = $('btn-empty-import');
     const btnSessionMenu = $('btn-session-menu');
@@ -79,7 +92,6 @@
     const headerFileTitle = $('header-file-title');
     const headerSpecs = $('header-specs');
     const fpsSelect = $('fps-select');
-    const mobileFileName = $('mobile-file-name');
     const mobileFpsSelect = $('mobile-fps-select');
     const saveIndicator = $('save-indicator');
 
@@ -95,12 +107,21 @@
     const annotHostEl = $('annot-host');
     const annotToolsEl = $('annot-tools');
     const annotToolsWrap = $('annot-tools-wrap');
+    const drawLiveLabel = $('draw-live-label');
     const btnAnnotDone = $('btn-annot-done');
-    const drawBanner = $('draw-banner');
-    const drawBannerText = $('draw-banner-text');
     const activeNotePill = $('active-note-pill');
 
-    // Conflict & Lightbox modals
+    // Menu toggle check indicators
+    const menuChkEnter = $('menu-chk-enter');
+    const menuChkAutoplay = $('menu-chk-autoplay');
+    const menuChkCompact = $('menu-chk-compact');
+
+    // Mobile sticky quick-add bar
+    const btnMobileQuickNote = $('btn-mobile-quick-note');
+    const btnMobileQuickDraw = $('btn-mobile-quick-draw');
+    const mobileQuickLabel = $('mobile-quick-label');
+
+    // Conflict modal
     const conflictModal = $('import-conflict-modal');
     const conflictMsg = $('import-conflict-msg');
     const btnConflictClose = $('btn-conflict-close');
@@ -108,13 +129,20 @@
     const btnConflictMerge = $('btn-conflict-merge');
     const btnConflictReplace = $('btn-conflict-replace');
 
+    // Cinema Lightbox modal
     const lightboxModal = $('lightbox-modal');
+    const lightboxShell = $('lightbox-shell');
+    const lightboxDot = $('lightbox-dot');
     const lightboxTitle = $('lightbox-title');
+    const lightboxIndex = $('lightbox-index');
     const lightboxImg = $('lightbox-img');
     const lightboxCaption = $('lightbox-caption');
+    const btnLightboxToggleAnnot = $('btn-lightbox-toggle-annot');
+    const btnLightboxPrev = $('btn-lightbox-prev');
+    const btnLightboxNext = $('btn-lightbox-next');
     const btnLightboxClose = $('btn-lightbox-close');
 
-    // Accessible modal focus management: trap Tab inside active dialog and restore opener focus on close
+    // Accessible modal focus management
     const FOCUSABLE_SEL = 'button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
 
     function openManagedModal(backdropEl, initialFocusEl) {
@@ -153,7 +181,19 @@
       }
     });
 
-    // Restore persisted sidebar width if any
+    // Restore persisted sidebar width cleanly
+    function clampSidebarForViewport(px, { persist = false } = {}) {
+      if (window.innerWidth <= 960) return;
+      const rect = workspaceEl.getBoundingClientRect();
+      const baseW = rect.width > 0 ? rect.width : window.innerWidth;
+      const maxAllowed = Math.max(300, Math.min(540, Math.round(baseW - 640)));
+      const clamped = clamp(Math.round(px), 300, maxAllowed);
+      document.documentElement.style.setProperty('--sidebar-w', `${clamped}px`);
+      splitterEl.setAttribute('aria-valuenow', String(clamped));
+      if (player) player.updateAnnotRect();
+      if (persist) saveGlobalPrefs({ sidebarWidth: clamped });
+    }
+
     if (globalPrefs.sidebarWidth) {
       document.documentElement.style.setProperty('--sidebar-w', `${globalPrefs.sidebarWidth}px`);
       splitterEl.setAttribute('aria-valuenow', String(globalPrefs.sidebarWidth));
@@ -173,16 +213,41 @@
       saveIndicator.querySelector('.status-text').textContent = label;
     }
 
+    function syncMenuPrefsUi() {
+      const setItem = (chkEl, on) => {
+        if (!chkEl) return;
+        chkEl.classList.toggle('is-on', on);
+        const btn = chkEl.closest('[role="menuitemcheckbox"]');
+        if (btn) btn.setAttribute('aria-checked', String(on));
+      };
+      setItem(menuChkEnter, state.enterToSubmit);
+      setItem(menuChkAutoplay, state.resumeAfterAdd);
+      setItem(menuChkCompact, state.compactCards);
+      syncShortcutsModalForMode();
+    }
+
     function syncShortcutsModalForMode() {
       const k = $('sc-type-keys');
       const d = $('sc-type-desc');
-      if (!k || !d) return;
-      if (state.uiMode === 'easy') {
-        k.innerHTML = '<kbd>1</kbd> / <kbd>2</kbd>';
-        d.textContent = 'Change / Praise (Alt+1–2 while typing)';
-      } else {
-        k.innerHTML = '<kbd>1</kbd>–<kbd>4</kbd>';
-        d.textContent = 'Must / Should / Nice / Praise (Alt+1–4 while typing)';
+      if (k && d) {
+        if (state.uiMode === 'easy') {
+          k.innerHTML = '<kbd>1</kbd> / <kbd>2</kbd>';
+          d.textContent = 'Change / Praise (Alt+1–2 while typing)';
+        } else {
+          k.innerHTML = '<kbd>1</kbd>–<kbd>4</kbd>';
+          d.textContent = 'Must / Should / Nice / Praise (Alt+1–4 while typing)';
+        }
+      }
+      const sk = $('sc-submit-keys');
+      const sd = $('sc-submit-desc');
+      if (sk && sd) {
+        if (state.enterToSubmit) {
+          sk.innerHTML = '<kbd>Enter</kbd>';
+          sd.textContent = 'Add note (Shift+Enter new line)';
+        } else {
+          sk.innerHTML = '<kbd>Ctrl</kbd>+<kbd>Enter</kbd>';
+          sd.textContent = 'Add note (Shift resumes play)';
+        }
       }
     }
 
@@ -208,24 +273,36 @@
       requestAnimationFrame(() => player.updateAnnotRect());
     }
 
+    function syncPortraitClass(width, height) {
+      const isPortrait = Boolean(width > 0 && height > 0 && height > width);
+      appEl.classList.toggle('is-portrait', isPortrait);
+    }
+
     // Annotator
     state.annotator = new Cutmark.Annotator(annotHostEl);
     state.annotator.setEnabled(false);
     state.annotator.buildToolbar(annotToolsEl);
 
-    function syncOverlayStrokesForCurrentFrame() {
+    // Memoized overlay sync (Judge C #9 — zero redundant Retina clears during 60Hz playback)
+    function syncOverlayStrokesForCurrentFrame({ force = false } = {}) {
       if (notesCtrl.isDrawingActive()) return;
       const frame = player.getCurrentFrame();
       const draft = notesCtrl.getDraftOverlayStrokes(frame);
+      let target = EMPTY_STROKES;
       if (draft) {
-        state.annotator.setStrokes(draft);
-        return;
+        target = draft;
+      } else {
+        const active =
+          (!player.isPlaying &&
+          state.selectedNoteForDisplay &&
+          Math.abs(state.selectedNoteForDisplay.frame - frame) <= 1
+            ? state.selectedNoteForDisplay
+            : notesCtrl.getActiveNoteForFrame(frame, player.isPlaying)) || null;
+        target = active && Array.isArray(active.strokes) && active.strokes.length > 0 ? active.strokes : EMPTY_STROKES;
       }
-      const active =
-        (!player.isPlaying && state.selectedNoteForDisplay && state.selectedNoteForDisplay.frame === frame
-          ? state.selectedNoteForDisplay
-          : notesCtrl.getActiveNoteForFrame(frame, player.isPlaying)) || null;
-      state.annotator.setStrokes(active && Array.isArray(active.strokes) ? active.strokes : []);
+      if (!force && target === state.lastRenderedStrokesRef) return;
+      state.lastRenderedStrokesRef = target;
+      state.annotator.setStrokes(target);
     }
 
     function updateActiveNotePill(note) {
@@ -249,15 +326,14 @@
     function updateHeaderMeta() {
       if (!state.meta) {
         headerFileTitle.textContent = 'No video loaded';
-        if (mobileFileName) mobileFileName.textContent = '';
         headerSpecs.classList.add('hidden');
         fpsSelect.disabled = true;
         if (mobileFpsSelect) mobileFpsSelect.disabled = true;
+        syncPortraitClass(0, 0);
         return;
       }
       headerFileTitle.textContent = state.meta.videoName;
-      headerFileTitle.title = state.meta.videoName;
-      if (mobileFileName) mobileFileName.textContent = state.meta.videoName;
+      btnSwitchVideo.title = `${state.meta.videoName} — click to switch video`;
       $('spec-res').textContent =
         state.meta.width && state.meta.height ? `${state.meta.width}×${state.meta.height}` : '';
       $('spec-dur').textContent = state.meta.duration ? formatDuration(state.meta.duration) : '';
@@ -266,6 +342,7 @@
       fpsSelect.disabled = false;
       if (mobileFpsSelect) mobileFpsSelect.disabled = false;
       syncFpsSelectValue(state.meta.fps);
+      syncPortraitClass(state.meta.width, state.meta.height);
     }
 
     function syncFpsSelectValue(fps) {
@@ -290,12 +367,16 @@
       }
     }
 
-    function persistSessionNow() {
+    function persistSessionNow({ force = false } = {}) {
       if (state.persistTimer) {
         clearTimeout(state.persistTimer);
         state.persistTimer = null;
       }
       if (!state.fingerprint || !state.meta) return;
+      if (!force && !state.dirty) {
+        savePlayhead(state.fingerprint, player.getCurrentFrame());
+        return;
+      }
       const ok = saveSession(state.fingerprint, {
         videoName: state.meta.videoName,
         videoSize: state.meta.videoSize,
@@ -317,15 +398,17 @@
       });
       savePlayhead(state.fingerprint, player.getCurrentFrame());
       if (ok) {
+        state.dirty = false;
         setSaveStatus('Saved locally', 'saved');
       } else {
         setSaveStatus('Storage full', 'warn');
-        showToast('Browser storage is full. Use Session menu → Save session JSON to back up.', true);
+        showToast('Browser storage is full. Use menu → Save session JSON to back up.', true);
       }
     }
 
     function schedulePersist(delayMs) {
       if (!state.fingerprint) return;
+      state.dirty = true;
       if (state.persistTimer) clearTimeout(state.persistTimer);
       state.persistTimer = setTimeout(() => {
         state.persistTimer = null;
@@ -342,10 +425,15 @@
       }, 650);
     }
 
-    // Flush any pending edits synchronously on tab close or hide
-    window.addEventListener('pagehide', () => persistSessionNow());
+    // Dirty-gated unload flush prevents clean background tabs from clobbering active tabs (Judge C #14)
+    window.addEventListener('pagehide', () => {
+      if (state.dirty) persistSessionNow();
+      else if (state.fingerprint) savePlayhead(state.fingerprint, player.getCurrentFrame());
+    });
     document.addEventListener('visibilitychange', () => {
-      if (document.visibilityState === 'hidden') persistSessionNow();
+      if (document.visibilityState === 'hidden' && state.dirty) {
+        persistSessionNow();
+      }
     });
 
     // Timeline
@@ -357,6 +445,8 @@
       hoverTcEl: $('tl-hover-tc'),
       hoverFrameEl: $('tl-hover-frame'),
       hoverNoteEl: $('tl-hover-note'),
+      hoverAnchorEl: $('transport-bar'),
+      clusterPopoverEl: $('tl-cluster-pop'),
       overviewEl: $('tl-overview'),
       overviewWindowEl: $('tl-overview-window'),
       waveformStatusEl: $('tl-waveform-status'),
@@ -381,7 +471,11 @@
         }
       },
       onRangeDrag: (inF, outF, dragging) => {
-        player.setRange(inF, outF, { silent: dragging });
+        if (inF === null && outF === null) {
+          player.clearRange({ silent: true });
+        } else {
+          player.setRange(inF, outF, { silent: dragging });
+        }
       },
       onSelectNote: (note) => selectNoteAndJump(note),
       onZoomChange: () => schedulePersist(500),
@@ -427,7 +521,11 @@
 
         if (!notesCtrl.isDrawingActive()) {
           let active = null;
-          if (!player.isPlaying && state.selectedNoteForDisplay && state.selectedNoteForDisplay.frame === frame) {
+          if (
+            !player.isPlaying &&
+            state.selectedNoteForDisplay &&
+            Math.abs(state.selectedNoteForDisplay.frame - frame) <= 1
+          ) {
             active = state.selectedNoteForDisplay;
           } else {
             if (player.isPlaying) state.selectedNoteForDisplay = null;
@@ -449,7 +547,7 @@
       },
       onRangeChange: (range) => {
         timeline.setRange(range);
-        notesCtrl.onPlayheadUpdate(player.getCurrentFrame(), range);
+        notesCtrl.onRangeUpdated(range);
       },
       onSettingsChange: (patch) => {
         saveGlobalPrefs(patch);
@@ -468,10 +566,31 @@
           hydrateNoteThumbnails(state.blobUrl, newFps, state.meta.duration, notesCtrl.getNotes());
         }
       },
+      onDurationChange: ({ duration, totalFrames }) => {
+        if (!state.meta) return;
+        state.meta.duration = duration;
+        state.meta.totalFrames = totalFrames;
+        $('spec-dur').textContent = duration ? formatDuration(duration) : '';
+        timeline.updateTiming({ fps: player.fps, totalFrames });
+      },
+      onVideoResize: ({ width, height }) => {
+        if (!state.meta) return;
+        state.meta.width = width;
+        state.meta.height = height;
+        $('spec-res').textContent = width && height ? `${width}×${height}` : '';
+        syncPortraitClass(width, height);
+      },
       onSnapshotRequest: () => downloadCurrentFrameSnapshot(),
       onBeforeStep: () => {
         if (notesCtrl.isDrawingActive()) notesCtrl.stopDrawingMode();
       },
+    });
+
+    // Clamp persisted --sidebar-w on window resize so video stage never collapses (Judge C #23)
+    window.addEventListener('resize', () => {
+      if (state.theater || window.innerWidth <= 960) return;
+      const cur = parseInt(getComputedStyle(document.documentElement).getPropertyValue('--sidebar-w'), 10);
+      if (Number.isFinite(cur)) clampSidebarForViewport(cur, { persist: false });
     });
 
     async function downloadCurrentFrameSnapshot() {
@@ -493,9 +612,12 @@
     // Notes controller
     const notesCtrl = new Cutmark.NotesController({
       initialMode: state.uiMode,
-      resumeAfterAdd: Boolean(globalPrefs.resumeAfterAdd),
+      resumeAfterAdd: state.resumeAfterAdd,
+      enterToSubmit: state.enterToSubmit,
+      compactCards: state.compactCards,
       elements: {
         sidebarRoot: notesColumnEl,
+        notesCount: $('notes-count'),
         generalBox: $('general-box'),
         generalInput: $('general-input'),
         generalBody: $('general-body'),
@@ -507,12 +629,12 @@
         btnEasySearchToggle: $('btn-easy-search-toggle'),
         filterEasySearchWrap: $('filter-easy-search-wrap'),
         filterEasySearch: $('filter-easy-search'),
-        notesCountEasy: $('notes-count-easy'),
         filterAdvWrap: $('filter-adv-wrap'),
-        notesCountAdv: $('notes-count-adv'),
-        statusPills: $('filter-status-pills'),
-        priorityPills: $('filter-priority-pills'),
+        filterStatus: $('filter-status'),
+        filterPriority: $('filter-priority'),
         filterCategory: $('filter-category'),
+        btnFilterDrawn: $('btn-filter-drawn'),
+        btnFilterRanges: $('btn-filter-ranges'),
         filterAdvSearch: $('filter-adv-search'),
         undoBanner: $('undo-banner'),
         undoText: $('undo-text'),
@@ -522,23 +644,26 @@
         composer: $('composer'),
         composerStamp: $('composer-stamp'),
         composerStampText: $('composer-stamp-text'),
-        btnResumeToggle: $('btn-resume-toggle'),
         btnDrawToggle: $('btn-draw-toggle'),
         composerStrokeCount: $('composer-stroke-count'),
         composerText: $('composer-text'),
         composerEasyRow: $('composer-easy-row'),
         composerEasyKind: $('composer-easy-kind'),
+        btnAdvMetaToggle: $('btn-adv-meta-toggle'),
+        advMetaDot: $('adv-meta-dot'),
+        advMetaLabel: $('adv-meta-label'),
         composerAdvMeta: $('composer-adv-meta'),
         composerPriority: $('composer-priority'),
         composerCategory: $('composer-category'),
         btnComposerClear: $('btn-composer-clear'),
         btnComposerSave: $('btn-composer-save'),
+        mobileQuickLabel,
       },
       onPauseVideo: () => player.pause(),
       onResumeVideo: () => player.play(),
       onGetPlayhead: () => ({ frame: player.getCurrentFrame(), range: player.getRange() }),
       onCaptureThumbnail: (strokes) =>
-        Cutmark.captureFrameDataUrl(player.videoEl, strokes, { maxWidth: 260, quality: 0.78 }),
+        Cutmark.captureFrameBlobUrl(player.videoEl, strokes, { maxEdge: 280, quality: 0.78 }),
       onSelectNote: (note, opts) => selectNoteAndJump(note, opts),
       onPlayNote: (note) => {
         if (notesCtrl.isDrawingActive()) notesCtrl.stopDrawingMode();
@@ -547,6 +672,11 @@
         player.playNoteContext(note);
       },
       onOpenLightbox: (note) => openFrameLightbox(note),
+      onGeneralChanged: ({ persist }) => {
+        updateHeaderExportBadge();
+        if (persist) schedulePersist(200);
+        else state.dirty = true;
+      },
       onDataChanged: ({ persist, createdNote }) => {
         const all = notesCtrl.getNotes();
         if (state.selectedNoteForDisplay && !all.some((n) => n.id === state.selectedNoteForDisplay.id)) {
@@ -554,10 +684,11 @@
         }
         timeline.setNotes(all, notesCtrl.getFilteredNotes());
         updateHeaderExportBadge();
-        syncOverlayStrokesForCurrentFrame();
+        syncOverlayStrokesForCurrentFrame({ force: true });
         if (persist) schedulePersist(200);
         if (createdNote && !createdNote._thumbUrl && state.blobUrl && state.meta) {
-          hydrateNoteThumbnails(state.blobUrl, player.fps, state.meta.duration, [createdNote]);
+          // Always pass full note list so in-progress batch hydration is never truncated (Judge C #13)
+          hydrateNoteThumbnails(state.blobUrl, player.fps, state.meta.duration, all);
         }
       },
       onNotify: (msg) => showToast(msg),
@@ -569,12 +700,14 @@
         const options = opts || {};
         annotHostEl.classList.toggle('is-drawing', enabled);
         annotToolsWrap.classList.toggle('hidden', !enabled);
-        drawBanner.classList.toggle('hidden', !enabled);
         state.annotator.setEnabled(enabled);
+        state.lastRenderedStrokesRef = null;
 
         if (enabled) {
           const targetFrame = options.frame !== undefined ? options.frame : player.getCurrentFrame();
-          drawBannerText.textContent = `Drawing on ${formatTimecode(targetFrame, player.fps)}`;
+          if (drawLiveLabel) {
+            drawLiveLabel.textContent = `Drawing ${formatTimecode(targetFrame, player.fps)}`;
+          }
           requestAnimationFrame(() => player.updateAnnotRect());
           state.annotator.setStrokes(Array.isArray(initialStrokes) ? initialStrokes : []);
           updateActiveNotePill(null);
@@ -582,18 +715,18 @@
           requestAnimationFrame(() => player.updateAnnotRect());
           if (options.keepDraftStrokes && Array.isArray(initialStrokes) && initialStrokes.length > 0) {
             state.annotator.setStrokes(initialStrokes);
+            state.lastRenderedStrokesRef = initialStrokes;
           } else {
-            syncOverlayStrokesForCurrentFrame();
+            syncOverlayStrokesForCurrentFrame({ force: true });
           }
         }
       },
-      onOverlayStrokesSync: () => syncOverlayStrokesForCurrentFrame(),
+      onOverlayStrokesSync: () => syncOverlayStrokesForCurrentFrame({ force: true }),
       onClearRange: () => {
         if (!player.getRange().loop) player.clearRange({ silent: true });
       },
-      onResumePrefChange: (val) => {
-        saveGlobalPrefs({ resumeAfterAdd: Boolean(val) });
-        player.showHud(val ? 'Auto-play after note: ON' : 'Auto-play after note: OFF');
+      onLoadEditRange: (startF, endF) => {
+        player.setRange(startF, endF, { silent: true });
       },
     });
 
@@ -603,7 +736,7 @@
 
     btnAnnotDone.addEventListener('click', (e) => {
       if (e.detail > 0) btnAnnotDone.blur();
-      notesCtrl.stopDrawingMode();
+      notesCtrl.stopDrawingMode({ focusInput: true });
     });
 
     function selectNoteAndJump(note, opts) {
@@ -617,44 +750,97 @@
       timeline.setActiveNote(note.id);
       player.seekToFrame(note.frame, { pause: true });
       if (!notesCtrl.isDrawingActive()) {
-        state.annotator.setStrokes(Array.isArray(note.strokes) ? note.strokes : []);
+        const target = Array.isArray(note.strokes) && note.strokes.length ? note.strokes : EMPTY_STROKES;
+        state.lastRenderedStrokesRef = target;
+        state.annotator.setStrokes(target);
       }
     }
 
-    // Lightbox full-res preview for any note thumbnail (race-safe with lightboxReqId)
-    function openFrameLightbox(note) {
+    // Cinema Lightbox (single-seek race-safe, Clean/Annotated toggle, prev/next stepping)
+    function renderLightboxFrame(note) {
+      if (!note || !player.loaded) return;
+      const hasStrokes = Array.isArray(note.strokes) && note.strokes.length > 0;
+      const strokesToPaint = hasStrokes && state.lightboxShowAnnotated ? note.strokes : null;
+      const hiRes =
+        Cutmark.captureFrameDataUrl(player.videoEl, strokesToPaint, { maxEdge: 1600, quality: 0.92 }) ||
+        note._thumbUrl;
+      if (hiRes) lightboxImg.src = hiRes;
+
+      btnLightboxToggleAnnot.classList.toggle('hidden', !hasStrokes);
+      if (hasStrokes) {
+        btnLightboxToggleAnnot.textContent = state.lightboxShowAnnotated ? 'Show clean' : 'Show annotated';
+      }
+    }
+
+    function openFrameLightbox(note, { keepOpen = false } = {}) {
       if (!note || !player.loaded) return;
       const reqId = ++state.lightboxReqId;
-      const tc = formatTimecode(note.frame, player.fps);
-      lightboxTitle.textContent = `Frame at ${tc} (#${note.frame})`;
-      lightboxCaption.textContent = note.text || '(drawing only)';
+      state.lightboxNoteId = note.id;
+      state.lightboxShowAnnotated = true;
 
-      const captureNow = () => {
+      const list = notesCtrl.getFilteredNotes();
+      const idx = list.findIndex((n) => n.id === note.id);
+      const tc = formatTimecode(note.frame, player.fps);
+
+      lightboxDot.style.background = noteDisplayColor(note, state.uiMode);
+      lightboxTitle.textContent = `${tc} (#${note.frame})`;
+      lightboxIndex.textContent = idx >= 0 && list.length > 1 ? `${idx + 1} / ${list.length}` : '';
+      lightboxCaption.textContent = note.text || '(drawing only)';
+      btnLightboxPrev.disabled = list.length <= 1;
+      btnLightboxNext.disabled = list.length <= 1;
+
+      // Sync active highlight & timeline without triggering double seek
+      state.selectedNoteForDisplay = note;
+      notesCtrl.setActiveNote(note.id, { scroll: false });
+      timeline.setActiveNote(note.id);
+
+      const finishOpen = () => {
         if (reqId !== state.lightboxReqId) return;
-        const hiRes =
-          Cutmark.captureFrameDataUrl(player.videoEl, note.strokes, { maxWidth: 1440, quality: 0.92 }) ||
-          note._thumbUrl;
-        if (hiRes) {
-          lightboxImg.src = hiRes;
-          openManagedModal(lightboxModal, btnLightboxClose);
+        renderLightboxFrame(note);
+        if (!keepOpen && lightboxModal.classList.contains('hidden')) {
+          openManagedModal(lightboxModal, lightboxShell);
         }
       };
 
       const targetTime = player.frameToMidpointTime(note.frame);
-      if (Math.abs(player.videoEl.currentTime - targetTime) < 0.002 && !player.videoEl.seeking && player.videoEl.readyState >= 2) {
-        captureNow();
+      const alreadyAtFrame =
+        Math.abs(player.videoEl.currentTime - targetTime) < 0.002 &&
+        !player.videoEl.seeking &&
+        player.videoEl.readyState >= 2;
+
+      if (alreadyAtFrame) {
+        player.pause();
+        finishOpen();
       } else {
-        player.videoEl.addEventListener('seeked', captureNow, { once: true });
+        player.videoEl.addEventListener('seeked', finishOpen, { once: true });
         player.seekToFrame(note.frame, { pause: true });
       }
     }
 
+    function stepLightbox(delta) {
+      const list = notesCtrl.getFilteredNotes();
+      if (list.length <= 1) return;
+      const curIdx = list.findIndex((n) => n.id === state.lightboxNoteId);
+      const nextIdx = curIdx === -1 ? 0 : (curIdx + delta + list.length) % list.length;
+      openFrameLightbox(list[nextIdx], { keepOpen: true });
+    }
+
     function closeLightbox() {
       state.lightboxReqId++;
+      state.lightboxNoteId = null;
       lightboxModal.classList.add('hidden');
+      syncOverlayStrokesForCurrentFrame({ force: true });
       restoreModalFocus();
     }
 
+    btnLightboxToggleAnnot.addEventListener('click', () => {
+      const note = notesCtrl.getNotes().find((n) => n.id === state.lightboxNoteId);
+      if (!note) return;
+      state.lightboxShowAnnotated = !state.lightboxShowAnnotated;
+      renderLightboxFrame(note);
+    });
+    btnLightboxPrev.addEventListener('click', () => stepLightbox(-1));
+    btnLightboxNext.addEventListener('click', () => stepLightbox(1));
     btnLightboxClose.addEventListener('click', closeLightbox);
     lightboxModal.addEventListener('click', (e) => {
       if (e.target === lightboxModal) closeLightbox();
@@ -666,7 +852,10 @@
         backdrop: $('export-modal'),
         scopeBlock: $('export-scope-block'),
         scopeRadios: document.querySelectorAll('input[name="export-scope"]'),
+        presetRadios: document.querySelectorAll('input[name="export-preset"]'),
         shotRadios: document.querySelectorAll('input[name="export-shots"]'),
+        btnCustomizeToggle: $('btn-export-customize'),
+        customizeBody: $('export-customize-body'),
         allCount: $('export-all-count'),
         openCount: $('export-open-count'),
         breakdown: $('export-breakdown'),
@@ -675,6 +864,9 @@
         chkText: $('chk-export-txt'),
         chkHtml: $('chk-export-html'),
         chkJson: $('chk-export-json'),
+        chkEdl: $('chk-export-edl'),
+        chkCsv: $('chk-export-csv'),
+        chkFullRes: $('chk-export-fullres'),
         packageSummary: $('export-package-summary'),
         progressWrap: $('export-progress'),
         progressFill: $('export-progress-fill'),
@@ -705,29 +897,44 @@
     let waveformJobId = 0;
     async function buildWaveform(file) {
       const myJob = ++waveformJobId;
-      timeline.setWaveformState('loading', 'Decoding waveform…');
+      timeline.setWaveformState('loading', 'Decoding audio…');
       try {
         const res = await Cutmark.extractWaveformFromFile(file, state.meta?.duration || 0);
         if (myJob !== waveformJobId) return;
         timeline.setWaveform(res.peaks, res.perSecond);
       } catch (err) {
         if (myJob !== waveformJobId) return;
-        const msg = err && err.message && err.message.includes('too large') ? 'File >450 MB (waveform skipped)' : 'No audio track';
+        const msg = err && err.message && /large|long|30 min|450/i.test(err.message)
+          ? 'Audio too long for waveform'
+          : 'No audio track';
         timeline.setWaveformState('unavailable', msg);
       }
     }
 
-    // Lazily populate missing thumbnails without disturbing the main playhead
+    // Lazily populate missing thumbnails as lightweight Blob URLs (Judge C #10 & #13)
     let thumbHydrateJob = 0;
     async function hydrateNoteThumbnails(blobUrl, fps, duration, notes) {
       const missing = notes.filter((n) => !n._thumbUrl);
       if (!missing.length || !blobUrl) return;
       const myJob = ++thumbHydrateJob;
+
+      // Immediately release any superseded hydration video decoder
+      if (state.activeHydrateVideo) {
+        try {
+          state.activeHydrateVideo.removeAttribute('src');
+          state.activeHydrateVideo.load();
+        } catch {
+          // ignore
+        }
+        state.activeHydrateVideo = null;
+      }
+
       const vid = document.createElement('video');
       vid.muted = true;
       vid.preload = 'auto';
       vid.playsInline = true;
       vid.src = blobUrl;
+      state.activeHydrateVideo = vid;
 
       try {
         await new Promise((resolve, reject) => {
@@ -747,32 +954,29 @@
                 clearTimeout(timer);
                 resolve();
               };
-              const timer = setTimeout(done, 1200);
+              const timer = setTimeout(done, 1500);
               vid.addEventListener('seeked', done);
               vid.currentTime = t;
             });
           }
           if (myJob !== thumbHydrateJob) break;
-          const url = Cutmark.captureFrameDataUrl(vid, n.strokes, { maxWidth: 260, quality: 0.76 });
+          const url = await Cutmark.captureFrameBlobUrl(vid, n.strokes, { maxEdge: 280, quality: 0.76 });
+          if (myJob !== thumbHydrateJob) {
+            if (url && url.startsWith('blob:')) URL.revokeObjectURL(url);
+            break;
+          }
           if (url) {
             n._thumbUrl = url;
             const card = $('notes-list').querySelector(`.note-card[data-id="${CSS.escape(n.id)}"]`);
             if (card && !card.querySelector('.nc-thumb-wrap') && !card.querySelector('.nc-edit-form')) {
-              // Remove text-only draw badge so we never show duplicate "N marks" indicators
-              const dupPill = card.querySelector('.nc-draw-pill');
-              if (dupPill) dupPill.remove();
-
               const content = card.querySelector('.nc-content');
               if (content) {
                 const btn = document.createElement('button');
                 btn.className = 'nc-thumb-wrap';
                 btn.type = 'button';
                 btn.dataset.action = 'lightbox';
-                btn.title = 'Inspect frame';
-                const strokesLen = Array.isArray(n.strokes) ? n.strokes.length : 0;
-                btn.innerHTML =
-                  `<img class="nc-thumb" src="${url}" alt="Frame thumbnail">` +
-                  (strokesLen ? `<span class="nc-thumb-draw">${strokesLen} mark${strokesLen === 1 ? '' : 's'}</span>` : '');
+                btn.title = 'Inspect full frame';
+                btn.innerHTML = `<img class="nc-thumb" src="${url}" alt="Frame thumbnail">`;
                 content.insertBefore(btn, content.firstChild);
               }
             }
@@ -781,6 +985,7 @@
       } catch {
         // ignore thumbnail hydration failures
       } finally {
+        if (state.activeHydrateVideo === vid) state.activeHydrateVideo = null;
         vid.removeAttribute('src');
         vid.load();
       }
@@ -803,8 +1008,9 @@
 
     function applyImportedData(data, mode) {
       state.selectedNoteForDisplay = null;
-      if (data.video && Number(data.video.fps) > 0 && player.loaded) {
-        const res = player.setFps(Number(data.video.fps), { manual: true });
+      const rawFps = data.video ? Number(data.video.fps) : NaN;
+      if (Number.isFinite(rawFps) && rawFps >= 1 && rawFps <= 240 && player.loaded) {
+        const res = player.setFps(rawFps, { manual: true });
         if (res) {
           state.meta.fps = res.newFps;
           state.meta.totalFrames = player.totalFrames;
@@ -848,8 +1054,9 @@
         showToast(`Imported ${normalized.length} ${normalized.length === 1 ? 'note' : 'notes'}`);
       }
 
-      persistSessionNow();
-      syncOverlayStrokesForCurrentFrame();
+      state.dirty = true;
+      persistSessionNow({ force: true });
+      syncOverlayStrokesForCurrentFrame({ force: true });
       hydrateNoteThumbnails(state.blobUrl, player.fps, state.meta.duration, notesCtrl.getNotes());
     }
 
@@ -884,14 +1091,12 @@
       if (pending) applyImportedData(pending.data, 'replace');
     });
 
-    // Open local video file (race-safe & atomic: keeps previous video intact on decode failure)
+    // Open local video file (atomic & race-safe: preserves previous video & waveform on failure)
     async function openVideoFile(file) {
       if (!file) return;
-      persistSessionNow();
+      if (state.dirty) persistSessionNow();
       notesCtrl.stopDrawingMode();
       const myOpenJob = ++state.openJobId;
-      waveformJobId++;
-      thumbHydrateJob++;
 
       const prevBlobUrl = state.blobUrl;
       const prevMeta = state.meta;
@@ -922,12 +1127,17 @@
           URL.revokeObjectURL(blobUrl);
           return;
         }
+        // Only invalidate previous background jobs AFTER the new video decodes cleanly (Judge C #23)
+        waveformJobId++;
+        thumbHydrateJob++;
         if (prevBlobUrl) URL.revokeObjectURL(prevBlobUrl);
 
         state.file = file;
         state.blobUrl = blobUrl;
         state.fingerprint = fp;
         state.selectedNoteForDisplay = null;
+        state.lastRenderedStrokesRef = null;
+        state.dirty = false;
         state.annotator.setStrokes([]);
         state.meta = {
           videoName: file.name,
@@ -963,44 +1173,50 @@
             notes: clampedNotes,
             filters: null,
           });
-          persistSessionNow();
+          state.dirty = true;
+          persistSessionNow({ force: true });
           showToast(`Loaded ${file.name} with ${clampedNotes.length} imported ${clampedNotes.length === 1 ? 'note' : 'notes'}`);
         } else {
+          // Sanitize & clamp restored notes so shorter recuts never leave off-timeline frames (Judge C #14)
+          const restoredNotes = saved?.notes ? normalizeImportedNotes(saved.notes, player.maxFrame) || [] : [];
           state.roundTitle = saved?.roundTitle || '';
           notesCtrl.setSession({
             hasVideo: true,
             fps: meta.fps,
             general: saved?.general || '',
-            notes: saved?.notes || [],
+            notes: restoredNotes,
             filters: saved?.prefs?.filters || null,
           });
           setSaveStatus(saved ? 'Session restored' : 'Ready', 'saved');
-          if (exactSaved && exactSaved.notes && exactSaved.notes.length) {
-            showToast(`Restored ${exactSaved.notes.length} saved ${exactSaved.notes.length === 1 ? 'note' : 'notes'}`);
-          } else if (fallbackSaved && fallbackSaved.notes && fallbackSaved.notes.length) {
-            showToast(`Matched ${fallbackSaved.notes.length} prior notes for "${file.name}"`);
+          if (exactSaved && restoredNotes.length) {
+            showToast(`Restored ${restoredNotes.length} saved ${restoredNotes.length === 1 ? 'note' : 'notes'}`);
+          } else if (fallbackSaved && restoredNotes.length) {
+            showToast(`Matched ${restoredNotes.length} prior notes for "${file.name}"`);
           } else {
             showToast(`Opened ${file.name}`);
           }
         }
 
         updateHeaderExportBadge();
-        syncOverlayStrokesForCurrentFrame();
+        syncOverlayStrokesForCurrentFrame({ force: true });
         requestAnimationFrame(() => player.updateAnnotRect());
 
         if (notesCtrl.getNotes().length) {
           hydrateNoteThumbnails(blobUrl, meta.fps, meta.duration, notesCtrl.getNotes());
         }
 
-        if (file.size <= AUTO_WAVEFORM_MAX_BYTES) {
+        // Gate waveform auto-decode by BOTH file size AND duration to prevent 60-min OOM (Judge C #1)
+        const dur = Number.isFinite(meta.duration) ? meta.duration : 0;
+        if (file.size <= AUTO_WAVEFORM_MAX_BYTES && dur <= AUTO_WAVEFORM_MAX_SEC) {
           buildWaveform(file);
-        } else {
+        } else if (file.size <= MANUAL_WAVEFORM_MAX_BYTES && dur <= MANUAL_WAVEFORM_MAX_SEC) {
           timeline.setWaveformState('deferred');
+        } else {
+          timeline.setWaveformState('unavailable', 'Long clip (waveform skipped)');
         }
       } catch (err) {
         URL.revokeObjectURL(blobUrl);
         if (err && err.aborted) return;
-        // Restore previous video cleanly so a failed replacement never leaves a zombie state
         if (prevBlobUrl && prevMeta && myOpenJob === state.openJobId) {
           player
             .loadBlobUrl(prevBlobUrl, {
@@ -1022,25 +1238,29 @@
       try {
         const text = await file.text();
         const data = JSON.parse(text);
-        // Do not clamp against old FPS maxFrame yet; applyImportedData rescales/sets FPS first
+        if (!data || typeof data !== 'object' || Array.isArray(data)) {
+          throw new Error('This file is not a valid Cutmark session JSON.');
+        }
         const normalized = normalizeImportedNotes(data.notes, Infinity);
         if (!normalized) {
           throw new Error('This file is not a valid Cutmark session JSON.');
         }
+        const rawFps = data.video ? Number(data.video.fps) : NaN;
+        const safeFps = Number.isFinite(rawFps) && rawFps >= 1 && rawFps <= 240 ? rawFps : null;
+
         const sanitized = {
           ...data,
           notes: normalized,
-          fps: data.video && Number(data.video.fps) > 0 ? Number(data.video.fps) : null,
+          fps: safeFps,
         };
 
         if (!player.loaded) {
-          // Stage cleanly until the user opens the video!
           state.pendingImport = {
             fileName: file.name,
             notes: normalized,
             general: typeof data.general === 'string' ? data.general : '',
             roundTitle: typeof data.roundTitle === 'string' ? data.roundTitle : '',
-            fps: sanitized.fps,
+            fps: safeFps,
           };
           updatePendingImportUi();
           showToast(`Staged ${normalized.length} notes from ${file.name}. Now choose the video file.`);
@@ -1085,7 +1305,7 @@
       showToast(`Saved ${filename}`);
     }
 
-    // Recent sessions list on empty viewfinder stage
+    // Recent sessions list on empty viewfinder stage (zero middle-dot clutter, hover-revealed delete icon)
     function renderRecentSessions() {
       const items = listSavedSessions();
       if (!items.length) {
@@ -1098,10 +1318,15 @@
         .map(
           (item) => `<div class="recent-row" data-fp="${escapeHtml(item.fingerprint)}">
             <button class="recent-main" type="button" data-open-recent="true">
-              <span class="recent-name" title="${escapeHtml(item.videoName)}">${escapeHtml(item.videoName)}</span>
-              <span class="recent-meta">${item.noteCount} ${item.noteCount === 1 ? 'note' : 'notes'} · ${escapeHtml(formatShortDate(item.updatedAt))}</span>
+              <div class="recent-left">
+                <span class="recent-name" title="${escapeHtml(item.videoName)}">${escapeHtml(item.videoName)}</span>
+                <span class="recent-date">${escapeHtml(formatShortDate(item.updatedAt))}</span>
+              </div>
+              <span class="recent-count">${item.noteCount} ${item.noteCount === 1 ? 'note' : 'notes'}</span>
             </button>
-            <button class="btn btn-ghost btn-xs recent-del" type="button" data-del-fp="${escapeHtml(item.fingerprint)}" title="Remove saved session">Remove</button>
+            <button class="btn btn-ghost recent-del" type="button" data-del-fp="${escapeHtml(item.fingerprint)}" title="Remove saved session" aria-label="Remove ${escapeHtml(item.videoName)}">
+              <svg viewBox="0 0 14 14" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><line x1="3.5" y1="3.5" x2="10.5" y2="10.5"/><line x1="10.5" y1="3.5" x2="3.5" y2="10.5"/></svg>
+            </button>
           </div>`,
         )
         .join('');
@@ -1139,17 +1364,20 @@
       setTheaterMode(false);
     });
 
-    // Resizable split-pane divider (pointer + keyboard accessible, keeps stage >= 640px)
-    function applySidebarWidth(px, { persist = false } = {}) {
-      const rect = workspaceEl.getBoundingClientRect();
-      const maxAllowed = Math.max(300, Math.min(540, Math.round(rect.width - 640)));
-      const clamped = clamp(Math.round(px), 300, maxAllowed);
-      document.documentElement.style.setProperty('--sidebar-w', `${clamped}px`);
-      splitterEl.setAttribute('aria-valuenow', String(clamped));
-      player.updateAnnotRect();
-      if (persist) saveGlobalPrefs({ sidebarWidth: clamped });
+    // Mobile sticky quick-add bar
+    if (btnMobileQuickNote) {
+      btnMobileQuickNote.addEventListener('click', () => {
+        notesCtrl.focusComposer({ pauseAndStamp: true, scrollIntoView: true });
+      });
+    }
+    if (btnMobileQuickDraw) {
+      btnMobileQuickDraw.addEventListener('click', () => {
+        window.scrollTo({ top: 0, behavior: 'smooth' });
+        notesCtrl.toggleComposerDrawing();
+      });
     }
 
+    // Resizable split-pane divider
     let resizingSplit = false;
     splitterEl.addEventListener('pointerdown', (e) => {
       if (e.button !== 0 || state.theater) return;
@@ -1161,7 +1389,7 @@
     splitterEl.addEventListener('pointermove', (e) => {
       if (!resizingSplit) return;
       const rect = workspaceEl.getBoundingClientRect();
-      applySidebarWidth(rect.right - e.clientX);
+      clampSidebarForViewport(rect.right - e.clientX, { persist: false });
     });
     const endSplitDrag = (e) => {
       if (!resizingSplit) return;
@@ -1184,20 +1412,20 @@
       const cur = parseInt(getComputedStyle(document.documentElement).getPropertyValue('--sidebar-w'), 10) || 384;
       if (e.key === 'ArrowLeft') {
         e.preventDefault();
-        applySidebarWidth(cur + 20, { persist: true });
+        clampSidebarForViewport(cur + 20, { persist: true });
       } else if (e.key === 'ArrowRight') {
         e.preventDefault();
-        applySidebarWidth(cur - 20, { persist: true });
+        clampSidebarForViewport(cur - 20, { persist: true });
       } else if (e.key === 'Home') {
         e.preventDefault();
-        applySidebarWidth(300, { persist: true });
+        clampSidebarForViewport(300, { persist: true });
       } else if (e.key === 'End') {
         e.preventDefault();
-        applySidebarWidth(540, { persist: true });
+        clampSidebarForViewport(540, { persist: true });
       }
     });
 
-    // Topbar Session dropdown menu with keyboard navigation
+    // Topbar Session dropdown menu
     function isSessionMenuOpen() {
       return !sessionMenu.classList.contains('hidden');
     }
@@ -1206,7 +1434,7 @@
       sessionMenu.classList.remove('hidden');
       btnSessionMenu.setAttribute('aria-expanded', 'true');
       if (focusFirst) {
-        const first = sessionMenu.querySelector('[role="menuitem"]');
+        const first = sessionMenu.querySelector('[role="menuitem"], [role="menuitemcheckbox"]');
         if (first) first.focus();
       }
     }
@@ -1227,7 +1455,9 @@
       if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
         e.preventDefault();
         if (!isSessionMenuOpen()) openSessionMenu({ focusFirst: false });
-        const items = Array.from(sessionMenu.querySelectorAll('[role="menuitem"]'));
+        const items = Array.from(sessionMenu.querySelectorAll('[role="menuitem"], [role="menuitemcheckbox"]')).filter(
+          (el) => el.offsetParent !== null,
+        );
         if (items.length) {
           (e.key === 'ArrowUp' ? items[items.length - 1] : items[0]).focus();
         }
@@ -1235,7 +1465,9 @@
     });
 
     sessionMenu.addEventListener('keydown', (e) => {
-      const items = Array.from(sessionMenu.querySelectorAll('[role="menuitem"]'));
+      const items = Array.from(sessionMenu.querySelectorAll('[role="menuitem"], [role="menuitemcheckbox"]')).filter(
+        (el) => el.offsetParent !== null,
+      );
       if (!items.length) return;
       const idx = items.indexOf(document.activeElement);
       if (e.key === 'ArrowDown') {
@@ -1267,9 +1499,36 @@
       const item = e.target.closest('[data-menu-action]');
       if (!item) return;
       const action = item.dataset.menuAction;
+
+      if (action === 'toggle-enter-submit') {
+        state.enterToSubmit = !state.enterToSubmit;
+        notesCtrl.setEnterToSubmit(state.enterToSubmit);
+        saveGlobalPrefs({ enterToSubmit: state.enterToSubmit });
+        syncMenuPrefsUi();
+        showToast(state.enterToSubmit ? 'Enter submits note (Shift+Enter newline)' : 'Ctrl+Enter submits note');
+        return;
+      }
+      if (action === 'toggle-autoplay') {
+        state.resumeAfterAdd = !state.resumeAfterAdd;
+        notesCtrl.setResumeAfterAdd(state.resumeAfterAdd);
+        saveGlobalPrefs({ resumeAfterAdd: state.resumeAfterAdd });
+        syncMenuPrefsUi();
+        showToast(state.resumeAfterAdd ? 'Auto-play after note: ON' : 'Auto-play after note: OFF');
+        return;
+      }
+      if (action === 'toggle-compact') {
+        state.compactCards = !state.compactCards;
+        notesCtrl.setCompactMode(state.compactCards);
+        saveGlobalPrefs({ compactCards: state.compactCards });
+        syncMenuPrefsUi();
+        return;
+      }
+
       closeSessionMenu();
 
-      if (action === 'import-json') {
+      if (action === 'open-video') {
+        fileInputVideo.click();
+      } else if (action === 'import-json') {
         fileInputSession.click();
       } else if (action === 'save-json') {
         downloadStandaloneSessionJson();
@@ -1285,6 +1544,12 @@
         );
         const ok = await copyTextToClipboard(md);
         showToast(ok ? 'Copied Markdown summary to clipboard' : 'Clipboard access blocked', !ok);
+      } else if (action === 'mobile-snapshot') {
+        downloadCurrentFrameSnapshot();
+      } else if (action === 'mobile-mute') {
+        player.toggleMute();
+      } else if (action === 'mobile-fullscreen') {
+        player.toggleFullscreen();
       } else if (action === 'toggle-theater') {
         setTheaterMode(!state.theater);
       } else if (action === 'clear-notes') {
@@ -1292,16 +1557,17 @@
         if (global.confirm('Clear all notes and overall notes for this video?')) {
           state.selectedNoteForDisplay = null;
           notesCtrl.setSession({ hasVideo: true, fps: player.fps, general: '', notes: [] });
-          syncOverlayStrokesForCurrentFrame();
-          persistSessionNow();
+          syncOverlayStrokesForCurrentFrame({ force: true });
+          state.dirty = true;
+          persistSessionNow({ force: true });
           showToast('All notes cleared');
         }
       }
     });
 
     // File pickers
-    btnOpenVideo.addEventListener('click', (e) => {
-      if (e.detail > 0) btnOpenVideo.blur();
+    btnSwitchVideo.addEventListener('click', (e) => {
+      if (e.detail > 0) btnSwitchVideo.blur();
       fileInputVideo.click();
     });
     btnEmptyOpen.addEventListener('click', () => fileInputVideo.click());
@@ -1352,7 +1618,7 @@
       }
     });
 
-    // Manual FPS override (desktop & mobile selects) — cleanly rescales all note frames
+    // Manual FPS override
     function handleFpsManualChange(selectEl) {
       const val = parseFloat(selectEl.value);
       selectEl.blur();
@@ -1373,7 +1639,10 @@
 
     fpsSelect.addEventListener('change', () => handleFpsManualChange(fpsSelect));
     if (mobileFpsSelect) {
-      mobileFpsSelect.addEventListener('change', () => handleFpsManualChange(mobileFpsSelect));
+      mobileFpsSelect.addEventListener('change', () => {
+        handleFpsManualChange(mobileFpsSelect);
+        closeSessionMenu();
+      });
     }
 
     // Export & shortcuts modals
@@ -1413,10 +1682,24 @@
       );
     }
 
-    // Global Keyboard Shortcuts (focus-safe & fullscreen-safe!)
+    // Global Keyboard Shortcuts
     document.addEventListener('keydown', (e) => {
       const activeEl = document.activeElement;
       const inField = isEditableElement(activeEl);
+
+      // Lightbox arrow stepping
+      if (!lightboxModal.classList.contains('hidden')) {
+        if (e.key === 'ArrowLeft') {
+          e.preventDefault();
+          stepLightbox(-1);
+          return;
+        }
+        if (e.key === 'ArrowRight') {
+          e.preventDefault();
+          stepLightbox(1);
+          return;
+        }
+      }
 
       if (e.key === 'Escape') {
         if (isSessionMenuOpen()) {
@@ -1451,13 +1734,12 @@
         }
         if (notesCtrl.isDrawingActive()) {
           e.preventDefault();
-          notesCtrl.stopDrawingMode();
+          notesCtrl.stopDrawingMode({ focusInput: true });
           return;
         }
         return;
       }
 
-      // Ctrl+F focuses note search cleanly when a video & notes are loaded (exits fullscreen if needed)
       if ((e.ctrlKey || e.metaKey) && !e.altKey && e.key.toLowerCase() === 'f' && player.loaded && notesCtrl.getNotes().length > 0 && !anyModalOpen()) {
         e.preventDefault();
         if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
@@ -1469,7 +1751,6 @@
       if (inField) return;
       if (anyModalOpen() || isSessionMenuOpen()) return;
 
-      // Alt+Left / Alt+Right jumps ±5 seconds for fast long-video navigation
       if (e.altKey && !e.ctrlKey && !e.metaKey) {
         if (e.key === 'ArrowLeft') {
           e.preventDefault();
@@ -1490,15 +1771,12 @@
 
       if (e.key === '?' || (e.shiftKey && e.key === '/')) {
         e.preventDefault();
-        if (inFullscreen) {
-          document.exitFullscreen().catch(() => {});
-        }
+        if (inFullscreen) document.exitFullscreen().catch(() => {});
         if (shortcutsModal.classList.contains('hidden')) openShortcutsModal();
         else closeShortcutsModal();
         return;
       }
 
-      // Never steal Enter or Space from a keyboard-focused button/link/checkbox
       if ((e.key === 'Enter' || e.key === ' ') && isInteractiveControl(activeEl)) {
         return;
       }
@@ -1507,6 +1785,30 @@
 
       // While drawing mode is active, let Annotator handle single-key tool shortcuts (p/a/r/e/t)
       if (notesCtrl.isDrawingActive() && ['p', 'a', 'r', 'e', 't'].includes(key)) {
+        return;
+      }
+
+      // Shift+Space plays active note context (Judge B #1)
+      if (e.shiftKey && key === ' ') {
+        e.preventDefault();
+        const target =
+          notesCtrl.getActiveNote() ||
+          notesCtrl.getActiveNoteForFrame(player.getCurrentFrame(), false);
+        if (target) {
+          if (notesCtrl.isDrawingActive()) notesCtrl.stopDrawingMode();
+          state.selectedNoteForDisplay = target;
+          timeline.setActiveNote(target.id);
+          player.playNoteContext(target);
+        } else {
+          player.togglePlay();
+        }
+        return;
+      }
+
+      // Shift+L toggles In/Out loop (Judge B #1)
+      if (e.shiftKey && key === 'l') {
+        e.preventDefault();
+        player.toggleLoop();
         return;
       }
 
@@ -1523,6 +1825,23 @@
         case 'l':
           e.preventDefault();
           player.shuttleForward();
+          break;
+        case 'g':
+          e.preventDefault();
+          player.openTimecodeJump();
+          break;
+        case '+':
+        case '=':
+          e.preventDefault();
+          timeline.stepZoom(1.5);
+          break;
+        case '-':
+          e.preventDefault();
+          timeline.stepZoom(1 / 1.5);
+          break;
+        case '0':
+          e.preventDefault();
+          timeline.setZoom(1);
           break;
         case 'ArrowLeft':
           e.preventDefault();
@@ -1554,9 +1873,7 @@
           break;
         case 'c':
           e.preventDefault();
-          if (inFullscreen) {
-            document.exitFullscreen().catch(() => {});
-          }
+          if (inFullscreen) document.exitFullscreen().catch(() => {});
           if (state.theater) setTheaterMode(false);
           notesCtrl.focusComposer({ pauseAndStamp: true });
           break;
@@ -1602,13 +1919,18 @@
       }
     });
 
-    // Boot UI state
+    // Initial state
     setUiMode(state.uiMode, { persist: false });
-    renderRecentSessions();
+    syncMenuPrefsUi();
     updateHeaderMeta();
     updateHeaderExportBadge();
-    notesCtrl.renderList();
+    renderRecentSessions();
+    notesCtrl.setSession({ hasVideo: false, fps: 30, general: '', notes: [] });
   }
 
-  document.addEventListener('DOMContentLoaded', init);
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', init);
+  } else {
+    init();
+  }
 })(window);

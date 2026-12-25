@@ -22,9 +22,13 @@
     return (c ^ 0xffffffff) >>> 0;
   }
 
+  const MAX_ZIP32_UINT16 = 0xffff;
+  const MAX_ZIP32_UINT32 = 0xffffffff;
+
   function toDosDateTime(date) {
-    const d = date instanceof Date ? date : new Date();
-    const year = Math.max(1980, d.getFullYear());
+    const valid = date instanceof Date && Number.isFinite(date.getTime());
+    const d = valid ? date : new Date();
+    const year = Math.min(2107, Math.max(1980, d.getFullYear()));
     const dosTime =
       ((d.getHours() & 0x1f) << 11) |
       ((d.getMinutes() & 0x3f) << 5) |
@@ -34,6 +38,20 @@
       (((d.getMonth() + 1) & 0x0f) << 5) |
       (d.getDate() & 0x1f);
     return { dosTime, dosDate };
+  }
+
+  function sanitizeZipPath(rawPath) {
+    const normalized = String(rawPath ?? '')
+      .replace(/\\/g, '/')
+      .replace(/^\/+/, '');
+    const segments = normalized
+      .split('/')
+      .filter((seg) => seg !== '' && seg !== '.' && seg !== '..');
+    const cleanPath = segments.join('/');
+    if (!cleanPath) {
+      throw new Error('ZIP entry path is empty after sanitization');
+    }
+    return cleanPath;
   }
 
   const encoder = new TextEncoder();
@@ -50,8 +68,11 @@
      * @param {Date} [mtime]
      */
     addFile(path, content, mtime) {
-      const cleanPath = String(path).replace(/\\/g, '/').replace(/^\/+/, '');
+      const cleanPath = sanitizeZipPath(path);
       const nameBytes = encoder.encode(cleanPath);
+      if (nameBytes.length > MAX_ZIP32_UINT16) {
+        throw new Error(`ZIP entry path exceeds 65535 UTF-8 bytes (${nameBytes.length})`);
+      }
       let data;
       if (typeof content === 'string') {
         data = encoder.encode(content);
@@ -62,7 +83,10 @@
       } else {
         throw new TypeError('Unsupported ZIP entry content type');
       }
-      const { dosTime, dosDate } = toDosDateTime(mtime || new Date());
+      if (data.length > MAX_ZIP32_UINT32) {
+        throw new Error('ZIP entry exceeds 4 GiB ZIP32 limit');
+      }
+      const { dosTime, dosDate } = toDosDateTime(mtime);
       this._entries.push({
         nameBytes,
         data,
@@ -77,6 +101,10 @@
      * @returns {{ parts: Uint8Array[], totalSize: number }}
      */
     _buildParts() {
+      if (this._entries.length > MAX_ZIP32_UINT16) {
+        throw new Error(`ZIP32 entry count limit exceeded (${this._entries.length} > ${MAX_ZIP32_UINT16})`);
+      }
+
       const localParts = [];
       const centralParts = [];
       let offset = 0;
@@ -84,6 +112,10 @@
       for (const entry of this._entries) {
         const nameLen = entry.nameBytes.length;
         const dataLen = entry.data.length;
+
+        if (offset > MAX_ZIP32_UINT32 || dataLen > MAX_ZIP32_UINT32) {
+          throw new Error('ZIP32 4 GiB offset/size limit exceeded');
+        }
 
         // Local file header (30 bytes + filename)
         const localHeader = new Uint8Array(30 + nameLen);
@@ -127,12 +159,20 @@
 
         centralParts.push(centralHeader);
         offset += localHeader.length + dataLen;
+        if (offset > MAX_ZIP32_UINT32) {
+          throw new Error('ZIP32 4 GiB size limit exceeded');
+        }
       }
 
       const centralStart = offset;
       let centralSize = 0;
       for (const part of centralParts) {
         centralSize += part.length;
+      }
+
+      const totalSize = centralStart + centralSize + 22;
+      if (centralStart > MAX_ZIP32_UINT32 || centralSize > MAX_ZIP32_UINT32 || totalSize > MAX_ZIP32_UINT32) {
+        throw new Error('ZIP32 4 GiB size limit exceeded');
       }
 
       // End of central directory record (22 bytes)
@@ -147,7 +187,6 @@
       ev.setUint32(16, centralStart, true);
       ev.setUint16(20, 0, true); // zip comment length
 
-      const totalSize = centralStart + centralSize + eocd.length;
       const parts = [...localParts, ...centralParts, eocd];
       return { parts, totalSize };
     }

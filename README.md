@@ -15,26 +15,29 @@ No server, no build step, no uploads, and no external network requests.
 
 - **100% local and offline** — videos stay on your disk; nothing is uploaded anywhere.
 - **Easy Mode by default, Advanced Mode when you need it**
-  - **Easy Mode** keeps the workspace uncluttered with just two clear note types (**Change** and **Praise**), collapsed overall notes, single-row filtering, and a streamlined auto-growing composer.
-  - **Advanced Mode** (one-click switch in the sidebar) unlocks granular priorities (`Must`, `Should`, `Nice`, `Praise`), categories (`Pacing`, `Story`, `Sound`, `Visual`, `Captions`, `Color`, `Other`), resolution status (`Open`, `Resolved`, `Skipped`), and threaded replies — switching modes preserves all underlying data without loss.
-- **Frame-accurate playback** — step `-10f` / `-1f` / `+1f` / `+10f`, jump ±5 seconds (`Alt+←/→`), J/K/L shuttle (including reverse shuttle), clickable timecode jump (`m:ss.ff`, `#frame`, or seconds), playback speed (`0.25×`–`2×`), auto-detected or manual FPS (automatically rescaling note frames to keep timestamps anchored), and one-click frame snapshot export.
-- **In / Out ranges & context replay** — mark ranges with `I` / `O` or `Shift+Drag` directly on the timeline, drag range handles, loop ranges, and click **Play** on any note to preview its range or 1-second pre-roll context.
-- **Zoomable timeline** — mouse-wheel zoom around the cursor, overview pan bar, offline Web Audio waveform decoding, live hover frame preview, dedicated range sub-track, and clustered note markers.
-- **Docked frame drawing** — freehand pen (`P`), arrow (`A`), rectangle (`R`), ellipse (`E`), and scalable text callouts (`T`) with color swatches, stroke widths, and undo/redo (`Ctrl+Z` / `Ctrl+Y`). Docks cleanly beneath the picture so bottom captions stay unobstructed.
-- **Fluid review ergonomics** — pressing `C` pauses and pins the frame immediately, optional **Auto-play** resumes playback after adding a note, double-clicking note text edits inline (with one-click frame re-pinning), clicking thumbnails opens a full-resolution lightbox, and `\` toggles distraction-free Theater mode alongside a resizable sidebar divider.
-- **Session persistence & portability** — automatically saves progress in browser `localStorage` per video, supports exporting/importing `session.json` (with Merge / Replace handling and pre-video staging), and offers one-click **Copy Markdown** for fast chat feedback.
+  - **Easy Mode** keeps the workspace quiet with two clear note kinds (**Change** and **Praise**), collapsed overall notes, single-row filtering, and an `Enter`-to-submit composer.
+  - **Advanced Mode** (one-click switch in the sidebar) unlocks priorities (`Must`, `Should`, `Nice`, `Praise`), categories (`Pacing`, `Story`, `Sound`, `Visual`, `Captions`, `Color`, `Other`), resolution status (`Open`, `Resolved`, `Skipped`), quick `Drawn` / `Ranges` filters, and threaded replies — switching modes preserves all underlying data with zero loss.
+- **Frame-accurate playback & keyboard flow** — step `-10f` / `-1f` / `+1f` / `+10f`, jump ±5 seconds (`Alt+←/→`), J/K/L shuttle (including reverse shuttle), instant timecode jump (`G`), playback speed (`0.25×`–`2×`), auto-detected or manual FPS (automatically rescaling note frames to keep timestamps anchored), and one-click frame snapshot export.
+- **In / Out ranges & context replay** — mark ranges with `I` / `O` or `Shift+Drag` directly on the timeline, drag range handles across each other smoothly, toggle loop (`Shift+L`), visually edit existing range handles inline, and press `Shift+Space` (or click Play) to replay a note's range or 1-second pre-roll context.
+- **Zoomable timeline with interactive clusters** — `+` / `-` / `0` or mouse-wheel zoom around the cursor, overview pan minimap with note ticks, cached offline Web Audio waveform decoding, unstretched aspect-aware hover frame preview, stacked overlapping range lanes, and clickable cluster popovers with one-click **Zoom to cluster**.
+- **Zero-occlusion frame drawing** — arrow (`A`, default), freehand pen (`P`), rectangle (`R`), ellipse (`E`), and scalable text callouts (`T`) with persistent tool/color/width preferences and undo/redo (`Ctrl+Z` / `Ctrl+Y`). Docks cleanly beneath the video so neither top burn-ins nor bottom captions are obscured, and returns focus straight to the note composer when done.
+- **Cinema Lightbox & portrait 9:16 support** — aspect-aware uncropped thumbnails keep vertical Shorts/Reels markup visible; clicking any thumbnail opens an edge-to-edge lightbox with **Clean / Annotated** toggle and `←` / `→` frame stepping.
+- **Preset-driven ZIP & NLE marker export** — pick **Full review ZIP**, **Quick visual share**, or **AI / text brief** (or customize individual files, resolution cap, and **DaVinci Resolve / Premiere Pro `.edl` & `.csv`** timeline markers), cancel long captures cleanly at any time, or click **Copy Markdown** for quick chat feedback.
+- **Interactive offline review sheet** — the bundled `review.html` includes persistent note check-off boxes, click-to-copy timecodes, clean/annotated frame toggling, and clean print styling.
 
 ## What's inside the exported ZIP
 
 ```text
 my-video_review_2026-12-25.zip
-├── feedback.md                 # Structured Markdown report with timestamps, tags, replies & frame links
+├── feedback.md                 # Structured Markdown report with timestamps, tags, replies & inline frame previews
 ├── feedback.txt                # Plain-text revision sheet for pasting into emails or editors
-├── review.html                 # Printable, offline visual review sheet with clean/annotated frame toggle
-├── session.json                # Full re-importable Cutmark session (notes, strokes, metadata)
+├── review.html                 # Interactive, printable offline review sheet with check-off boxes & clean/annotated toggle
+├── session.json                # Full re-importable Cutmark session (notes, strokes, seconds & metadata)
+├── markers.edl                 # Optional CMX 3600 EDL timeline markers for DaVinci Resolve / Premiere Pro
+├── markers.csv                 # Optional NLE marker CSV for DaVinci Resolve / Premiere Pro
 └── frames/
-    ├── 01_0-14-08_clean.jpg    # Native-resolution clean video frame
-    ├── 01_0-14-08_annotated.jpg# Native-resolution frame with your vector markup burned in
+    ├── 01_0-14-08_clean.jpg    # Clean video frame (1920px max edge default, or full native resolution)
+    ├── 01_0-14-08_annotated.jpg# Frame with your vector markup burned in
     └── 02_0-29-12_end.jpg      # Range end frame (for In–Out range notes)
 ```
 
@@ -43,15 +46,19 @@ my-video_review_2026-12-25.zip
 | Shortcut | Action |
 | --- | --- |
 | `Space` / `K` | Play or pause |
+| `Shift+Space` | Play active note context (range or 1s pre-roll) |
 | `J` / `L` | Shuttle backward or forward |
 | `←` / `→` | Step 1 frame back or forward |
 | `Shift+←` / `Shift+→` | Step 10 frames back or forward |
 | `Alt+←` / `Alt+→` | Jump 5 seconds back or forward |
+| `G` | Jump to timecode or frame number |
 | `I` / `O` / `X` | Set In / Set Out / Clear range |
+| `Shift+L` | Toggle In / Out range loop |
 | `Shift+Drag` (timeline) | Paint In / Out range |
+| `+` / `-` / `0` | Zoom timeline in / out / fit |
 | `↑` / `↓` | Jump to previous or next note |
 | `C` | Pause, pin current frame, and focus note composer |
-| `Ctrl+Enter` (`+Shift`) | Add note (`Shift` resumes playback) |
+| `Enter` (`Shift+Enter`) | Add note (new line); configurable to `Ctrl+Enter` in menu |
 | `1`–`2` (Easy) / `1`–`4` (Advanced) | Set note type or priority (`Alt+1–4` while typing) |
 | `D` | Toggle frame drawing mode |
 | `P` `A` `R` `E` `T` | Pen, Arrow, Rect, Ellipse, Text (while drawing) |

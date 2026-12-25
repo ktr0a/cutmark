@@ -11,9 +11,16 @@
 
   function snapFps(measured) {
     if (!Number.isFinite(measured) || measured < 10 || measured > 125) return null;
+    let bestRate = null;
+    let bestErr = 0.025;
     for (const rate of STANDARD_RATES) {
-      if (Math.abs(measured - rate) / rate < 0.03) return rate;
+      const err = Math.abs(measured - rate) / rate;
+      if (err < bestErr) {
+        bestErr = err;
+        bestRate = rate;
+      }
     }
+    if (bestRate !== null) return bestRate;
     return Math.round(measured);
   }
 
@@ -25,17 +32,34 @@
 
     let w = vw;
     let h = vh;
-    if (options.maxWidth && vw > options.maxWidth) {
-      const scale = options.maxWidth / vw;
+    let scale = 1;
+    if (options.maxEdge > 0 && Math.max(vw, vh) > options.maxEdge) {
+      scale = Math.min(scale, options.maxEdge / Math.max(vw, vh));
+    }
+    if (options.maxWidth > 0 && vw > options.maxWidth) {
+      scale = Math.min(scale, options.maxWidth / vw);
+    }
+    if (scale < 1) {
       w = Math.max(1, Math.round(vw * scale));
       h = Math.max(1, Math.round(vh * scale));
     }
 
-    const canvas = document.createElement('canvas');
-    canvas.width = w;
-    canvas.height = h;
+    const reusedCanvas = Boolean(options.canvas);
+    const canvas = options.canvas || document.createElement('canvas');
+    const sizeMatches = reusedCanvas && canvas.width === w && canvas.height === h;
+    if (!sizeMatches) {
+      canvas.width = w;
+      canvas.height = h;
+    }
     const ctx = canvas.getContext('2d');
-    ctx.drawImage(videoEl, 0, 0, w, h);
+    if (!ctx) return null;
+
+    if (!(options.skipVideoDraw && sizeMatches)) {
+      if (reusedCanvas && sizeMatches && typeof ctx.clearRect === 'function') {
+        ctx.clearRect(0, 0, w, h);
+      }
+      ctx.drawImage(videoEl, 0, 0, w, h);
+    }
 
     if (Array.isArray(strokes) && strokes.length > 0 && Cutmark.Annotator) {
       Cutmark.Annotator.render(ctx, strokes, w, h);
@@ -51,17 +75,66 @@
       return canvas.toDataURL('image/jpeg', options.quality ?? 0.8);
     } catch {
       return null;
+    } finally {
+      if (!options.canvas) {
+        canvas.width = 0;
+        canvas.height = 0;
+      }
     }
+  }
+
+  function captureFrameBlobUrl(videoEl, strokes, opts) {
+    const options = opts || {};
+    const canvas = renderFrameToCanvas(videoEl, strokes, options);
+    if (!canvas) return Promise.resolve(null);
+    const ownsCanvas = !options.canvas;
+    const releaseCanvas = () => {
+      if (ownsCanvas) {
+        canvas.width = 0;
+        canvas.height = 0;
+      }
+    };
+    return new Promise((resolve) => {
+      try {
+        canvas.toBlob(
+          (blob) => {
+            releaseCanvas();
+            if (!blob) {
+              resolve(null);
+              return;
+            }
+            try {
+              resolve(URL.createObjectURL(blob));
+            } catch {
+              resolve(null);
+            }
+          },
+          'image/jpeg',
+          options.quality ?? 0.8,
+        );
+      } catch {
+        releaseCanvas();
+        resolve(null);
+      }
+    });
   }
 
   function captureFrameJpegBytes(videoEl, strokes, opts) {
     const options = opts || {};
     const canvas = renderFrameToCanvas(videoEl, strokes, options);
     if (!canvas) return Promise.resolve(null);
+    const ownsCanvas = !options.canvas;
+    const releaseCanvas = () => {
+      if (ownsCanvas) {
+        canvas.width = 0;
+        canvas.height = 0;
+      }
+    };
     return new Promise((resolve) => {
       try {
         canvas.toBlob(
           (blob) => {
+            releaseCanvas();
             if (!blob) {
               resolve(null);
               return;
@@ -75,6 +148,7 @@
           options.quality ?? 0.92,
         );
       } catch {
+        releaseCanvas();
         resolve(null);
       }
     });
@@ -101,6 +175,8 @@
       this.onSettingsChange = opts.onSettingsChange || (() => {});
       this.onFpsDetected = opts.onFpsDetected || (() => {});
       this.onMetadataReady = opts.onMetadataReady || (() => {});
+      this.onDurationChange = opts.onDurationChange || (() => {});
+      this.onVideoResize = opts.onVideoResize || (() => {});
       this.onSnapshotRequest = opts.onSnapshotRequest || (() => {});
       this.onBeforeStep = opts.onBeforeStep || (() => {});
 
@@ -122,11 +198,16 @@
       this._rvfcHandle = null;
       this._lastRvfcAt = 0;
       this._rafFallback = null;
-      this._hasRvfc = 'requestVideoFrameCallback' in HTMLVideoElement.prototype;
+      this._hasRvfc =
+        typeof HTMLVideoElement !== 'undefined' &&
+        'requestVideoFrameCallback' in HTMLVideoElement.prototype;
 
-      // Auto-FPS detection
-      this._fpsSamples = [];
-      this._lastSampleMediaTime = null;
+      // Auto-FPS detection (cumulative frame/time baseline across >= 24 frames)
+      this._fpsFirstMediaTime = null;
+      this._fpsFirstPresentedFrames = null;
+      this._fpsLastMediaTime = null;
+      this._fpsDtSum = 0;
+      this._fpsDtCount = 0;
       this._fpsDetected = false;
 
       // One-shot range replay stop frame (used when replaying a note)
@@ -184,8 +265,7 @@
       this.loaded = false;
       this.fps = Number(options.fps) || 30;
       this.fpsManual = Boolean(options.fpsManual);
-      this._fpsSamples = [];
-      this._lastSampleMediaTime = null;
+      this._resetFpsSampling();
       this._fpsDetected = this.fpsManual;
       this._stopAtFrame = null;
       this._playingNoteContext = false;
@@ -211,9 +291,16 @@
 
       return new Promise((resolve, reject) => {
         let settled = false;
+        let probeTimer = null;
+        let probeCleanup = null;
+
         const cleanup = () => {
           this.videoEl.removeEventListener('loadedmetadata', onLoaded);
           this.videoEl.removeEventListener('error', onError);
+          if (probeCleanup) {
+            probeCleanup();
+            probeCleanup = null;
+          }
           if (this._abortPendingLoad === abort) this._abortPendingLoad = null;
         };
 
@@ -226,12 +313,22 @@
           reject(err);
         };
 
-        const onLoaded = () => {
+        const finishLoad = () => {
           if (settled) return;
           settled = true;
           cleanup();
           this.loaded = true;
-          this.duration = Number.isFinite(this.videoEl.duration) ? this.videoEl.duration : 0;
+          let resolvedDuration = 0;
+          if (Number.isFinite(this.videoEl.duration) && this.videoEl.duration > 0) {
+            resolvedDuration = this.videoEl.duration;
+          } else if (
+            Number.isFinite(this.videoEl.currentTime) &&
+            this.videoEl.currentTime > 0 &&
+            this.videoEl.currentTime < 1e6
+          ) {
+            resolvedDuration = this.videoEl.currentTime;
+          }
+          this.duration = resolvedDuration;
           this.totalFrames = Math.max(1, Math.round(this.duration * this.fps));
           this.controls.tcTotal.textContent = `/ ${formatTimecode(this.maxFrame, this.fps)}`;
           this.updateAnnotRect();
@@ -246,6 +343,46 @@
           };
           this.onMetadataReady(meta);
           resolve(meta);
+        };
+
+        const onLoaded = () => {
+          if (settled) return;
+          this.videoEl.removeEventListener('loadedmetadata', onLoaded);
+          if (!Number.isFinite(this.videoEl.duration)) {
+            const onProbeDone = () => {
+              if (settled) return;
+              if (probeCleanup) {
+                probeCleanup();
+                probeCleanup = null;
+              }
+              finishLoad();
+            };
+            const onProbeDurationReady = () => {
+              if (Number.isFinite(this.videoEl.duration) && this.videoEl.duration > 0) {
+                onProbeDone();
+              }
+            };
+            probeCleanup = () => {
+              if (probeTimer !== null) {
+                clearTimeout(probeTimer);
+                probeTimer = null;
+              }
+              this.videoEl.removeEventListener('seeked', onProbeDone);
+              this.videoEl.removeEventListener('durationchange', onProbeDurationReady);
+              this.videoEl.removeEventListener('timeupdate', onProbeDurationReady);
+            };
+            this.videoEl.addEventListener('seeked', onProbeDone);
+            this.videoEl.addEventListener('durationchange', onProbeDurationReady);
+            this.videoEl.addEventListener('timeupdate', onProbeDurationReady);
+            probeTimer = setTimeout(onProbeDone, 1500);
+            try {
+              this.videoEl.currentTime = 1e7;
+            } catch {
+              onProbeDone();
+            }
+            return;
+          }
+          finishLoad();
         };
 
         const onError = () => {
@@ -288,44 +425,97 @@
       return { prevFps, newFps: this.fps, maxFrame: this.maxFrame };
     }
 
+    _resetFpsSampling() {
+      this._fpsFirstMediaTime = null;
+      this._fpsFirstPresentedFrames = null;
+      this._fpsLastMediaTime = null;
+      this._fpsDtSum = 0;
+      this._fpsDtCount = 0;
+    }
+
     _maybeSampleFps(metadata) {
       if (this._fpsDetected || this.fpsManual) return;
-      if (this.videoEl.paused || Math.abs(this.videoEl.playbackRate - 1) > 0.01) {
-        this._lastSampleMediaTime = null;
+      if (
+        !metadata ||
+        this.videoEl.paused ||
+        this.videoEl.seeking ||
+        Math.abs(this.videoEl.playbackRate - 1) > 0.01
+      ) {
+        this._resetFpsSampling();
         return;
       }
+
       const mt = metadata.mediaTime;
-      if (this._lastSampleMediaTime !== null) {
-        const dt = mt - this._lastSampleMediaTime;
-        if (dt > 0.005 && dt < 0.12) {
-          this._fpsSamples.push(dt);
-          if (this._fpsSamples.length >= 12) {
-            const sorted = [...this._fpsSamples].sort((a, b) => a - b);
-            const median = sorted[Math.floor(sorted.length / 2)];
-            const snapped = snapFps(1 / median);
-            this._fpsDetected = true;
-            if (snapped && Math.abs(snapped - this.fps) > 0.2) {
-              const info = this.setFps(snapped, { manual: false });
-              if (info) this.onFpsDetected(info);
-            }
-          }
+      if (!Number.isFinite(mt) || mt < 0) return;
+
+      if (this._fpsLastMediaTime !== null) {
+        const stepDt = mt - this._fpsLastMediaTime;
+        if (stepDt < 0 || stepDt > 0.5) {
+          this._resetFpsSampling();
+        } else if (stepDt === 0) {
+          return;
         }
       }
-      this._lastSampleMediaTime = mt;
+
+      const pf = metadata.presentedFrames;
+      const hasPresentedFrames = typeof pf === 'number' && Number.isFinite(pf);
+
+      if (this._fpsFirstMediaTime === null) {
+        this._fpsFirstMediaTime = mt;
+        this._fpsFirstPresentedFrames = hasPresentedFrames ? pf : null;
+        this._fpsLastMediaTime = mt;
+        this._fpsDtSum = 0;
+        this._fpsDtCount = 0;
+        return;
+      }
+
+      let avgFps = null;
+      if (hasPresentedFrames && this._fpsFirstPresentedFrames !== null) {
+        const deltaFrames = pf - this._fpsFirstPresentedFrames;
+        const deltaTime = mt - this._fpsFirstMediaTime;
+        if (deltaFrames < 0 || deltaTime <= 0) {
+          this._resetFpsSampling();
+          return;
+        }
+        if (deltaFrames >= 24 && deltaTime > 0.1) {
+          avgFps = deltaFrames / deltaTime;
+        }
+      } else {
+        const dt = mt - this._fpsLastMediaTime;
+        if (dt > 0.004 && dt < 0.2) {
+          this._fpsDtSum += dt;
+          this._fpsDtCount += 1;
+        }
+        if (this._fpsDtCount >= 24 && this._fpsDtSum > 0.1) {
+          avgFps = this._fpsDtCount / this._fpsDtSum;
+        }
+      }
+
+      this._fpsLastMediaTime = mt;
+
+      if (avgFps !== null) {
+        const snapped = snapFps(avgFps);
+        this._fpsDetected = true;
+        this._resetFpsSampling();
+        if (snapped && Math.abs(snapped - this.fps) > 0.01) {
+          const info = this.setFps(snapped, { manual: false });
+          if (info) this.onFpsDetected(info);
+        }
+      }
     }
 
     _bindVideoEvents() {
       const v = this.videoEl;
 
       v.addEventListener('play', () => {
-        this._lastSampleMediaTime = null;
+        this._resetFpsSampling();
         this._syncPlayUi();
         this.onPlayStateChange(true);
         this._scheduleFrameMonitor();
       });
 
       v.addEventListener('pause', () => {
-        this._lastSampleMediaTime = null;
+        this._resetFpsSampling();
         this._stopAtFrame = null;
         this._playingNoteContext = false;
         if (this._shuttleRate >= 0) {
@@ -356,7 +546,12 @@
         this.onPlayStateChange(false);
       });
 
+      v.addEventListener('seeking', () => {
+        this._resetFpsSampling();
+      });
+
       v.addEventListener('seeked', () => {
+        this._resetFpsSampling();
         if (this._pendingFrame !== null) {
           const f = this.currentTimeToFrame(v.currentTime);
           const resolved = Math.abs(f - this._pendingFrame) <= 1 ? this._pendingFrame : f;
@@ -364,6 +559,29 @@
           this._setCurrentFrame(resolved);
         } else if (this.loaded) {
           this._setCurrentFrame(this.currentTimeToFrame(v.currentTime));
+        }
+      });
+
+      v.addEventListener('durationchange', () => {
+        if (
+          this.loaded &&
+          Number.isFinite(v.duration) &&
+          v.duration > 0 &&
+          Math.abs(v.duration - this.duration) > 0.01
+        ) {
+          this.duration = v.duration;
+          this.totalFrames = Math.max(1, Math.round(this.duration * this.fps));
+          if (this.controls && this.controls.tcTotal) {
+            this.controls.tcTotal.textContent = `/ ${formatTimecode(this.maxFrame, this.fps)}`;
+          }
+          this.onDurationChange({ duration: this.duration, totalFrames: this.totalFrames });
+        }
+      });
+
+      v.addEventListener('resize', () => {
+        this.updateAnnotRect();
+        if (v.videoWidth && v.videoHeight) {
+          this.onVideoResize({ width: v.videoWidth, height: v.videoHeight });
         }
       });
 
@@ -399,10 +617,23 @@
             this._maybeSampleFps(metadata);
             const decoded = this.mediaTimeToFrame(metadata.mediaTime);
             if (this._pendingFrame === null) {
-              this._setCurrentFrame(decoded);
+              if (
+                !(
+                  this.videoEl.paused &&
+                  this._shuttleRate === 0 &&
+                  Math.abs(decoded - this.currentFrame) <= 1
+                )
+              ) {
+                this._setCurrentFrame(decoded);
+              }
             } else if (decoded === this._pendingFrame || !this.videoEl.seeking) {
+              const target = this._pendingFrame;
               this._pendingFrame = null;
-              this._setCurrentFrame(decoded);
+              if (this.videoEl.paused && this._shuttleRate === 0 && Math.abs(decoded - target) <= 1) {
+                this._setCurrentFrame(target);
+              } else {
+                this._setCurrentFrame(decoded);
+              }
             }
             this._checkPlaybackBounds();
           }
@@ -586,6 +817,7 @@
 
     seekToFrame(frame, { pause = false, keepShuttle = false } = {}) {
       if (!this.loaded) return;
+      this._resetFpsSampling();
       if (!keepShuttle) this._stopReverseShuttle();
       if (pause) {
         this._shuttleRate = 0;
@@ -781,6 +1013,18 @@
       }
     }
 
+    openTimecodeJump() {
+      if (!this.loaded) return;
+      const c = this.controls;
+      if (!c || !c.tcDisplay || !c.tcInput) return;
+      this.pause();
+      c.tcDisplay.classList.add('hidden');
+      c.tcInput.classList.remove('hidden');
+      c.tcInput.value = formatTimecode(this.currentFrame, this.fps);
+      c.tcInput.focus();
+      c.tcInput.select();
+    }
+
     _bindControlEvents() {
       const c = this.controls;
       const bindBtn = (btn, fn) => {
@@ -814,16 +1058,6 @@
       c.volSlider.addEventListener('pointerup', () => c.volSlider.blur());
       c.volSlider.addEventListener('change', () => c.volSlider.blur());
 
-      const openTcInput = () => {
-        if (!this.loaded) return;
-        this.pause();
-        c.tcDisplay.classList.add('hidden');
-        c.tcInput.classList.remove('hidden');
-        c.tcInput.value = formatTimecode(this.currentFrame, this.fps);
-        c.tcInput.focus();
-        c.tcInput.select();
-      };
-
       const closeTcInput = (apply) => {
         if (c.tcInput.classList.contains('hidden')) return;
         if (apply) {
@@ -835,7 +1069,7 @@
         c.tcDisplay.classList.remove('hidden');
       };
 
-      c.tcDisplay.addEventListener('click', openTcInput);
+      c.tcDisplay.addEventListener('click', () => this.openTimecodeJump());
       c.tcInput.addEventListener('keydown', (e) => {
         if (e.key === 'Enter') {
           e.preventDefault();
@@ -864,24 +1098,57 @@
     }
 
     updateAnnotRect() {
-      const rect = this.stageEl.getBoundingClientRect();
-      if (!rect.width || !rect.height) return;
+      const stage = this.stageEl;
+      if (!stage) return;
+      let stageW = stage.clientWidth;
+      let stageH = stage.clientHeight;
+      if (!stageW || !stageH) {
+        const rect = stage.getBoundingClientRect();
+        stageW = rect.width;
+        stageH = rect.height;
+      }
+      if (!stageW || !stageH) return;
+
+      let padLeft = 0;
+      let padRight = 0;
+      let padTop = 0;
+      let padBottom = 0;
+      const getStyle =
+        typeof getComputedStyle === 'function'
+          ? getComputedStyle
+          : typeof global.getComputedStyle === 'function'
+            ? global.getComputedStyle
+            : null;
+      if (getStyle) {
+        const cs = getStyle(stage);
+        if (cs) {
+          padLeft = parseFloat(cs.paddingLeft) || 0;
+          padRight = parseFloat(cs.paddingRight) || 0;
+          padTop = parseFloat(cs.paddingTop) || 0;
+          padBottom = parseFloat(cs.paddingBottom) || 0;
+        }
+      }
+
+      const innerW = Math.max(0, stageW - padLeft - padRight);
+      const innerH = Math.max(0, stageH - padTop - padBottom);
+      if (!innerW || !innerH) return;
+
       const vw = this.videoEl.videoWidth || 16;
       const vh = this.videoEl.videoHeight || 9;
-      const stageRatio = rect.width / rect.height;
+      const stageRatio = innerW / innerH;
       const videoRatio = vw / vh;
 
       let w, h, left, top;
       if (videoRatio > stageRatio) {
-        w = rect.width;
+        w = innerW;
         h = w / videoRatio;
-        left = 0;
-        top = (rect.height - h) / 2;
+        left = padLeft;
+        top = padTop + (innerH - h) / 2;
       } else {
-        h = rect.height;
+        h = innerH;
         w = h * videoRatio;
-        top = 0;
-        left = (rect.width - w) / 2;
+        top = padTop;
+        left = padLeft + (innerW - w) / 2;
       }
 
       const host = this.annotHostEl;
@@ -893,6 +1160,9 @@
   }
 
   Cutmark.Player = Player;
+  Cutmark.snapFps = snapFps;
+  Cutmark.renderFrameToCanvas = renderFrameToCanvas;
   Cutmark.captureFrameDataUrl = captureFrameDataUrl;
+  Cutmark.captureFrameBlobUrl = captureFrameBlobUrl;
   Cutmark.captureFrameJpegBytes = captureFrameJpegBytes;
 })(window);
