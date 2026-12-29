@@ -8,8 +8,35 @@ desktop.ini
 # Local test media & scratch exports
 *.mp4
 *.mov
+*.m4v
 *.webm
 *.mkv
 *.avi
 *.zip
 tmp/
+
+# Cutmark downloads and unpacked review packages
+review.html
+*_review.html
+*_review_*.html
+session.json
+session_updated.json
+*_session.json
+*_session_updated.json
+*_session* ([0-9]*).json
+feedback.md
+feedback.txt
+
+# Frame grabs, including clean, annotated and comparison snapshots
+**/frames/*.jpg
+*_[0-9]*-[0-9][0-9]-[0-9][0-9]*.jpg
+
+# NLE markers, both packaged and downloaded directly
+markers.edl
+markers.xml
+markers.fcpxml
+markers.csv
+*_markers*.edl
+*_markers*.xml
+*_markers*.fcpxml
+*_markers*.csv
